@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { boxKey, boxName, useWorkflow } from '../store/workflow'
+import DogsBadge from './DogsBadge'
 import FilesButton from './files/FilesButton'
 import ProposalsBadge from './Proposals'
 import { SettingsWindow } from './settings/SettingsWindow'
@@ -253,6 +254,7 @@ export default function TopBar() {
         </button>
         {slug && <RunsMenu slug={slug} onError={setError} />}
         <SuperOperatorButton />
+        <DogsBadge />
         <ProposalsBadge />
         <TicketsBadge />
         {slug && <FilesButton slug={slug} />}

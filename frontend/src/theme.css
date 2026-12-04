@@ -1585,3 +1585,26 @@ img.dw-clip { object-fit: contain; }
 .super-incident-earlier summary { padding: 3px 12px; color: var(--mut); cursor: pointer; }
 .super-handed { background: var(--err); }
 .super-term { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }
+/* Dogs out: the switch in the Super window's header, its badge in the top bar and the phone header */
+.super-dogs { display: inline-flex; align-items: center; gap: 6px; }
+.super-dogs[disabled] { opacity: 0.55; cursor: not-allowed; }
+.super-dogs-track { position: relative; width: 26px; height: 14px; border-radius: 7px; background: var(--line); flex: none; }
+.super-dogs-knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--mut); transition: left 0.12s; }
+.super-dogs-on .super-dogs-track { background: var(--run); }
+.super-dogs-on .super-dogs-knob { left: 14px; background: var(--txt); }
+.super-dogs-on { color: var(--run); border-color: var(--run); }
+.dogs-badge { align-self: center; flex: none; white-space: nowrap; color: var(--run); border-color: var(--run); }
+.super-dogs-blocked { flex: none; }
+/* The Reviews menu: reasons, flags and notes are model and request text, wrapped as plain text */
+.super-reviews { font-size: 12px; padding: 4px 0; }
+.super-review { padding: 3px 12px; }
+.super-review summary { cursor: pointer; }
+.super-review summary time, .super-review-slug, .super-review-kind { margin-right: 6px; }
+.super-review-kind { color: var(--mut); }
+.super-review-passed .super-review-verdict, .super-review-returned .super-review-verdict { color: var(--err); }
+.super-review-approved .super-review-verdict { color: var(--ok); }
+.super-review-waiting .super-review-verdict, .super-review-reviewing .super-review-verdict { color: var(--run); }
+.super-review-reasons, .super-review-flags { margin: 2px 0 0 14px; padding: 0; color: var(--mut); }
+.super-review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.super-review-note { margin: 2px 0 0 14px; color: var(--mut); }
+.pp-item-by { color: var(--mut); font-size: 11px; }

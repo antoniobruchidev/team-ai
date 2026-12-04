@@ -15,7 +15,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn(), superIncidents: vi.fn(), clearIncident: vi.fn() } }
+  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn(), superIncidents: vi.fn(), clearIncident: vi.fn(), superReviews: vi.fn(), setDogs: vi.fn() } }
 })
 vi.mock('../components/TerminalPane', () => ({
   default: ({ socketUrl }: { socketUrl?: string }) => <div data-testid="term">{socketUrl}</div>,
@@ -28,7 +28,7 @@ import FilesButton from '../components/files/FilesButton'
 import ShellWindows from '../components/shell/ShellWindow'
 import { useHanded, type HandedFile } from '../store/handed'
 import { useShell, type Handoff } from '../store/shell'
-import type { Incident, SuperOperatorRow, SuperStatus } from '../types'
+import type { Incident, Review, SuperOperatorRow, SuperStatus } from '../types'
 
 const status = (over: Partial<SuperStatus> = {}): SuperStatus => ({
   state: 'stopped', pid: null, started_at: null, channel: false, session_id: null, unread: 0, ...over,
@@ -36,6 +36,10 @@ const status = (over: Partial<SuperStatus> = {}): SuperStatus => ({
 const incident = (over: Partial<Incident> = {}): Incident => ({
   id: 1, slug: 'chat', state: 'open', attempts: 2, failures: 5, opened: 1700000000, closed: null, closed_by: null,
   reason: null, run_id: null, notes: [], ...over,
+})
+const review = (over: Partial<Review> = {}): Review => ({
+  id: 1, kind: 'proposal', ref: 4, slug: 'chat', state: 'approved', verdict: 'approve', reasons: [], flags: [],
+  note: null, model: 'opus', cost: 0.02, created: 1700000000, decided: 1700000060, ...over,
 })
 const rows: SuperOperatorRow[] = [
   { slug: 'chat', name: 'Chat', state: 'stopped', agent: 'claude_code', mode: 'edit', pending_wakes: 2 },
@@ -88,6 +92,8 @@ beforeEach(() => {
   vi.mocked(api.superOperators).mockReset().mockResolvedValue(rows)
   vi.mocked(api.superIncidents).mockReset().mockResolvedValue([])
   vi.mocked(api.clearIncident).mockReset().mockResolvedValue([])
+  vi.mocked(api.superReviews).mockReset().mockResolvedValue([])
+  vi.mocked(api.setDogs).mockReset().mockResolvedValue(status({ state: 'idle', dogs: true, dogs_blocked: null }))
   vi.mocked(api.startSuper).mockReset().mockResolvedValue(status({ state: 'starting', pid: 7 }))
   vi.mocked(api.stopSuper).mockReset().mockResolvedValue(status())
   vi.mocked(api.startOperator).mockReset().mockResolvedValue({} as never)
@@ -110,7 +116,7 @@ const expand = async (win: HTMLElement) => {
   await userEvent.click(within(win).getByRole('button', { name: /^Workflows/ }))
 }
 /** Incidents and Files are menus in the header: open one and get its panel. */
-const menu = async (win: HTMLElement, name: 'Incidents' | 'Files') => {
+const menu = async (win: HTMLElement, name: 'Incidents' | 'Files' | 'Reviews') => {
   await userEvent.click(within(win).getByRole('button', { name: new RegExp(`^${name}`) }))
   return within(win).findByRole('region', { name })
 }
@@ -430,7 +436,7 @@ describe('SuperOperatorButton', () => {
     expect(await within(head as HTMLElement).findByRole('button', { name: 'Incidents (2)' })).toHaveAttribute('aria-haspopup', 'true')
     expect(await within(head as HTMLElement).findByRole('button', { name: 'Files (1)' })).toHaveAttribute('aria-expanded', 'false')
     const names = [...head.querySelectorAll('button')].map((b) => b.textContent)
-    expect(names.slice(-4)).toEqual(['Start', 'Incidents (2)', 'Files (1)', 'Hide'])
+    expect(names.slice(-6)).toEqual(['Start', 'Dogs out', 'Incidents (2)', 'Files (1)', 'Reviews', 'Hide'])
   })
 
   it('the Incidents menu shows the incidents and Clear still works from it', async () => {
@@ -595,5 +601,143 @@ describe('SuperOperatorButton', () => {
     vi.mocked(api.superOperators).mockResolvedValue([{ ...rows[1] }])
     const win = await open()
     expect(await within(win).findByRole('button', { name: 'Workflows (1)' })).toBeInTheDocument()
+  })
+
+  it('turning the switch on asks first and then calls the API', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toBeEnabled())
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    expect(sw).toHaveAttribute('title', 'Let the reviewer decide approvals in edit workflows')
+    await userEvent.click(sw)
+    expect(confirm).toHaveBeenCalledWith(
+      'Dogs out? Approval requests from edit workflows will be decided by the reviewer until you turn this off or the super-operator stops. Deploys, limit changes and anything over a budget still come to you.',
+    )
+    expect(api.setDogs).not.toHaveBeenCalled() // declined: nothing is called
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(sw)
+    expect(api.setDogs).toHaveBeenCalledWith(true)
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('turning the switch off asks nothing', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: true, dogs_blocked: null }))
+    vi.mocked(api.setDogs).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    const confirm = vi.fn().mockReturnValue(true)
+    vi.stubGlobal('confirm', confirm)
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+    await userEvent.click(sw)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.setDogs).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('a blocked switch is disabled and says why', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ dogs: false, dogs_blocked: 'Start the super-operator first.' }))
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toBeDisabled())
+    expect(sw).toHaveAttribute('title', 'Start the super-operator first.')
+    expect(within(win).getByText('Start the super-operator first.')).toBeInTheDocument()
+    await userEvent.click(sw)
+    expect(api.setDogs).not.toHaveBeenCalled()
+  })
+
+  it('a pointer-down on the switch does not drag the window', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    const before = win.style.left + '/' + win.style.top
+    fireEvent.pointerDown(sw, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(sw, { clientX: 300, clientY: 300, pointerId: 1 })
+    expect(win.style.left + '/' + win.style.top).toBe(before)
+  })
+
+  it('lists a decision with its verdict in words and its reasons on expanding', async () => {
+    vi.mocked(api.superReviews).mockResolvedValue([
+      review({ id: 2, kind: 'write', slug: 'feed', state: 'passed', verdict: 'pass', reasons: ['needs a look'], note: 'the reviewer was unsure' }),
+      review({ id: 1, kind: 'proposal', slug: 'chat', state: 'approved', reasons: ['reads one file'] }),
+    ])
+    const win = await open()
+    const panel = await menu(win, 'Reviews')
+    const items = await within(panel).findAllByRole('group')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('feed')
+    expect(items[0]).toHaveTextContent('Write approval')
+    expect(items[0]).toHaveTextContent('Passed to you')
+    expect(items[1]).toHaveTextContent('Proposal')
+    expect(items[1]).toHaveTextContent('Approved')
+    const reason = within(items[0]).getByText('needs a look')
+    expect(reason).not.toBeVisible()
+    await userEvent.click(within(items[0]).getByText('Passed to you'))
+    expect(reason).toBeVisible()
+    expect(within(items[0]).getByText('the reviewer was unsure')).toBeVisible()
+  })
+
+  it('says so when nothing has been reviewed', async () => {
+    const win = await open()
+    const panel = await menu(win, 'Reviews')
+    expect(await within(panel).findByText('Nothing has been reviewed yet.')).toBeInTheDocument()
+  })
+
+  it('names every state in words', async () => {
+    const states: Review['state'][] = ['waiting', 'reviewing', 'approved', 'rejected', 'passed', 'returned', 'owner']
+    vi.mocked(api.superReviews).mockResolvedValue(states.map((state, i) => review({ id: 10 - i, state, kind: 'test' })))
+    const win = await open()
+    const panel = await menu(win, 'Reviews')
+    const items = await within(panel).findAllByRole('group')
+    expect(items.map((i) => i.querySelector('.super-review-verdict')?.textContent)).toEqual([
+      'Waiting', 'Reviewing', 'Approved', 'Rejected', 'Passed to you', 'Returned to you', 'You decided first',
+    ])
+    expect(items[0]).toHaveTextContent('Test')
+  })
+
+  it('shows reasons and flags as text', async () => {
+    vi.mocked(api.superReviews).mockResolvedValue([
+      review({
+        state: 'rejected', reasons: ['<b>x</b>'], note: '<i>n</i>',
+        flags: [{ id: 1, rule: 'shell', where: 'code', line: 3, text: '<img src=x onerror=alert(1)>' }],
+      }),
+    ])
+    const win = await open()
+    const panel = await menu(win, 'Reviews')
+    await userEvent.click(await within(panel).findByText('Rejected'))
+    expect(within(panel).getByText('<b>x</b>')).toBeInTheDocument()
+    expect(within(panel).getByText('<i>n</i>')).toBeInTheDocument()
+    expect(within(panel).getByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument()
+    expect(within(panel).getByText(/shell/)).toBeInTheDocument()
+    expect(panel.querySelector('b, i, img')).toBeNull()
+  })
+
+  it('counts the reviews still open on the Reviews button', async () => {
+    vi.mocked(api.superReviews).mockResolvedValue([
+      review({ id: 3, state: 'waiting', decided: null }),
+      review({ id: 2, state: 'reviewing', decided: null }),
+      review({ id: 1, state: 'approved' }),
+    ])
+    const win = await open()
+    const button = await within(win).findByRole('button', { name: 'Reviews (2)' })
+    expect(button).not.toHaveClass('super-menu-alert')
+  })
+
+  it('marks the Reviews button while a review passed to the owner in the last hour', async () => {
+    const now = Date.now() / 1000
+    vi.mocked(api.superReviews).mockResolvedValue([review({ state: 'passed', decided: now - 60 })])
+    const win = await open()
+    await waitFor(() => expect(within(win).getByRole('button', { name: /^Reviews/ })).toHaveClass('super-menu-alert'))
+  })
+
+  it('an old pass does not mark the Reviews button', async () => {
+    const now = Date.now() / 1000
+    vi.mocked(api.superReviews).mockResolvedValue([review({ state: 'returned', decided: now - 7200 })])
+    const win = await open()
+    await waitFor(() => expect(api.superReviews).toHaveBeenCalled())
+    await within(win).findByRole('button', { name: 'Reviews' })
+    expect(within(win).getByRole('button', { name: 'Reviews' })).not.toHaveClass('super-menu-alert')
   })
 })

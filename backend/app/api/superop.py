@@ -17,6 +17,7 @@ from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
 from app.superop.incidents import NOTE_MAX, REASON_MAX, SUMMARY_MAX
+from app.superop.reviews import BACK_IN
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,10 @@ class Message(BaseModel):
 def _text(limit: int):
     """Stripped, then at least one character: a blank text is refused."""
     return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=limit)]
+
+
+class DogsBody(BaseModel):
+    on: bool
 
 
 class NoteBody(BaseModel):
@@ -66,9 +71,13 @@ async def status(request: Request, _: Principal = Depends(require_owner)) -> dic
 
 
 async def _status(request: Request, out: dict | None = None) -> dict:
-    """The super-operator's state, with how many workflows are handed to the owner."""
+    """The super-operator's state, with how many workflows are handed to the owner and the
+    dogs-out switch: whether it is on and, while it cannot be turned on, why."""
     out = await request.app.state.superop.status() if out is None else out
     out["handed"] = await request.app.state.incidents.handed_count()
+    reviews = request.app.state.reviews
+    out["dogs"] = reviews.on
+    out["dogs_blocked"] = reviews.can_turn_on()
     return out
 
 
@@ -104,6 +113,38 @@ async def start(request: Request, _: Principal = Depends(require_owner)) -> dict
 async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
     await request.app.state.superop.stop()
     return await _status(request)
+
+
+DOGS_HERE = "Let the dogs out from this machine only. You can bring them back in from any device."
+REVIEWS_MAX = 100
+# What the owner's list carries of a review: never the packet or the held page's text.
+REVIEW_FIELDS = ("id", "kind", "ref", "slug", "state", "verdict", "reasons", "flags", "note", "model", "cost",
+                 "created", "decided")
+
+
+@router.post("/super/dogs")
+async def dogs(body: DogsBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    """The dogs-out switch. On hands approvals to the reviewer: from this machine only, as starting
+    the super-operator is. Off is always allowed, from any device, and when already off."""
+    reviews = request.app.state.reviews
+    if body.on:
+        if not from_this_machine(request):
+            raise HTTPException(403, DOGS_HERE)
+        if (reason := reviews.can_turn_on()) is not None:
+            raise HTTPException(409, reason)
+        try:
+            await reviews.turn_on()
+        except ValueError as exc:  # it stopped between the check and the turn
+            raise HTTPException(409, str(exc))
+    else:
+        await reviews.turn_off(BACK_IN)
+    return await _status(request)
+
+
+@router.get("/super/reviews")
+async def reviews_list(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    rows = await request.app.state.run_store.reviews_recent(REVIEWS_MAX)
+    return [{k: r.get(k) for k in REVIEW_FIELDS} for r in rows]
 
 
 @router.get("/super/operators")

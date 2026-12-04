@@ -3,7 +3,8 @@ import { api, apiMessage, SUPER_SLUG } from '../api/client'
 import { connectHanded, superTerminalSocketUrl } from '../api/ws'
 import { createHanded, HandedContext, type HandedStore } from '../store/handed'
 import { createShell, followDeviceLock, ShellContext } from '../store/shell'
-import type { Incident, IncidentNote, SuperOperatorRow, SuperStatus } from '../types'
+import { followSuperStatus, useSuperStatus } from '../store/superStatus'
+import type { Incident, IncidentNote, Review, SuperOperatorRow, SuperStatus } from '../types'
 import FileWindow from './files/FileWindow'
 import FloatingWindow from './FloatingWindow'
 import ShellWindows from './shell/ShellWindow'
@@ -27,7 +28,7 @@ const OPERATOR_LABEL: Record<SuperOperatorRow['state'], string> = {
   disconnected: 'not reachable',
 }
 
-type MenuName = 'incidents' | 'files'
+type MenuName = 'incidents' | 'files' | 'reviews'
 
 /** A button in the window header that opens a panel under the header, over the body. Only the owner of
  * `open` decides which one is open; a click outside or Escape closes it (and Escape stops there, so the
@@ -222,6 +223,9 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   const [incidents, setIncidents] = useState<Incident[] | null>(null)
   const [incidentsError, setIncidentsError] = useState<string | null>(null)
   const [clearing, setClearing] = useState(false)
+  const [reviews, setReviews] = useState<Review[] | null>(null)
+  const [reviewsAt, setReviewsAt] = useState(0) // when the list was read: the last-hour mark is as of then
+  const [reviewsError, setReviewsError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const running = status !== null && status.state !== 'stopped'
@@ -246,7 +250,29 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
     }
   }, [])
 
-  const loadRows = useCallback(() => Promise.all([loadOperators(), loadIncidents()]), [loadOperators, loadIncidents])
+  const loadReviews = useCallback(async () => {
+    try {
+      const list = await api.superReviews()
+      setReviews(list)
+      setReviewsAt(Date.now() / 1000)
+      setReviewsError(null)
+    } catch (err) {
+      setReviewsError(apiMessage(err))
+    }
+  }, [])
+
+  const loadRows = useCallback(
+    () => Promise.all([loadOperators(), loadIncidents(), loadReviews()]),
+    [loadOperators, loadIncidents, loadReviews],
+  )
+
+  /** On asks first; off asks nothing. */
+  const setDogs = (on: boolean) => {
+    if (busy) return
+    if (on && !window.confirm(DOGS_ASK)) return
+    void act(() => api.setDogs(on))
+  }
+  const dogsBlocked = status && !status.dogs ? (status.dogs_blocked ?? null) : null
 
   const clear = async (i: Incident) => {
     if (clearing || !window.confirm(CLEAR_ASK)) return
@@ -307,6 +333,7 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
           ) : (
             <button type="button" disabled={busy || status === null} onClick={() => void act(api.startSuper)}>Start</button>
           )}
+          <DogsSwitch status={status} busy={busy} onToggle={setDogs} />
           <HeaderMenu
             label="Incidents"
             count={liveIncidents.length}
@@ -318,10 +345,26 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
             <Incidents list={incidents} busy={busy || clearing} error={incidentsError} onClear={(i) => void clear(i)} />
           </HeaderMenu>
           <SuperFiles store={handed} open={menu === 'files'} onToggle={toggle('files')} onClose={closeMenu} />
+          <HeaderMenu
+            label="Reviews"
+            count={openReviews(reviews ?? [])}
+            alert={reviewsForYou(reviews ?? [], reviewsAt)}
+            open={menu === 'reviews'}
+            onToggle={toggle('reviews')}
+            onClose={closeMenu}
+          >
+            <Reviews list={reviews} error={reviewsError} />
+          </HeaderMenu>
         </>
       }
     >
       <div className={`super-body${workflowsOpen ? ' super-split' : ''}`}>
+        {dogsBlocked && (
+          <p className="super-note super-dogs-blocked">
+            <span>Dogs out: </span>
+            <span>{dogsBlocked}</span>
+          </p>
+        )}
         <p className="super-note">
           Runs as your own user on this machine, not in the Operators' restricted account.
           {status && status.unread > 0 && ` ${status.unread} message${status.unread === 1 ? '' : 's'} from Operators waiting.`}
@@ -388,30 +431,100 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   )
 }
 
+const DOGS_TITLE = 'Let the reviewer decide approvals in edit workflows'
+const DOGS_ASK =
+  'Dogs out? Approval requests from edit workflows will be decided by the reviewer until you turn this off or the super-operator stops. Deploys, limit changes and anything over a budget still come to you.'
+const HOUR_S = 3600
+
+const REVIEW_STATE: Record<Review['state'], string> = {
+  waiting: 'Waiting',
+  reviewing: 'Reviewing',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  passed: 'Passed to you',
+  returned: 'Returned to you',
+  owner: 'You decided first',
+}
+const REVIEW_KIND: Record<string, string> = { proposal: 'Proposal', write: 'Write approval', test: 'Test' }
+
+/** Reviews still being decided by the reviewer. */
+const openReviews = (list: Review[]) => list.filter((r) => r.state === 'waiting' || r.state === 'reviewing').length
+/** A review that ended with the owner (passed or returned) in the last hour: it waits on the owner. */
+const reviewsForYou = (list: Review[], now: number) =>
+  list.some((r) => (r.state === 'passed' || r.state === 'returned') && r.decided !== null && now - r.decided < HOUR_S)
+
+/** The dogs-out switch in the window header. `role="switch"` and a plain button, so the header's
+ * pointer-down rules keep it from dragging the window. */
+function DogsSwitch({ status, busy, onToggle }: { status: SuperStatus | null; busy: boolean; onToggle: (on: boolean) => void }) {
+  const on = status?.dogs === true
+  const blocked = !on && (status?.dogs_blocked ?? null) !== null
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      className={`super-dogs${on ? ' super-dogs-on' : ''}`}
+      data-no-drag
+      title={blocked ? (status?.dogs_blocked ?? '') : DOGS_TITLE}
+      disabled={busy || status === null || blocked}
+      onClick={() => onToggle(!on)}
+    >
+      <span className="super-dogs-track" aria-hidden="true"><span className="super-dogs-knob" /></span>
+      Dogs out
+    </button>
+  )
+}
+
+/** What the reviewer decided, newest first. Reasons, flags and notes come from a model and from request
+ * text: each is a text node in its own element, never markup. */
+function Reviews({ list, error }: { list: Review[] | null; error: string | null }) {
+  return (
+    <div className="super-reviews">
+      {error && <p className="super-error" role="alert">{error}</p>}
+      {list !== null && list.length === 0 && <div className="super-note">Nothing has been reviewed yet.</div>}
+      {(list ?? []).map((r) => (
+        <details key={r.id} className={`super-review super-review-${r.state}`} role="group">
+          <summary>
+            <time>{at(r.created)}</time>{' '}
+            <strong className="super-review-slug">{r.slug}</strong>{' '}
+            <span className="super-review-kind">{REVIEW_KIND[r.kind] ?? r.kind}</span>{' '}
+            <span className="super-review-verdict">{REVIEW_STATE[r.state] ?? r.state}</span>
+          </summary>
+          {r.reasons.length > 0 && (
+            <ul className="super-review-reasons" aria-label="Reasons">
+              {r.reasons.map((reason, k) => (
+                <li key={k} className="super-review-text">{reason}</li>
+              ))}
+            </ul>
+          )}
+          {r.flags.length > 0 && (
+            <ul className="super-review-flags" aria-label="Flags">
+              {r.flags.map((f, k) => (
+                <li key={k} className="super-review-text">
+                  {`${f.rule} · ${f.where}${f.line !== null && f.line !== undefined ? `, line ${f.line}` : ''}: ${f.text}`}
+                </li>
+              ))}
+            </ul>
+          )}
+          {r.note && <div className="super-review-text super-review-note">{r.note}</div>}
+          {r.reasons.length === 0 && r.flags.length === 0 && !r.note && (
+            <div className="super-note">No reasons given.</div>
+          )}
+        </details>
+      ))}
+    </div>
+  )
+}
+
 /** The navbar's entry to the super-operator: its state at a glance, and its window. */
 export default function SuperOperatorButton() {
-  const [status, setStatus] = useState<SuperStatus | null>(null)
+  const status = useSuperStatus((s) => s.status)
+  const setStatus = useSuperStatus((s) => s.set)
   const [open, setOpen] = useState(false)
   // kept here, above the window, so hiding and showing it keeps the choice; never stored
   const [workflowsOpen, setWorkflowsOpen] = useState(false)
 
-  useEffect(() => {
-    let gone = false
-    const load = async () => {
-      try {
-        const next = await api.superStatus()
-        if (!gone) setStatus(next)
-      } catch {
-        // the badge keeps its last state; the window shows errors of its own actions
-      }
-    }
-    void load()
-    const timer = setInterval(() => void load(), POLL_MS)
-    return () => {
-      gone = true
-      clearInterval(timer)
-    }
-  }, [])
+  useEffect(followSuperStatus, [])
 
   const state = status?.state ?? 'stopped'
   return (

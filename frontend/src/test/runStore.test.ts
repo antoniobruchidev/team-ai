@@ -157,6 +157,11 @@ describe('applyEvent', () => {
     ])
   })
 
+  it('a page the reviewer closed reads Closed by the reviewer', () => {
+    const s = play(ev('acknowledged', null, null, { escalation_id: 'e1', via: 'super' }))
+    expect(s.timeline.map((r) => r.note)).toEqual(['Closed by the reviewer'])
+  })
+
   it('node_input_received shows who answered', () => {
     const by = (p: Record<string, unknown>) => play(ev('node_waiting_input', 'ask', 1, { prompt: 'p' }), ev('node_input_received', 'ask', 1, { value: 'x', ...p }))
     expect(by({ by: 'operator' }).timeline.at(-1)?.note).toBe('input received · answered by operator')

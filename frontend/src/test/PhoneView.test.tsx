@@ -11,7 +11,7 @@ import { useOperator } from '../store/operator'
 import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
-import type { OperatorStatus, Workflow } from '../types'
+import type { OperatorStatus, SuperStatus, Workflow } from '../types'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
@@ -88,6 +88,7 @@ beforeEach(() => {
   term.buffer.active = { length: 0, baseY: 0, viewportY: 0, getLine: () => undefined }
   vi.spyOn(api, 'workflows').mockResolvedValue([])
   vi.spyOn(api, 'replies').mockResolvedValue([])
+  vi.spyOn(api, 'superStatus').mockResolvedValue({ state: 'stopped', dogs: false, dogs_blocked: 'x' } as SuperStatus)
   useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo', nodes: [] } as unknown as Workflow })
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
@@ -133,6 +134,21 @@ describe('PhoneView', () => {
     expect(screen.getByText('Demo')).toBeTruthy()
     expect(screen.getByText('footer demo 0')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Canvas' })).toBeNull()
+  })
+
+  it('the phone header shows the Dogs out badge while it is on', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue({ state: 'idle', dogs: true, dogs_blocked: null } as SuperStatus)
+    render(<PhoneView />)
+    const badge = await screen.findByText('Dogs out')
+    expect(badge.getAttribute('title')).toBe('The reviewer is deciding approvals in edit workflows')
+    expect(badge.closest('.phone-top')).toBeTruthy()
+  })
+
+  it('the phone header has no badge while the dogs are in', async () => {
+    render(<PhoneView />)
+    await act(async () => {})
+    expect(api.superStatus).toHaveBeenCalled()
+    expect(screen.queryByText('Dogs out')).toBeNull()
   })
 
   it('shows the attribution link on the phone', () => {

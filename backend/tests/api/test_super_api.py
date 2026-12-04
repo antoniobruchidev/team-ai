@@ -55,7 +55,8 @@ def _super(client) -> dict:
 
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
-        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0}
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0,
+        "dogs": False, "dogs_blocked": "Start the super-operator first."}
 
 
 def test_start_runs_claude_as_the_backends_own_user(client, settings):
@@ -980,3 +981,93 @@ def test_review_route_refuses_while_another_review_runs(client, monkeypatch):
     r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
     assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING
     assert client.portal.call(client.app.state.run_store.review_get, rid)["state"] == "waiting"
+
+
+# -- dogs out: the switch and the record ---------------------------------------
+
+FAR = {"X-Forwarded-For": "100.64.0.1"}
+
+
+@pytest.fixture
+def far_client(settings):
+    """A client whose requests may come through a proxy without a device approval."""
+    with TestClient(create_app(settings.model_copy(update={"device_approval": False}))) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+def test_dogs_on_needs_this_machine(far_client):
+    _super(far_client)
+    r = far_client.post("/api/super/dogs", json={"on": True}, headers=FAR)
+    assert r.status_code == 403 and "this machine only" in r.json()["detail"]
+    assert far_client.app.state.reviews.on is False
+    r = far_client.post("/api/super/dogs", json={"on": True})
+    assert r.status_code == 200 and r.json()["dogs"] is True
+
+
+def test_dogs_on_refused_with_the_reason(client):
+    from app.superop.reviews import NO_SUPER
+
+    r = client.post("/api/super/dogs", json={"on": True})
+    assert r.status_code == 409 and r.json()["detail"] == NO_SUPER
+    assert client.app.state.reviews.on is False
+
+
+def test_dogs_off_from_any_device(far_client):
+    _super(far_client)
+    assert far_client.post("/api/super/dogs", json={"on": True}).json()["dogs"] is True
+    r = far_client.post("/api/super/dogs", json={"on": False}, headers=FAR)
+    assert r.status_code == 200 and r.json()["dogs"] is False
+    assert far_client.app.state.reviews.on is False
+    r = far_client.post("/api/super/dogs", json={"on": False}, headers=FAR)  # already off: still fine
+    assert r.status_code == 200 and r.json()["dogs"] is False
+
+
+def test_status_carries_dogs(client):
+    from app.superop.reviews import NO_SUPER
+
+    st = client.get("/api/super").json()
+    assert st["dogs"] is False and st["dogs_blocked"] == NO_SUPER
+    started = client.post("/api/super/start").json()
+    assert started["dogs"] is False and started["dogs_blocked"] is None
+    on = client.post("/api/super/dogs", json={"on": True}).json()
+    assert on["dogs"] is True and on["state"] in ("starting", "idle")
+    assert client.get("/api/super").json()["dogs"] is True
+    stopped = client.post("/api/super/stop").json()
+    assert stopped["dogs"] is False and stopped["dogs_blocked"] == NO_SUPER
+
+
+def test_reviews_list_is_the_owners(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    store = client.app.state.run_store
+    first = client.portal.call(store.review_add, "proposal", 7, "flow")
+    client.portal.call(store.review_add, "write", 3, "flow")
+    for h in (headers, OperatorClient(client, "flow").headers):
+        assert client.get("/api/super/reviews", headers=h).status_code in (401, 403)
+    out = client.get("/api/super/reviews").json()
+    assert [r["kind"] for r in out] == ["write", "proposal"]  # newest first
+    assert out[1]["id"] == first["id"] and out[1]["slug"] == "flow" and out[1]["state"] == "waiting"
+    assert set(out[1]) >= {"id", "kind", "ref", "slug", "state", "verdict", "reasons", "flags", "note",
+                           "model", "cost", "created", "decided"}
+    assert not {"text", "packet"} & set(out[1])
+
+
+def test_the_reviews_list_holds_the_100_newest(client):
+    store = client.app.state.run_store
+    for i in range(105):
+        client.portal.call(store.review_add, "test", i, "flow")
+    out = client.get("/api/super/reviews").json()
+    assert len(out) == 100 and out[0]["ref"] == 104
+
+
+def test_the_super_token_cannot_flip_the_switch(client):
+    headers = _super(client)
+    for on in (True, False):
+        assert client.post("/api/super/dogs", json={"on": on}, headers=headers).status_code in (401, 403)
+    assert client.app.state.reviews.on is False
+    from app.api.superop import agent_router
+
+    agent = [r.path for r in agent_router.routes]
+    assert agent and all(p.startswith("/api/super/agent/") for p in agent)
+    assert not any("dogs" in p for p in agent)

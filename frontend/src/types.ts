@@ -359,6 +359,41 @@ export interface SuperStatus {
   unread: number
   /** Workflows handed to the owner by an incident (only the poll of `GET /api/super` carries it). */
   handed?: number
+  /** The dogs-out switch: approvals in edit workflows go to the reviewer. */
+  dogs?: boolean
+  /** Why the switch cannot be turned on now; null when it can. */
+  dogs_blocked?: string | null
+}
+
+/** A mechanical scan's finding on a request, as the reviewer saw it. */
+export interface ReviewFlag {
+  id?: number
+  rule: string
+  /** Which block or field: "code", "why", "node:fetch", ... */
+  where: string
+  /** 1-based line in that block; null for a free-text field. */
+  line: number | null
+  text: string
+}
+
+export type ReviewState = 'waiting' | 'reviewing' | 'approved' | 'rejected' | 'passed' | 'returned' | 'owner'
+
+/** One approval request the reviewer was given while the dogs were out. Reasons, flags and note are
+ * model and request text: shown only as plain text. */
+export interface Review {
+  id: number
+  kind: 'proposal' | 'write' | 'test'
+  ref: number
+  slug: string
+  state: ReviewState
+  verdict: string | null
+  reasons: string[]
+  flags: ReviewFlag[]
+  note: string | null
+  model: string | null
+  cost: number
+  created: number
+  decided: number | null
 }
 
 export interface IncidentNote {
