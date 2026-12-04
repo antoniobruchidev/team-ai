@@ -159,6 +159,9 @@ def test_codex_start_runs_server_and_pane_through_sudo(client_codex, fake_log, s
     assert roots == {"extraRoots": [str(cx / "skills")]}
     start = next(e["params"] for e in _entries(fake_log) if e.get("method") == "thread/start")
     assert 'load the "operator" skill' in start["developerInstructions"]
+    mem = settings.operator_dir / "wf" / "memory"
+    assert mem.is_dir() and mem.stat().st_mode & 0o7777 == 0o2770
+    assert f"live in {mem}:" in start["developerInstructions"]
     # Codex's sandbox makes mount points in its workspace, so the thread works in a dir the
     # Operator user can write, never in the repo (which it cannot).
     assert start["cwd"] == str(cx / "workspace")

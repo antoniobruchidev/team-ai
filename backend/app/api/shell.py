@@ -12,12 +12,13 @@ from pydantic import BaseModel
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.shell.handoffs import SHELL_OFF, UNKNOWN, HandoffRefused, ShellOff, UnknownHandoff, without_command
 from app.shell.lock import shell_allowed
+from app.superop.key import KEY
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
 ws_router = APIRouter()
-_same_slug = require_same_slug()
+_same_slug = require_same_slug(reserved=KEY)
 WS_LOCKED = 4423
 CHECK_S = 5.0  # how often an open socket with no output re-checks its unlock
 
@@ -49,17 +50,24 @@ def _shown(request: Request, p: Principal, h: dict) -> dict:
     return {**without_command(h), "locked": True}
 
 
-@router.post("/workflows/{slug}/shell", status_code=201)
-async def create(slug: str, body: HandoffBody, request: Request, p: Principal = Depends(_same_slug)) -> dict:
-    # A locked device must not fill the handoff slots: the owner makes one only where the shell is allowed.
-    if p.kind == "owner" and not shell_allowed(request, p, request.app.state.shell_lock):
-        raise HTTPException(403, {"error": "shell_locked"})
+def make_handoff(request: Request, slug: str, body: HandoffBody) -> dict:
+    """The handoff under `slug`, or the refusal as HTTP: the workflows' route and the super-operator's."""
     try:
         return request.app.state.shell_handoffs.create(slug, body.command, body.reason, body.cwd)
     except ShellOff:
         raise HTTPException(409, {"error": "shell_off", "message": SHELL_OFF})
     except HandoffRefused as e:
         raise HTTPException(422, {"error": "shell_refused", "message": str(e)})
+
+
+@router.post("/workflows/{slug}/shell", status_code=201)
+async def create(slug: str, body: HandoffBody, request: Request, p: Principal = Depends(_same_slug)) -> dict:
+    if slug == KEY:  # only the super-operator hands a command under its key, on its own route
+        raise HTTPException(404, "workflow not found")
+    # A locked device must not fill the handoff slots: the owner makes one only where the shell is allowed.
+    if p.kind == "owner" and not shell_allowed(request, p, request.app.state.shell_lock):
+        raise HTTPException(403, {"error": "shell_locked"})
+    return make_handoff(request, slug, body)
 
 
 @router.get("/workflows/{slug}/shell")

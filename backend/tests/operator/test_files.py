@@ -196,3 +196,60 @@ def test_repos_dir_is_read_from_harness_operator_repos(monkeypatch):
     # The name the setup script and the guide print for .env.
     monkeypatch.setenv("HARNESS_OPERATOR_REPOS", "/var/lib/harness/repos")
     assert Settings().operator_repos == Path("/var/lib/harness/repos")
+
+
+def test_memory_dir_is_under_the_workflows_work_folder_and_none_without_operator_dir(tmp_path):
+    assert files.memory_dir(Settings(operator_dir=tmp_path / "op"), "wf") == tmp_path / "op" / "wf" / "memory"
+    assert files.memory_dir(Settings(operator_dir=None), "wf") is None
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_ensure_memory_creates_a_group_writable_setgid_folder(tmp_path, umask):
+    old = os.umask(umask)
+    try:
+        made = files.ensure_memory(tmp_path / "work")
+    finally:
+        os.umask(old)
+    assert made == tmp_path / "work" / "memory"
+    assert made.is_dir() and made.stat().st_mode & 0o7777 == 0o2770
+
+
+def test_ensure_memory_leaves_an_existing_folder_and_its_notes_alone(tmp_path):
+    mem = tmp_path / "work" / "memory"
+    mem.mkdir(parents=True)
+    note = mem / "MEMORY.md"
+    note.write_text("- a note\n")
+    mem.chmod(0o750)
+    assert files.ensure_memory(tmp_path / "work") == mem
+    assert note.read_text() == "- a note\n"
+    assert mem.stat().st_mode & 0o7777 == 0o750
+
+
+def test_ensure_memory_refuses_a_symlink(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (work / "memory").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(RuntimeError):
+        files.ensure_memory(work)
+    (work / "memory").unlink()
+    (work / "memory").write_text("a file")
+    with pytest.raises(RuntimeError):
+        files.ensure_memory(work)
+
+
+def test_the_prompt_names_the_memory_folder_only_when_given():
+    base = files.system_prompt("flow", Path("/repo"), "edit")
+    assert "memory" not in base
+    assert files.system_prompt("flow", Path("/repo"), "edit", memory=Path("/op/flow/memory")) == (
+        base + ' Your notes about this workflow live in /op/flow/memory: read MEMORY.md there before'
+        ' anything else, and keep it current (see "Your memory" in the skill).')
+
+
+@pytest.mark.parametrize("mode", ["edit", "monitor"])
+def test_settings_allow_reading_and_editing_the_memory_folder_in_edit_and_monitor(tmp_path, mode):
+    mem = tmp_path / "op" / "wf" / "memory"
+    path = files.write_settings(tmp_path / "op", mode, tmp_path / "tokens", tmp_path / "tickets",
+                                mcp_config=tmp_path / "mcp.json", python=Path("/py"), memory=mem)
+    allow = json.loads(path.read_text())["permissions"]["allow"]
+    assert f"Read(/{mem.resolve()}/**)" in allow and f"Edit(/{mem.resolve()}/**)" in allow

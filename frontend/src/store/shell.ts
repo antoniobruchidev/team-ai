@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import { create } from 'zustand'
 
 export type HandoffState = 'waiting' | 'running' | 'exited' | 'cancelled' | 'closed' | 'expired'
@@ -44,7 +45,9 @@ interface ShellStore {
   hide: (id: string) => void
 }
 
-export const useShell = create<ShellStore>((set) => ({
+/** One workflow's handed commands (plus the device's unlock and status). */
+export const createShell = () =>
+  create<ShellStore>((set) => ({
   unlock: null,
   handoffs: [],
   open: [],
@@ -76,3 +79,23 @@ export const useShell = create<ShellStore>((set) => ({
     }),
   hide: (id) => set((s) => ({ open: s.open.filter((x) => x !== id) })),
 }))
+
+export type ShellStoreApi = ReturnType<typeof createShell>
+
+/** The device: its unlock token and shell status, and the open workflow's handoffs. */
+export const useShell = createShell()
+
+/** The store the surrounding components keep handoffs in: the workflow's, unless a window provides its own.
+ * `unlock` and `status` are the device's and are always read from `useShell`, never from this. */
+export const ShellContext = createContext<ShellStoreApi>(useShell)
+export const useHandoffStore = () => useContext(ShellContext)
+
+/** Makes a handoff store follow the device's lock: when `useShell` locks, what it fetched is dropped too.
+ * Returns the unsubscribe. */
+export function followDeviceLock(store: ShellStoreApi): () => void {
+  return useShell.subscribe((s, prev) => {
+    if (prev.unlock !== null && s.unlock === null) {
+      store.setState((x) => ({ handoffs: x.handoffs.map((h) => ({ ...h, command: null, reason: null, cwd: null, tail: null })) }))
+    }
+  })
+}

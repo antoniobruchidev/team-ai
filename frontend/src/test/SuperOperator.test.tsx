@@ -1,10 +1,21 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const phone = vi.hoisted(() => ({ phone: false }))
+vi.mock('../components/phone/usePhone', () => ({ usePhone: () => phone }))
+const term = vi.hoisted(() => ({
+  write: vi.fn((_data: unknown, done?: () => void) => done?.()),
+  resize: vi.fn(), onData: vi.fn(), open: vi.fn(), dispose: vi.fn(), loadAddon: vi.fn(),
+  textarea: undefined as unknown as HTMLTextAreaElement, cols: 80, rows: 24,
+}))
+vi.mock('@xterm/xterm', () => ({ Terminal: function Terminal() { return term } }))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: function FitAddon() { return { fit: vi.fn() } } }))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
+
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn() } }
+  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn() } }
 })
 vi.mock('../components/TerminalPane', () => ({
   default: ({ socketUrl }: { socketUrl?: string }) => <div data-testid="term">{socketUrl}</div>,
@@ -12,6 +23,10 @@ vi.mock('../components/TerminalPane', () => ({
 
 import { api } from '../api/client'
 import SuperOperatorButton from '../components/SuperOperator'
+import FilesButton from '../components/files/FilesButton'
+import ShellWindows from '../components/shell/ShellWindow'
+import { useHanded, type HandedFile } from '../store/handed'
+import { useShell, type Handoff } from '../store/shell'
 import type { SuperOperatorRow, SuperStatus } from '../types'
 
 const status = (over: Partial<SuperStatus> = {}): SuperStatus => ({
@@ -22,7 +37,48 @@ const rows: SuperOperatorRow[] = [
   { slug: 'probe', name: 'Probe', state: 'idle', agent: 'claude_code', mode: 'monitor', pending_wakes: 0 },
 ]
 
+class FakeSocket {
+  static instances: FakeSocket[] = []
+  static OPEN = 1
+  OPEN = 1
+  readyState = 1
+  binaryType = ''
+  onopen: (() => void) | null = null
+  onmessage: ((m: { data: unknown }) => void) | null = null
+  onclose: ((e: { code: number }) => void) | null = null
+  send = vi.fn()
+  close = vi.fn()
+  url: string
+  constructor(url: string) {
+    this.url = url
+    FakeSocket.instances.push(this)
+  }
+}
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+const file = (id: string, title: string): HandedFile => ({ id, title, path: `/p/${id}.md`, kind: 'text', size: 3, handed_at: 1 })
+const handoff = (slug: string, id: string, reason: string): Handoff => ({
+  id, slug, command: 'sudo apt install ripgrep', reason, cwd: '/home/me', state: 'waiting', exit: null, created_at: 1, tail: null,
+})
+let files: Record<string, HandedFile[]>
+let shell: Record<string, Handoff[]>
+const sock = (slug: string) => FakeSocket.instances.filter((x) => x.url.endsWith(`/ws/workflows/${slug}`))
+/** Files and commands each keep a socket on a workflow's bus: a message goes to every one, as the bus does. */
+const emit = (slug: string, msg: object) => act(() => sock(slug).forEach((x) => x.onmessage?.({ data: JSON.stringify(msg) })))
+
 beforeEach(() => {
+  files = { super: [], wf: [] }
+  shell = { super: [], wf: [] }
+  FakeSocket.instances = []
+  vi.stubGlobal('WebSocket', FakeSocket)
+  useShell.setState({ unlock: null, handoffs: [], open: [], status: null })
+  useHanded.setState({ files: [], open: [] })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/shell/state') return json({ on: true, local: true, unlocked: false, has_password: false })
+    const m = /^\/api\/workflows\/(\w+)\/shell(?:\/(\w+))?$/.exec(url)
+    if (m) return json(m[2] ? shell[m[1]].find((h) => h.id === m[2]) : shell[m[1]].map((h) => ({ ...h, command: null, reason: null, cwd: null })))
+    return new Response('', { status: 404 })
+  }))
+  vi.mocked(api.handedFiles).mockReset().mockImplementation(async (slug: string) => files[slug] ?? [])
   vi.mocked(api.superStatus).mockReset().mockResolvedValue(status())
   vi.mocked(api.superOperators).mockReset().mockResolvedValue(rows)
   vi.mocked(api.startSuper).mockReset().mockResolvedValue(status({ state: 'starting', pid: 7 }))
@@ -31,7 +87,10 @@ beforeEach(() => {
   vi.mocked(api.stopOperator).mockReset().mockResolvedValue({} as never)
   vi.mocked(api.operator).mockReset().mockResolvedValue({ state: 'idle' } as never)
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 const open = async () => {
   render(<SuperOperatorButton />)
@@ -104,5 +163,60 @@ describe('SuperOperatorButton', () => {
     const win = await open()
     await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
     expect(await within(win).findByRole('alert')).toHaveTextContent('claude was not found')
+  })
+
+  it('shows a file the super-operator handed', async () => {
+    files.super = [file('f1', 'Quarterly notes')]
+    const win = await open()
+    expect(api.handedFiles).toHaveBeenCalledWith('super')
+    await userEvent.click(await within(win).findByRole('button', { name: /Quarterly notes/ }))
+    expect(await screen.findByRole('dialog', { name: 'Quarterly notes' })).toBeInTheDocument()
+  })
+
+  it('a file handed while the window is open appears without reload', async () => {
+    const win = await open()
+    await waitFor(() => expect(sock('super')).toHaveLength(2))
+    expect(within(win).getByText('Nothing handed to you yet.')).toBeInTheDocument()
+    emit('super', { type: 'file_handed', file: file('n', 'Fresh file') })
+    expect(await within(win).findByRole('button', { name: /Fresh file/ })).toBeInTheDocument()
+  })
+
+  it('shows a waiting command with its reason', async () => {
+    shell.super = [handoff('super', 'h1', 'Install ripgrep for the search node')]
+    await open()
+    const cmd = await screen.findByRole('dialog', { name: 'Command from the super-operator' })
+    expect(await within(cmd).findByText('Install ripgrep for the search node')).toBeInTheDocument()
+  })
+
+  it('closing the window stops its sockets', async () => {
+    await open()
+    await waitFor(() => expect(sock('super').length).toBeGreaterThan(0))
+    cleanup()
+    for (const x of sock('super')) expect(x.close).toHaveBeenCalled()
+  })
+
+  it('does not mix with the open workflow: its files and commands stay its own', async () => {
+    files.wf = [file('w1', 'Workflow file')]
+    files.super = [file('s1', 'Super file')]
+    shell.wf = [handoff('wf', 'hw', 'Workflow reason')]
+    shell.super = [handoff('super', 'hs', 'Super reason')]
+    render(<><FilesButton slug="wf" /><ShellWindows slug="wf" /><SuperOperatorButton /></>)
+    await userEvent.click(await screen.findByRole('button', { name: /Super/ }))
+    const win = await screen.findByRole('dialog', { name: 'Super-operator' })
+    await within(win).findByRole('button', { name: /Super file/ })
+    expect(await screen.findByText('Workflow reason')).toBeInTheDocument()
+    expect(await screen.findByText('Super reason')).toBeInTheDocument()
+    // loading the Super lists left the workflow's alone
+    expect(useShell.getState().handoffs.map((h) => h.id)).toEqual(['hw'])
+    expect(useHanded.getState().files.map((f) => f.id)).toEqual(['w1'])
+    // a file handed to super reaches only the Super window
+    await waitFor(() => expect(sock('super')).toHaveLength(2))
+    emit('super', { type: 'file_handed', file: file('s2', 'Second super file') })
+    expect(await within(win).findByRole('button', { name: /Second super file/ })).toBeInTheDocument()
+    expect(useHanded.getState().files.map((f) => f.id)).toEqual(['w1'])
+    // and one handed to the workflow only the workflow's
+    emit('wf', { type: 'file_handed', file: file('w2', 'Second workflow file') })
+    await waitFor(() => expect(useHanded.getState().files.map((f) => f.id)).toEqual(['w2', 'w1']))
+    expect(within(win).queryByRole('button', { name: /Second workflow file/ })).not.toBeInTheDocument()
   })
 })

@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import { create } from 'zustand'
 import { api } from '../api/client'
 
@@ -24,7 +25,9 @@ interface HandedState {
   received: (file: HandedFile) => void
 }
 
-export const useHanded = create<HandedState>((set) => ({
+/** One workflow's handed files. The Super window makes a second one of its own. */
+export const createHanded = () =>
+  create<HandedState>((set) => ({
   files: [],
   open: [],
   load: async (slug) => {
@@ -43,3 +46,12 @@ export const useHanded = create<HandedState>((set) => ({
       open: s.open.includes(file.id) ? s.open : [...s.open, file.id],
     })),
 }))
+
+export type HandedStore = ReturnType<typeof createHanded>
+
+/** The open workflow's files. */
+export const useHanded = createHanded()
+
+/** The store the surrounding components use: the workflow's, unless a window provides its own. */
+export const HandedContext = createContext<HandedStore>(useHanded)
+export const useHandedStore = () => useContext(HandedContext)

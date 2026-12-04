@@ -30,7 +30,34 @@ _ALLOW = [
 ]
 
 
-def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) -> str:
+def memory_dir(settings: Settings, slug: str) -> Path | None:
+    """This workflow's notes folder, inside its work folder; None while operator_dir is unset."""
+    base = settings.operator_dir
+    return None if base is None else base / slug / "memory"
+
+
+def ensure_memory(work: Path) -> Path:
+    """Creates `work/memory` at a Start when missing: group-writable and setgid, so the Operator's
+    OS user writes in it through the work folder's group. An existing folder (its notes, owner
+    and mode) is never touched; a symlink or a file in its place is refused."""
+    mem = work / "memory"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(mem, 0o2770)
+    except FileExistsError:
+        if mem.is_symlink() or not mem.is_dir():
+            raise RuntimeError(f"{mem} is not a real directory") from None
+        return mem
+    fd = os.open(mem, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, 0o2770)  # mkdir honours the umask and may drop setgid
+    finally:
+        os.close(fd)
+    return mem
+
+
+def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None,
+                  memory: Path | None = None) -> str:
     prompt = (
         f'You are the operator of workflow "{slug}" in the Harness canvas at {cwd}. '
         f'Operator mode: {mode}. Before anything else, load the "operator" skill and follow it. '
@@ -39,6 +66,9 @@ def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) ->
     if repos:
         prompt += (f" Your own git repos live in {repos}: one per project, local only, never"
                    ' pushed (see "Your own repos" in the skill).')
+    if memory is not None:
+        prompt += (f" Your notes about this workflow live in {memory}: read MEMORY.md there before"
+                   ' anything else, and keep it current (see "Your memory" in the skill).')
     return prompt
 
 
@@ -94,7 +124,8 @@ async def sudo_kill(settings: Settings, os_user: str, pid: int, sig: str = "KILL
 
 def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,
                    mcp_config: Path, python: Path, steps_dir: Path | None = None, web: bool = False,
-                   files: bool = False, repos: Path | None = None) -> Path:
+                   files: bool = False, repos: Path | None = None,
+                   memory: Path | None = None) -> Path:
     """`web` and `files`: whether an agent step of the workflow has a profile with that tool, as
     read at Start. `files` opens only `steps_dir`, which holds each waiting step's scratch folder."""
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
@@ -119,6 +150,9 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
     if files and steps_dir is not None:
         abs_steps = steps_dir.resolve()
         allow += [f"Read(/{abs_steps}/**)", f"Edit(/{abs_steps}/**)"]
+    if memory is not None:  # both modes: notes are not a change to the workflow
+        abs_memory = memory.resolve()
+        allow += [f"Read(/{abs_memory}/**)", f"Edit(/{abs_memory}/**)"]
     permissions: dict = {"allow": allow, "deny": deny}
     if repos is not None:
         # The Operator's own repos folder, here and not as --add-dir: the flag asks "Adding a new

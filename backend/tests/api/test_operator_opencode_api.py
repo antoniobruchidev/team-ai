@@ -183,6 +183,9 @@ def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
     prompt = settings.operator_dir / "wf" / "operator-prompt.md"
     assert 'load the "operator" skill' in prompt.read_text() and prompt.stat().st_mode & 0o777 == 0o640
     assert cfg["instructions"] == [str(prompt)]
+    mem = settings.operator_dir / "wf" / "memory"
+    assert mem.is_dir() and mem.stat().st_mode & 0o7777 == 0o2770
+    assert f"live in {mem}:" in prompt.read_text()
     assert b"fake-opencode tui " + body["session_id"].encode() in _wait(
         lambda: client.app.state.operator.scrollback("wf"))
     live = client.app.state.operator.session_for("wf")

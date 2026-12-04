@@ -15,13 +15,14 @@ import secrets
 import signal
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.nodes.builtin.operator import SHELL
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
+from app.superop.key import KEY
 
 log = logging.getLogger(__name__)
 
@@ -191,6 +192,8 @@ class HandoffService:
         self.on = on  # whether the shell is switched on, read at each create
         self.terminal_bus = Bus()  # keyed by handoff id; payloads {"data": bytes}
         self._handoffs: dict[str, _Handoff] = {}  # in creation order
+        # What the super-operator's command ending calls (it has no wake queue): set once it exists.
+        self.on_super_end: Callable[[dict], Awaitable[None]] | None = None
 
     # Reading.
 
@@ -406,6 +409,13 @@ class HandoffService:
         marker = f"exit {exit}" if state == "exited" and exit is not None else state
         self._draw(h, f"\r\n[{marker}]\r\n".encode())
         self._announce(h)
+        if h.slug == KEY:
+            try:
+                if self.on_super_end is not None:
+                    await self.on_super_end(h.as_dict())
+            except Exception:  # noqa: BLE001 - as below: the handoff has ended either way
+                log.exception("shell handoff %s: the super-operator was not told", h.id)
+            return
         try:
             mode = await self.wake.mode(h.slug)
             await self.wake.enqueue(h.slug, "", SHELL, None,

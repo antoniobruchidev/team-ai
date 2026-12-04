@@ -11,6 +11,8 @@ from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
+from app.store.workflows import RESERVED
+from app.superop.key import KEY
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -152,12 +154,18 @@ async def import_workflow(request: Request, p: Principal = Depends(principal)) -
 
 @router.get("/workflows/{slug}", dependencies=[Depends(require_same_slug())])
 async def get_workflow(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
+    body = read_workflow(request, slug)
+    if p.via == "remote":  # opening a workflow on the phone selects it for unrouted Telegram messages
+        await request.app.state.run_store.tg_state_set("last_selected", slug)
+    return body
+
+
+def read_workflow(request: Request, slug: str) -> dict:
+    """The workflow with its validation issues; reading it selects nothing."""
     try:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    if p.via == "remote":  # opening a workflow on the phone selects it for unrouted Telegram messages
-        await request.app.state.run_store.tg_state_set("last_selected", slug)
     return _result(*_with_waiting(request, *validate(wf, request.app.state.registry)))
 
 
@@ -346,6 +354,8 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
     new = slugify(name)
     if not new:
         raise HTTPException(422, "name must contain letters or digits")
+    if new == KEY:
+        raise HTTPException(422, RESERVED)
     async with state.operator.lock(slug):
         _refuse_live(state, slug)
         wf = store.load(slug)

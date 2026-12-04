@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { handedFileUrl } from '../../api/client'
-import { useHanded, type HandedFile } from '../../store/handed'
+import { useHandedStore, type HandedFile } from '../../store/handed'
 import FloatingWindow from '../FloatingWindow'
 import HtmlFrame from '../HtmlFrame'
 import Markdown from '../Markdown'
@@ -35,8 +35,9 @@ function Body({ slug, file }: { slug: string; file: HandedFile }) {
 
 /** One handed file in a floating window. `_` puts it back in Files; `×` removes it. */
 export default function FileWindow({ slug, file }: { slug: string; file: HandedFile }) {
-  const hide = useHanded((s) => s.hide)
-  const remove = useHanded((s) => s.remove)
+  const store = useHandedStore()
+  const hide = store((s) => s.hide)
+  const remove = store((s) => s.remove)
   const [removeFailed, setRemoveFailed] = useState(false)
   return (
     <FloatingWindow

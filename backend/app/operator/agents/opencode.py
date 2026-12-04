@@ -156,7 +156,8 @@ class OpenCodeAgent:
         url = f"http://127.0.0.1:{port}"
         prompt = files.write_private_text(
             ctx.work / "operator-prompt.md",
-            files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos), ctx.perm)
+            files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos,
+                               files.memory_dir(self.settings, ctx.slug)), ctx.perm)
         _closed_work_dir(ctx.work)
         oc = ctx.work / "opencode"
         for d in (oc, *(oc / x for x in _XDG)):

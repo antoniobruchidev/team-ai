@@ -405,6 +405,9 @@ export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
   `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
 
+/** The reserved slug the super-operator's files and commands are stored under. */
+export const SUPER_SLUG = 'super'
+
 /** Where a file the Operator handed over is served. */
 export const handedFileUrl = (slug: string, id: string) => `/api/workflows/${enc(slug)}/files/${enc(id)}`
 

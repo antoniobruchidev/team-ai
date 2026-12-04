@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isShellLocked, shellApi } from '../../api/client'
 import { connectShellHandoffs, openShellSocket } from '../../api/ws'
-import { isLive, useShell, type Handoff } from '../../store/shell'
+import { isLive, useHandoffStore, useShell, type Handoff } from '../../store/shell'
 import FloatingWindow from '../FloatingWindow'
 import { usePhone } from '../phone/usePhone'
 import XtermView, { type Xterm } from '../XtermView'
@@ -34,7 +34,8 @@ function Detail({ d }: { d: Handoff }) {
 
 /** One handed-over command: Locked and the unlock prompt on a locked remote device; otherwise the
  * full command as text above its terminal, where only a bare Enter runs it (the backend's rule). */
-export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
+export function ShellWindow({ slug, h, title = SHELL_TITLE }: { slug: string; h: Handoff; title?: string }) {
+  const handoffStore = useHandoffStore()
   const status = useShell((s) => s.status)
   const unlock = useShell((s) => s.unlock)
   const local = !!status?.local
@@ -106,12 +107,12 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
   )
 
   const close = async () => {
-    const hide = () => useShell.getState().hide(h.id)
+    const hide = () => handoffStore.getState().hide(h.id)
     if (!allowed || !live) return hide()
     if (!window.confirm(h.state === 'running' ? 'Stop the command?' : 'Close it without running it?')) return
     setErr(null)
     try {
-      useShell.getState().received(await shellApi.close(slug, h.id))
+      handoffStore.getState().received(await shellApi.close(slug, h.id))
       hide()
     } catch (e) {
       if (isShellLocked(e)) lapsed()
@@ -128,7 +129,7 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
   const marker = endMarker(h)
   return (
     <FloatingWindow
-      title={SHELL_TITLE}
+      title={title}
       subtitle={live ? h.state : undefined}
       onClose={() => void close()}
       closeTitle={live ? 'Close: a waiting command never runs, a running one is stopped' : 'Close the window'}
@@ -175,23 +176,25 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
 
 /** The open workflow's handed-over commands: the list, the bus, and a window per open one. On the
  * phone no window opens: one line says a command is waiting. */
-export default function ShellWindows({ slug }: { slug: string }) {
+export default function ShellWindows({ slug, title }: { slug: string; title?: string }) {
   const { phone } = usePhone()
-  const handoffs = useShell((s) => s.handoffs)
-  const open = useShell((s) => s.open)
+  const handoffStore = useHandoffStore()
+  const handoffs = handoffStore((s) => s.handoffs)
+  const open = handoffStore((s) => s.open)
 
   useEffect(() => {
-    const store = useShell.getState()
-    useShell.setState({ handoffs: [], open: [] })
-    shellApi.state().then(store.setStatus, () =>
+    const device = useShell.getState()
+    const store = handoffStore.getState()
+    handoffStore.setState({ handoffs: [], open: [] })
+    shellApi.state().then(device.setStatus, () =>
       // unknown: treat it as a locked remote device, never as this machine
-      store.setStatus({ on: false, local: false, unlocked: false, has_password: false }),
+      device.setStatus({ on: false, local: false, unlocked: false, has_password: false }),
     )
     const refetch = () => void shellApi.list(slug).then(store.loaded).catch(() => {})
     refetch()
     const conn = connectShellHandoffs(slug, (h) => h.slug === slug && store.received(h), refetch)
     return () => conn.close()
-  }, [slug])
+  }, [slug, handoffStore])
 
   if (phone) {
     return handoffs.some((h) => h.slug === slug && h.state === 'waiting') ? (
@@ -202,7 +205,7 @@ export default function ShellWindows({ slug }: { slug: string }) {
     <>
       {open.map((id) => {
         const h = handoffs.find((x) => x.id === id)
-        return h ? <ShellWindow key={id} slug={slug} h={h} /> : null
+        return h ? <ShellWindow key={id} slug={slug} h={h} title={title} /> : null
       })}
     </>
   )

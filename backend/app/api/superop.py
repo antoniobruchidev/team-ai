@@ -5,11 +5,16 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
+from app.api.handed import HandBody, store_file
 from app.api.operator import _client_to_pty
+from app.api.shell import HandoffBody, _of_slug, make_handoff
+from app.api.runs import StartRequest, launch_run, read_run, runs_page
+from app.api.workflows import read_workflow
+from app.operator.service import RESERVED_SLUG
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -91,6 +96,49 @@ async def agent_messages(request: Request) -> list[dict]:
     return await request.app.state.run_store.super_messages_recent()
 
 
+@agent_router.get("/api/super/agent/workflows", dependencies=[Depends(require_super)])
+async def agent_workflows(request: Request) -> dict:
+    return await request.app.state.superop.workflows_overview()
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}", dependencies=[Depends(require_super)])
+async def agent_workflow(slug: str, request: Request) -> dict:
+    return read_workflow(request, slug)
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}/runs", dependencies=[Depends(require_super)])
+async def agent_runs(slug: str, request: Request, before: float | None = None, before_id: str | None = None,
+                     limit: int = Query(50, ge=1, le=200)) -> list[dict]:
+    _known(request, slug)
+    return await runs_page(request, slug, before, before_id, limit)
+
+
+@agent_router.get("/api/super/agent/runs/{run_id}", dependencies=[Depends(require_super)])
+async def agent_run(run_id: str, request: Request) -> dict:
+    return await read_run(request, run_id)
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}/nodes/{node_id}/history", dependencies=[Depends(require_super)])
+async def agent_node_history(slug: str, node_id: str, request: Request) -> list[dict]:
+    _known(request, slug)
+    return await request.app.state.run_store.node_history(slug, node_id)
+
+
+@agent_router.post("/api/super/agent/workflows/{slug}/runs", status_code=201, dependencies=[Depends(require_super)])
+async def agent_start_run(slug: str, request: Request) -> dict:
+    """A run of any workflow, monitor ones too: the ordinary refusals (errors, a serving run) still hold."""
+    if slug == KEY:  # a workflow file of that name from before the reservation: readable, never run
+        raise HTTPException(409, RESERVED_SLUG)
+    return (await launch_run(request, slug, StartRequest())).model_dump()
+
+
+def _known(request: Request, slug: str) -> None:
+    try:
+        request.app.state.superop._known(slug)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
+
+
 @agent_router.post("/api/super/agent/operators/{slug}/start", dependencies=[Depends(require_super)])
 async def agent_start(slug: str, request: Request) -> dict:
     try:
@@ -118,6 +166,21 @@ async def agent_message(slug: str, body: Message, request: Request) -> dict:
         return await request.app.state.superop.message_operator(slug, body.text)
     except LookupError:
         raise HTTPException(404, "workflow not found")
+
+
+@agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])
+async def agent_hand_file(body: HandBody, request: Request, response: Response) -> dict:
+    return store_file(request, KEY, body, response)
+
+
+@agent_router.post("/api/super/agent/shell", status_code=201, dependencies=[Depends(require_super)])
+async def agent_hand_command(body: HandoffBody, request: Request) -> dict:
+    return make_handoff(request, KEY, body)
+
+
+@agent_router.get("/api/super/agent/shell/{id}", dependencies=[Depends(require_super)])
+async def agent_command(id: str, request: Request) -> dict:
+    return _of_slug(request, KEY, id)
 
 
 # -- sockets -----------------------------------------------------------------
