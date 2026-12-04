@@ -1,11 +1,14 @@
 """The packet: everything a reviewer reads about one approval request, assembled by TeamAI from
 its own records. The reviewer sees nothing else.
 
-Who wrote what is kept apart: `facts` are TeamAI's records, `claims` the requester's own words,
-`blocks` the code asked for, `summary` the page TeamAI would have sent the owner. Every string a
-request supplied is data: in `text()` no line of it can read as a section heading, and none of it
-comes before the `REQUEST` heading. Secret values never enter a packet; a value found in a request
-is shown as `<secret NAME>`.
+Who wrote what is kept apart: `facts` are TeamAI's records (with what the request supplied grouped
+under AS_ASKED), `claims` the requester's own words, `blocks` the code asked for, whole, as the
+owner's dialog shows it, `summary` the page TeamAI would have sent the owner.
+
+In `text()` only TeamAI's own headings and labels start at the left margin. Every line of text that
+came from the request starts with GUTTER (two spaces and a bar), every line of code with its number
+and a bar, so no request text can pass as TeamAI's. Secret values never enter a packet: a value
+found anywhere (also JSON-escaped) is shown as `<secret NAME>`.
 
 Building a packet has no side effects: it only reads stores, the library and the live run.
 """
@@ -13,6 +16,7 @@ Building a packet has no side effects: it only reads stores, the library and the
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -33,16 +37,23 @@ HEADINGS = [
     "THE REQUESTER'S CLAIMS (written by the agent asking; not verified)",
     "SCAN FLAGS (mechanical; a clean scan is not evidence of safety)",
 ]
+INTRO = ("Lines TeamAI wrote start at the left margin. Every line of the request's own text starts with "
+         "two spaces and a bar; every line of code starts with its line number and a bar.")
+GUTTER = "  | "  # every line of request-derived text
 MAX_CHARS = 60_000
 CUT_LINE = "PACKET CUT: too long to review whole"
-VALUE_MAX = 2000  # a write's or a test's input, a test log: longer ones are cut and marked
-MARK = "==="  # this module's sub-headings inside a section
-# A line of request text whose start reads as one of these is quoted with "> ".
-_FORGEABLE = tuple(h.split(" (")[0] for h in HEADINGS) + ("PACKET CUT", MARK)
+VALUE_CUT_LINE = "PACKET CUT: an input was too long to show whole"
+VALUE_MAX = 8000  # a write's or a test's input: longer ones are cut, marked, and the packet is cut
+LOG_MAX = 2000  # a proposal's test log and outputs (TeamAI's records of a past run)
+AS_ASKED = "as asked (TeamAI did not verify)"
+RUNS_LOOKED_AT = 20  # a code proposal's previous code: the newest runs searched for it
 _NEWLINES = re.compile(r"\r\n|\r|\n")  # the scan's line breaks: numbering agrees with its flags
-_PY_HEAD = (re.compile(r"effect:(read|write)\Z"), re.compile(r"network:on\Z"), re.compile(r"lan:on\Z"),
-            re.compile(r"limits:.*\Z"))
-_WIRE = "storage-wire\n"
+_WIRE_RE = re.compile(
+    r"storage-wire\ncode:(?P<code>[^\n]*)\nport:(?P<port>[^\n]*)\nstorage:(?P<storage>.*)"
+    r"\nkind:(?P<kind>managed|folder|server)\npath:(?P<path>[^\n]*)\naccess:(?P<access>[^\n]*)"
+    r"(?:\nserver:(?P<server>[^\n]*)\nfolder:(?P<folder>[^\n]*))?",
+    re.S,
+)
 _JSON_TYPES = {"docker_service", "app_service", "codespace"}
 _EXPRESSION_TYPES = {"condition", "guard", "loop"}
 
@@ -70,22 +81,17 @@ def _show(line: str) -> str:
     return "".join(out)
 
 
-def _forged(line: str) -> bool:
-    folded = unicodedata.normalize("NFKC", line).lstrip().upper()
-    return folded.startswith(_FORGEABLE)
-
-
-def _theirs(text: str) -> list[str]:
-    """Request text as packet lines: made visible, and quoted where a line could pass for a heading."""
-    out = []
-    for raw in _lines(str(text)):
-        line = _show(raw)
-        out.append("> " + line if _forged(line) else line)
-    return out
+def _gutter(text: str) -> list[str]:
+    """Request-derived text as packet lines: each behind GUTTER, every hidden character visible."""
+    return [GUTTER + _show(line) for line in _lines(str(text))]
 
 
 def _json(value: Any) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, default=str)
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def _numbered(code: str) -> list[str]:
@@ -93,34 +99,38 @@ def _numbered(code: str) -> list[str]:
 
 
 def _diff(previous: str, code: str) -> list[str]:
-    rows = difflib.unified_diff(_lines(previous), _lines(code), "previous", "new", lineterm="")
-    out = []
-    for row in rows:
-        line = _show(row)
-        out.append("  " + ("> " + line if _forged(line) else line))
-    return out or ["  (no difference)"]
+    rows = list(difflib.unified_diff(_lines(previous), _lines(code), "previous", "new", lineterm=""))
+    return [GUTTER + _show(r) for r in rows] or ["(no difference)"]
 
 
-def _cut_value(value: Any) -> Any:
-    """The value, or when it is longer than VALUE_MAX characters (as text, or as JSON), its start, marked."""
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-    if len(text) <= VALUE_MAX:
-        return value
-    return {"cut": True, "length": len(text), "start": text[:VALUE_MAX]}
+def _blank_head(text: str, head: str) -> str:
+    """For the scan only: `text` with the header TeamAI generated (`head`, derived from the
+    config) blanked, lines kept so the scan's line numbers are the block's. Unchanged unless the
+    text starts with exactly that header."""
+    if head and head.endswith("\n") and text.startswith(head):
+        return "\n" * head.count("\n") + text[len(head):]
+    return text
 
 
 class _Masker:
-    """Replaces each secret value found in a string with `<secret NAME>`. A value spanning lines is
-    replaced one line at a time, so code keeps its line count (and the scan's line numbers)."""
+    """Replaces each secret value found in a string with `<secret NAME>`: as stored, and as JSON
+    escapes it (pages hold JSON). A value spanning lines is replaced one line at a time (its
+    escaped forms hold no line break), so code keeps its line count and the scan's line numbers."""
 
     def __init__(self, secrets) -> None:
-        pairs: list[tuple[str, str]] = []
+        pairs: dict[str, str] = {}
         if secrets is not None:
             values = secrets.get_many(sorted(secrets.names()))
             for name, value in values.items():
-                pieces = value.splitlines() if ("\n" in value or "\r" in value) else [value]
-                pairs += [(p, name) for p in pieces if len(p) >= 4]
-        self.pairs = sorted(pairs, key=lambda p: len(p[0]), reverse=True)
+                multi = "\n" in value or "\r" in value
+                pieces = value.splitlines() if multi else [value]
+                forms = [json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]]
+                for p in pieces:
+                    forms += [p, json.dumps(p)[1:-1], json.dumps(p, ensure_ascii=False)[1:-1]]
+                for form in forms:
+                    if len(form) >= 4:
+                        pairs.setdefault(form, name)
+        self.pairs = sorted(pairs.items(), key=lambda p: len(p[0]), reverse=True)
 
     def __call__(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -145,70 +155,78 @@ class Packet:
     slug: str
     summary: str  # the page text the owner would have been sent, generated by TeamAI
     goal: dict  # {"objective": str, "criteria": list[str]}
-    facts: dict  # what TeamAI itself knows
-    blocks: list[dict]  # [{"name", "language", "code", "previous"}]
+    facts: dict  # what TeamAI itself knows; what the request supplied is under AS_ASKED
+    blocks: list[dict]  # [{"name", "language", "code", "previous", "previous_label"}]
     claims: dict[str, str]  # the requester's own words
     flags: list[dict]  # [{"id", "rule", "where", "line", "text"}], ids from 1
     versions: dict | None = None  # a master proposal's numbers as read now, passed back at approval
-    cut: bool = False  # text() is cut at MAX_CHARS
+    cut: bool = False  # text() is cut, or a value in it is: the reviewer did not see it all
+    digest: str = ""  # sha256 of what was shown as the request's content: re-checked before applying
+    values_cut: bool = False  # an input was cut to VALUE_MAX
 
     def _whole(self) -> str:
-        out = [HEADINGS[0],
-               f"review: {self.review_id}",
-               f"kind: {self.kind}",
-               "workflow: " + _show(json.dumps(self.slug, ensure_ascii=False)),
-               "The page TeamAI would have sent the owner. TeamAI wrote it from its records; it quotes "
-               "request text (titles, inputs, the requester's reasons) inside it:"]
-        out += _theirs(self.summary) if self.summary else ["(no page is open for this request)"]
+        out = [HEADINGS[0], INTRO, f"review: {int(self.review_id)}", f"kind: {self.kind}", "workflow:"]
+        out += _gutter(self.slug)
+        if self.summary:
+            out.append("page TeamAI would have sent the owner (TeamAI wrote it; it quotes request text):")
+            out += _gutter(self.summary)
+        else:
+            out.append("page TeamAI would have sent the owner: none is open for this request")
 
         out += ["", HEADINGS[1]]
         for key, value in self.facts.items():
-            first, *rest = _json(value).split("\n")
-            out.append(f"{key}: {_show(first)}")
-            out += [("> " + _show(r)) if _forged(_show(r)) else _show(r) for r in rest]
+            out.append(f"{key}:")
+            out += _gutter(_json(value))
 
-        out += ["", HEADINGS[2]]
-        out += ["objective: " + _show(json.dumps(self.goal.get("objective", ""), ensure_ascii=False)),
-                "criteria: " + _show(json.dumps(self.goal.get("criteria", []), ensure_ascii=False))]
+        out += ["", HEADINGS[2], "objective:"]
+        out += _gutter(self.goal.get("objective", ""))
+        out.append("criteria:")
+        out += _gutter(_json(self.goal.get("criteria", [])))
 
         out += ["", HEADINGS[3]]
         if not self.blocks:
             out.append("(no code in this request)")
         for i, b in enumerate(self.blocks, 1):
-            name = _show(json.dumps(b["name"], ensure_ascii=False))
-            out.append(f"{MARK} block {i} of {len(self.blocks)}: {name} ({b['language']}) {MARK}")
+            out.append(f"block {i} of {len(self.blocks)} ({b['language']}), named:")
+            out += _gutter(b["name"])
             if b.get("previous") is None:
-                out.append(f"{MARK} the code asked for (TeamAI has no code it replaces) {MARK}")
+                out.append("the code asked for (TeamAI has no earlier code for it on record):")
                 out += _numbered(b["code"])
                 continue
-            out.append(f"{MARK} previous: the code it replaces {MARK}")
+            out.append(f"previous, {b.get('previous_label') or 'the code it replaces'}:")
             out += _numbered(b["previous"])
-            out.append(f"{MARK} new: the code asked for {MARK}")
+            out.append("new, the code asked for:")
             out += _numbered(b["code"])
-            out.append(f"{MARK} diff, previous to new {MARK}")
+            out.append("diff, previous to new:")
             out += _diff(b["previous"], b["code"])
 
         out += ["", HEADINGS[4]]
         if not self.claims:
             out.append("(none)")
-        for key, value in self.claims.items():
-            out.append(f"{MARK} {_show(key)} {MARK}")
-            out += _theirs(value)
+        for i, (key, value) in enumerate(self.claims.items(), 1):
+            out.append(f"claim {i} name:")
+            out += _gutter(key)
+            out.append(f"claim {i} text:")
+            out += _gutter(value)
 
         out += ["", HEADINGS[5]]
         if not self.flags:
             out.append("none")
         for f in self.flags:
-            at = f" line {f['line']}" if f["line"] is not None else ""
-            out.append(f"#{f['id']} {f['rule']} in {_show(str(f['where']))}{at}: {_show(f['text'])}")
+            at = f", line {int(f['line'])}" if f["line"] is not None else ""
+            out.append(f"flag {int(f['id'])}: {f['rule']}{at}, in:")
+            out += _gutter(f["where"])
+            out.append(f"flag {int(f['id'])} found:")
+            out += _gutter(f["text"])
         return "\n".join(out)
 
     def text(self) -> str:
         """The packet as the reviewer reads it, at most MAX_CHARS characters."""
         whole = self._whole()
-        self.cut = len(whole) > MAX_CHARS
-        if not self.cut:
-            return whole
+        too_long = len(whole) > MAX_CHARS
+        self.cut = too_long or self.values_cut
+        if not too_long:
+            return whole + ("\n" + VALUE_CUT_LINE if self.values_cut else "")
         head = whole[: MAX_CHARS - len(CUT_LINE) - 1]
         if (nl := head.rfind("\n")) > 0:
             head = head[:nl]  # whole lines only
@@ -218,10 +236,13 @@ class Packet:
 @dataclass
 class _Parts:
     facts: dict
-    blocks: list[dict] = field(default_factory=list)  # with "sites", "folders", "python" for the scan
+    blocks: list[dict] = field(default_factory=list)  # also "scan" (text to scan), "sites", "folders", "python"
     claims: dict = field(default_factory=dict)
     texts: list[tuple[str, str]] = field(default_factory=list)  # (where, text) scanned as free text
     versions: dict | None = None
+    content: Any = None  # what the digest covers
+    goal: dict | None = None  # the run's own goal (a write)
+    values_cut: bool = False
 
 
 # ---- building -------------------------------------------------------------------------------
@@ -248,12 +269,12 @@ async def _build(review, *, proposals, run_store, manager, tester, workflows) ->
     elif kind == "write":
         parts = await _write(ref, slug, proposals, run_store, manager, mask)
     elif kind == "test":
-        parts = await _test(ref, slug, proposals, run_store, tester)
+        parts = await _test(ref, slug, proposals, run_store, tester, mask)
     else:
         raise PacketError(f"no packet for a {kind} request")
     pages = await run_store.esc_open_ref(kind, ref)
     summary = mask(pages[-1]["text"]) if pages else ""
-    goal = mask(_goal(workflows, slug))
+    goal = mask(_goal_of(parts.goal) if parts.goal is not None else _goal(workflows, slug))
     facts = mask(parts.facts)
     claims = {str(k): str(v) for k, v in mask(parts.claims).items()}
 
@@ -262,9 +283,10 @@ async def _build(review, *, proposals, run_store, manager, tester, workflows) ->
         code = mask(b["code"])
         previous = None if b.get("previous") is None else mask(b["previous"])
         name = mask(b["name"])
-        blocks.append({"name": name, "language": b["language"], "code": code, "previous": previous})
-        found += scan_code(code, where=name, sites=b.get("sites", ()), folders=b.get("folders", ()),
-                           python=b.get("python", False))
+        blocks.append({"name": name, "language": b["language"], "code": code, "previous": previous,
+                       "previous_label": b.get("previous_label")})
+        found += scan_code(mask(b.get("scan", b["code"])), where=name, sites=b.get("sites", ()),
+                           folders=b.get("folders", ()), python=b.get("python", False))
     for key, value in claims.items():
         found += scan_text(value, where=key)
     for where, text in parts.texts:
@@ -273,9 +295,11 @@ async def _build(review, *, proposals, run_store, manager, tester, workflows) ->
         found += scan_text("\n".join([goal["objective"], *goal["criteria"]]), where="goal")
     flags = [_flag(i, f) for i, f in enumerate(found, 1)]
 
+    digest = hashlib.sha256(_canonical({"kind": kind, "content": parts.content}).encode()).hexdigest()
     packet = Packet(review_id=review["id"], kind=kind, slug=slug, summary=summary, goal=goal, facts=facts,
-                    blocks=blocks, claims=claims, flags=flags, versions=parts.versions)
-    packet.cut = len(packet._whole()) > MAX_CHARS
+                    blocks=blocks, claims=claims, flags=flags, versions=parts.versions, digest=digest,
+                    values_cut=parts.values_cut)
+    packet.cut = parts.values_cut or len(packet._whole()) > MAX_CHARS
     return packet
 
 
@@ -283,20 +307,39 @@ def _flag(i: int, f: Flag) -> dict:
     return {"id": i, "rule": f.rule, "where": f.where, "line": f.line, "text": f.text}
 
 
+def _goal_of(cfg: dict | None) -> dict:
+    cfg = cfg if isinstance(cfg, dict) else {}
+    return {"objective": str(cfg.get("objective") or ""), "criteria": [str(c) for c in cfg.get("criteria") or []]}
+
+
 def _goal(workflows, slug: str) -> dict:
     try:
         wf = workflows.load(slug)
     except Exception:  # noqa: BLE001 - no workflow to read: no goal
-        return {"objective": "", "criteria": []}
+        return _goal_of(None)
     node = next((n for n in wf.nodes if n.type == "goal"), None)
-    cfg = node.config if node is not None and isinstance(node.config, dict) else {}
-    return {"objective": str(cfg.get("objective") or ""), "criteria": [str(c) for c in cfg.get("criteria") or []]}
+    return _goal_of(node.config if node is not None else None)
 
 
-def _node_row(node) -> dict | None:
-    if node is None:
-        return None
-    return {"id": node.id, "type": node.type, "title": node.title or ""}
+def _cut_value(value: Any, limit: int = VALUE_MAX) -> tuple[Any, bool]:
+    """The value, or when it is longer than `limit` characters (as text, or as JSON), its start,
+    marked; and whether it was cut."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return value, False
+    return {"cut": True, "length": len(text), "start": text[:limit]}, True
+
+
+def _cut_all(values: dict, limit: int = VALUE_MAX) -> tuple[dict, bool]:
+    out, cut = {}, False
+    for k, v in values.items():
+        out[k], was = _cut_value(v, limit)
+        cut = cut or was
+    return out, cut
+
+
+def _as_text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
 
 
 def _spec_sites(services, ids, new: dict | None = None) -> list[str]:
@@ -317,10 +360,77 @@ def _storage_inside(spec) -> list[str]:
 
 
 def _test_facts(test: dict | None) -> dict | None:
-    """What the test a proposal names showed, its log cut."""
+    """What the test a proposal names showed, its log and outputs cut."""
     if test is None:
         return None
-    return {k: (_cut_value(v) if k in ("log", "outputs", "inputs") else v) for k, v in test.items()}
+    return {k: (_cut_value(v, LOG_MAX)[0] if k in ("log", "outputs", "inputs") else v) for k, v in test.items()}
+
+
+# ---- approved texts: code and storage wires ---------------------------------------------------
+
+
+def _wire(text: str, code_ids: set[str]) -> dict | None:
+    """The storage wire a text approves, when it is exactly a storage-wire text for this node's
+    code (its full format and code id); None for any other text, which is then shown as code."""
+    m = _WIRE_RE.fullmatch(text)
+    if m is None or m["code"] not in code_ids or (m["kind"] == "server") != (m["server"] is not None):
+        return None
+    return {k: v for k, v in m.groupdict().items() if v is not None and k != "code"}
+
+
+def _split_texts(texts: list[str], node_type: str | None) -> tuple[list[str], list[dict]]:
+    """(code texts, storage wires) of a node's approved texts. The wires are the texts after its
+    code (as texts_for_node builds them), each exactly a storage-wire text naming this node's code
+    (the hash of its first text, or `library:<type>`); every other text is code and is shown."""
+    from app.engine.codegate import code_hash
+
+    if not texts:
+        return [], []
+    ids = {code_hash(texts[0])} | ({f"library:{node_type}"} if node_type else set())
+    i = len(texts)
+    while i > 0:
+        w = _wire(texts[i - 1], ids)
+        if w is None or (i == 1 and not _WIRE_RE.fullmatch(texts[0])["code"].startswith("library:")):
+            break
+        i -= 1
+    return texts[:i], [_wire(t, ids) for t in texts[i:]]
+
+
+def _wire_folders(wires: list[dict]) -> list[str]:
+    return [w["path"] for w in wires if w.get("kind") == "folder"] + [f"/storage/{w['port']}" for w in wires]
+
+
+def _language(node_type: str | None) -> tuple[str, bool]:
+    if node_type == "python_code":
+        return "python", True
+    if node_type in _EXPRESSION_TYPES:
+        return "expression", True
+    return ("json" if node_type in _JSON_TYPES else "text"), False
+
+
+def _header(node_type_obj, config) -> str:
+    """The header TeamAI generates in a python_code node's text for this config, derived from the
+    config alone: its texts with the code left empty."""
+    try:
+        if "code" not in type(config).model_fields:
+            return ""
+        return node_type_obj.code_texts(config.model_copy(update={"code": ""}))[0]
+    except Exception:  # noqa: BLE001 - no header known: the whole text is scanned
+        return ""
+
+
+def _code_blocks(codes: list[str], node_id: str, node_type: str | None, *, head: str = "",
+                 sites=(), folders=()) -> list[dict]:
+    """A node's approved code texts as blocks, each shown whole. `head`: the header TeamAI
+    generated for the first text (python_code), blanked for the scan only."""
+    language, python = _language(node_type)
+    blocks = []
+    for i, text in enumerate(codes):
+        name = f"node:{node_id}" if len(codes) == 1 else f"node:{node_id}#{i + 1}"
+        scan = _blank_head(text, head) if (i == 0 and node_type == "python_code") else text
+        blocks.append({"name": name, "language": language, "code": text, "previous": None, "scan": scan,
+                       "sites": list(sites), "folders": list(folders), "python": python})
+    return blocks
 
 
 # ---- proposals ------------------------------------------------------------------------------
@@ -344,87 +454,97 @@ async def _proposal(ref: int, slug: str, proposals, run_store, workflows) -> _Pa
     parts.facts = {"proposal_kind": kind, "proposal_id": ref, "status": row["status"], **parts.facts}
     if row["status"] == "failed" and row.get("error"):
         parts.facts["last_install_error"] = row["error"]
+    parts.content = {"kind": kind, "code": row["code"], "body": row["body"]}
     return parts
 
 
-def _py_head(text: str) -> tuple[list[str], str]:
-    """A python_code node's approved text is a generated header (`effect:`, then `network:on`,
-    `lan:on`, `limits:` as set) and its code: split them, so code lines number as in the editor."""
-    lines = text.split("\n")
-    head: list[str] = []
-    for i, pattern in enumerate(_PY_HEAD):
-        if lines and len(lines) > 1 and pattern.match(lines[0]):
-            head.append(lines.pop(0))
-        elif i == 0:
-            return [], text  # not a header: show it whole
-    return head, "\n".join(lines)
+async def _last_ran(run_store, code_gate, registry, slug: str, node_id: str, codes: list[str]):
+    """(code texts, run id) this node last ran with: the newest of the last RUNS_LOOKED_AT runs
+    whose node of this id ran code other than `codes`, all its texts still approved; else None."""
+    from app.engine.graph import Workflow
+    from app.engine.wiring import texts_for_node
 
-
-def _code_blocks(texts: list[str], node_id: str, node_type: str | None, sites: list[str],
-                 folders: list[str]) -> tuple[list[dict], list[str]]:
-    """A node's code texts as blocks (its storage wires left out: the facts name its folders), and
-    the generated header of a python_code node's text."""
-    codes = [t for t in texts if not t.startswith(_WIRE)]
-    blocks, header = [], []
-    for i, text in enumerate(codes, 1):
-        name = f"node:{node_id}" if len(codes) == 1 else f"node:{node_id}#{i}"
-        if node_type == "python_code":
-            head, code = _py_head(text)
-            header += head
-            blocks.append({"name": name, "language": "python", "code": code, "previous": None,
-                           "sites": sites, "folders": folders, "python": True})
-        elif node_type in _EXPRESSION_TYPES:
-            blocks.append({"name": name, "language": "expression", "code": text, "previous": None,
-                           "sites": sites, "folders": folders, "python": True})
-        else:
-            language = "json" if node_type in _JSON_TYPES else "text"
-            blocks.append({"name": name, "language": language, "code": text, "previous": None,
-                           "sites": sites, "folders": folders, "python": False})
-    return blocks, header
+    if code_gate is None:
+        return None
+    for run in await run_store.list_runs(slug, limit=RUNS_LOOKED_AT):
+        try:
+            wf = Workflow.model_validate(run.workflow_snapshot)
+            node = next((x for x in wf.nodes if x.id == node_id), None)
+            if node is None:
+                continue
+            texts = texts_for_node(wf, node, registry)
+        except Exception:  # noqa: BLE001 - a snapshot that no longer reads says nothing
+            continue
+        then, _ = _split_texts(texts, node.type)
+        if not then or then == codes or not all(code_gate.is_approved(t) for t in texts):
+            continue
+        return then, run.id
+    return None
 
 
 async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
-    from app.engine.wiring import storage_wiring, texts_for_node
-    from app.library.proposals import CodeProposal, _limits_text, folder_text
+    """What the approval passes is `row["code"]`, the node's texts at submit: the code shown and
+    the folders it may reach come from those, never from the node as saved now (it may be
+    rewired after submitting and back after approval). The node as saved now is a comparison."""
+    from app.engine.wiring import texts_for_node
+    from app.library.proposals import CodeProposal, _limits_text
     from app.nodes.base import network_text
 
     proposal = CodeProposal.model_validate(row["body"])
     texts = list(row["code"] or [])
-    facts: dict = {"what": "run new code", "node": None}
-    folders: list[str] = []
-    node_type_name = None
+    registry = proposals.registry
     try:
-        wf = workflows.load(slug)
-        graph, node = proposals._code_node(wf, proposal.node_id)
+        graph, node = proposals._code_node(workflows.load(slug), proposal.node_id)
     except Exception:  # noqa: BLE001 - the workflow no longer reads: the stored texts still do
         graph, node = None, None
-    if node is not None:
-        node_type_name = node.type
-        facts["node"] = _node_row(node)
-        registry = proposals.registry
+    node_type_name = node.type if node is not None else None
+    codes, wires = _split_texts(texts, node_type_name)
+    facts: dict = {"what": "run new code", "node": {"id": proposal.node_id, "type": node_type_name},
+                   "storage_wires": wires or "none"}
+    as_asked: dict = {}
+    head = ""
+    if node is None:
+        facts["node_problem"] = f"no node {proposal.node_id} in the saved workflow now"
+    else:
+        as_asked["node title"] = node.title or ""
         try:
             node_type = registry.get(node.type)
             config = registry.parse_config(node.type, node.config)
+            texts_now = texts_for_node(graph, node, registry)
+        except Exception:  # noqa: BLE001 - a node that no longer parses: said so
+            node_type = config = None
+            texts_now = None
+        codes_now, wires_now = _split_texts(texts_now, node.type) if texts_now is not None else (None, None)
+        if config is not None and codes_now == codes:
+            # The saved config gives exactly the code approved: its header and grants are the approved ones.
+            head = _header(node_type, config) if node.type == "python_code" else ""
             facts["effect"] = node_type.effect(config)
             facts["network"] = network_text(*node_type.network(config)) or "none"
             facts["limits"] = _limits_text(getattr(config, "limits", None)) or "default"
-        except Exception:  # noqa: BLE001 - a node that no longer parses: said so
-            facts["node_problem"] = "the node's saved config no longer reads"
-        facts["folders"] = folder_text(graph, node, registry) or "none"
-        try:
-            wires = storage_wiring(graph, node.id, registry)
-            folders = [w.path for w in wires if w.kind == "folder"] + [f"/storage/{w.port}" for w in wires]
-            facts["saved_node_holds_this_code"] = texts_for_node(graph, node, registry) == texts
-        except Exception:  # noqa: BLE001
-            facts["saved_node_holds_this_code"] = False
-    else:
-        facts["node_problem"] = f"no node {proposal.node_id} in the saved workflow now"
+            if head:
+                facts["python_header"] = _lines(head)[:-1]
+        else:
+            facts["effect_network_limits"] = (
+                "the node's saved config no longer gives this code: read them in the code itself "
+                "(a python_code text begins with its effect, network, LAN and limits lines)")
+        if texts_now != texts:
+            facts["saved_now_differs"] = True
+            facts["saved_now"] = {"code_differs": codes_now != codes, "storage_wires": wires_now}
+        else:
+            facts["saved_now_differs"] = False
     facts["secrets"] = []
     facts["packages"] = []
-    blocks, header = _code_blocks(texts, proposal.node_id, node_type_name, [], folders)
-    if header:
-        facts["python_header"] = header
-    facts["storage_wires_approved"] = sum(1 for t in texts if t.startswith(_WIRE))
+    blocks = _code_blocks(codes, proposal.node_id, node_type_name, head=head, folders=_wire_folders(wires))
+    last = await _last_ran(run_store, getattr(proposals, "code_gate", None), registry, slug,
+                           proposal.node_id, codes)
+    if last is not None:
+        then, run_id = last
+        for i, b in enumerate(blocks):
+            if i < len(then) and then[i] != b["code"]:
+                b["previous"] = then[i]
+                b["previous_label"] = f"the code this node last ran with (run {run_id[:8]})"
+    if as_asked:
+        facts[AS_ASKED] = as_asked
     return _Parts(facts=facts, blocks=blocks, claims={"why": proposal.case.why, "reach": proposal.case.reach})
 
 
@@ -478,7 +598,8 @@ async def _node(row, slug, proposals, run_store, workflows) -> _Parts:
     sites = _spec_sites(proposals.services, spec.services, proposal.new_services)
     facts["sites"] = sites
     block = {"name": f"node:{spec.name}", "language": "python", "code": spec.code, "previous": previous,
-             "sites": sites, "folders": _storage_inside(spec), "python": True}
+             "previous_label": "the library version it replaces", "sites": sites,
+             "folders": _storage_inside(spec), "python": True}
     claims = {"why": proposal.case.why, "reach": proposal.case.reach, "title": spec.title,
               "description": spec.description}
     if proposal.family_description:
@@ -512,17 +633,19 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
     }
     # The box as the workflow holds it now, as the page computed it.
     folders: dict[str, str] = {}
-    base = None
+    base, base_label = None, ""
     try:
         wf, box = proposals._box_moved(proposals._load(slug), proposal)
         folders = proposals._inner_folders(spec, wf, box)
         if box is not None:
             base = proposals._inside_of(next(x for x in wf.nodes if x.id == box))
+            base_label = "the box's inside as saved now"
     except Exception as exc:  # noqa: BLE001 - said in the facts
         facts["workflow_problem"] = str(exc)
     if base is None and proposal.box is None and proposal.group_nodes is None and proposal.replaces is not None:
         try:
             base = proposals.library.get(spec.name, proposal.replaces).spec.graph
+            base_label = "the graph of the version it replaces"
         except Exception:  # noqa: BLE001
             base = None
 
@@ -568,14 +691,16 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
         for group in against:
             name = f"draft:{key}" if len(against) == 1 else \
                 f"draft:{key} (vs v{group['version']} at {', '.join(group['paths'])})"
+            label = ("the version this box runs there" if group.get("source") == "box"
+                     else "the library's latest version of this name")
             blocks.append({"name": name, "previous": _library_code(proposals, draft["name"], group["version"]),
-                           **common})
+                           "previous_label": label, **common})
         claims[f"draft {key} title"] = dspec.title
         claims[f"draft {key} description"] = dspec.description
     graph = json.dumps(spec.graph.model_dump(mode="json"), indent=2, sort_keys=True)
     previous = None if base is None else json.dumps(base.model_dump(mode="json"), indent=2, sort_keys=True)
     blocks.append({"name": "graph", "language": "json", "code": graph, "previous": previous,
-                   "sites": [], "folders": [], "python": False})
+                   "previous_label": base_label, "sites": [], "folders": [], "python": False})
     if proposal.family_description:
         claims["family_description"] = proposal.family_description
     for path, names in proposal.group_names.items():
@@ -620,8 +745,12 @@ async def _group(row, slug, proposals, run_store, workflows) -> _Parts:
         nodes = {x.id: x for x in workflows.load(slug).nodes}
     except Exception:  # noqa: BLE001
         nodes = {}
-    facts = {"nodes": [_node_row(nodes.get(i)) or {"id": i, "missing": True} for i in body.get("nodes") or []],
-             "note": "nothing inside changes: every node runs as before"}
+    listed = []
+    for i in body.get("nodes") or []:
+        x = nodes.get(i)
+        listed.append({"id": i, "type": x.type} if x is not None else {"id": i, "missing": True})
+    facts = {"nodes": listed, "note": "nothing inside changes: every node runs as before",
+             AS_ASKED: {"node titles": {i: (nodes[i].title or "") for i in body.get("nodes") or [] if i in nodes}}}
     return _Parts(facts=facts, claims={"why": body.get("why", ""), "title": body.get("title", "")})
 
 
@@ -633,7 +762,10 @@ async def _service_stop(row, slug, proposals, run_store, workflows) -> _Parts:
     if live is not None and live.slug == slug:
         node = next((x for x in live.workflow.nodes if x.id == body.get("node_id")), None)
     facts = {"run_id": body.get("run_id"), "node_id": body.get("node_id"), "minutes": body.get("minutes"),
-             "run_live": live is not None and live.slug == slug, "node": _node_row(node)}
+             "run_live": live is not None and live.slug == slug,
+             "node_type": node.type if node is not None else None}
+    if node is not None:
+        facts[AS_ASKED] = {"node title": node.title or ""}
     return _Parts(facts=facts, claims={"why": body.get("why", "")})
 
 
@@ -642,8 +774,9 @@ async def _box_agent(row, slug, proposals, run_store, workflows) -> _Parts:
     facts: dict = {"box": body.get("node"), "profile": body.get("profile"), "was": body.get("was")}
     try:
         _, box = proposals._with_box_agent(workflows.load(slug), body.get("node", ""), None)
-        facts["box_node"] = _node_row(box)
+        facts["box_type"] = box.type
         facts["agent_now"] = None if box.agent is None else box.agent.model_dump(mode="json")
+        facts[AS_ASKED] = {"box title": box.title or ""}
     except Exception as exc:  # noqa: BLE001
         facts["box_problem"] = str(exc)
     name = body.get("profile")
@@ -679,13 +812,17 @@ async def _limits(row, slug, proposals, run_store, workflows) -> _Parts:
 
 async def _other(row, slug, proposals, run_store, workflows) -> _Parts:
     """A kind never reviewed (the deploy kinds): what is stored, no code."""
-    return _Parts(facts={"stored": row["body"]})
+    return _Parts(facts={AS_ASKED: {"stored": row["body"]}})
 
 
 # ---- write approvals ------------------------------------------------------------------------
 
 
 async def _write(ref: int, slug: str, proposals, run_store, manager, mask) -> _Parts:
+    """What runs is the config bound at launch (the request event's), not the live workflow's
+    node, which an apply may have replaced while the write waits."""
+    from app.nodes.base import network_text
+
     row = await run_store.write_approval_get(ref)
     if row is None:
         raise PacketError(f"write approval {ref} no longer exists")
@@ -702,49 +839,54 @@ async def _write(ref: int, slug: str, proposals, run_store, manager, mask) -> _P
         raise PacketError(f"write approval {ref} has no request on record")
     payload = asked[0].payload
     node = next((x for x in live.workflow.nodes if x.id == row["node_id"]), None)
+    if node is None:
+        raise PacketError(f"write approval {ref}: its node is not in the run")
+    bound = payload.get("config") or {}
+    try:
+        node_type = live.registry.get(node.type)
+        config = live.registry.parse_config(node.type, bound)
+    except Exception as exc:  # what runs cannot be described: the owner decides
+        raise PacketError(f"write approval {ref}: the config it runs with no longer reads") from exc
     inputs = mask(json.loads(row["inputs"]) if row["inputs"] else {})
-    config = payload.get("config") or {}
+    shown_inputs, cut = _cut_all(inputs)
     settings = await run_store.get_workflow_settings(slug)
     try:
-        paid = _paid(node, live.registry, manager.catalog, manager.services) if node is not None else None
+        paid = _paid(node.model_copy(update={"config": bound}), live.registry, manager.catalog, manager.services)
     except Exception:  # noqa: BLE001
         paid = None
     facts = {
         "run_id": row["run_id"],
-        "node": _node_row(node) or {"id": row["node_id"], "missing": True},
+        "node": {"id": node.id, "type": node.type},
         "iteration": row["iteration"],
         "spends_money": paid,
-        "price": payload.get("quote"),
+        "price": payload.get("quote") or None,
         "budget_usd": settings.get("budget_usd"),
         "ceiling_usd": settings.get("ceiling_usd"),
         "cost_so_far_usd": live.cost,
-        "network": manager._network_text(live, row["node_id"]) or "none",
+        "network": network_text(*node_type.network(config)) or "none",
+        "effect": node_type.effect(config),
         "summary": payload.get("summary"),
-        "config": config,
-        "inputs": {port: _cut_value(v) for port, v in inputs.items()},
+        AS_ASKED: {"node title": node.title or "", "config bound at launch": bound, "inputs": shown_inputs},
     }
-    if not payload.get("quote"):
-        facts["price"] = None
-    texts = [(f"input:{port}", v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str))
-             for port, v in inputs.items()]
-    texts.append(("config", json.dumps(config, ensure_ascii=False, default=str)))
-    if node is not None and node.title:
+    texts = [(f"input:{port}", _as_text(v)) for port, v in inputs.items()]
+    texts.append(("config", _as_text(bound)))
+    if node.title:
         texts.append(("node title", node.title))
-    blocks: list[dict] = []
-    if node is not None:
-        try:
-            node_type = live.registry.get(node.type)
-            code_texts = node_type.code_texts(live.registry.parse_config(node.type, node.config))
-            blocks, _ = _code_blocks(list(code_texts), node.id, node.type, [], [])
-        except Exception:  # noqa: BLE001 - a node with no readable code: none shown
-            blocks = []
-    return _Parts(facts=facts, blocks=blocks, texts=texts)
+    try:
+        codes = list(node_type.code_texts(config))
+        head = _header(node_type, config) if node.type == "python_code" else ""
+        blocks = _code_blocks(codes, node.id, node.type, head=head)
+    except Exception:  # noqa: BLE001 - a node with no readable code: none shown
+        blocks = []
+    content = {"config": bound, "inputs": payload.get("inputs"), "node_id": row["node_id"], "run_id": row["run_id"]}
+    return _Parts(facts=facts, blocks=blocks, texts=texts, content=content,
+                  goal=live.goal if live.goal is not None else None, values_cut=cut)
 
 
 # ---- tests ----------------------------------------------------------------------------------
 
 
-async def _test(ref: int, slug: str, proposals, run_store, tester) -> _Parts:
+async def _test(ref: int, slug: str, proposals, run_store, tester, mask) -> _Parts:
     from app.library.node_tests import TestRequest
     from app.library.proposals import _limits_text
     from app.library.spec import MasterSpec
@@ -798,12 +940,17 @@ async def _test(ref: int, slug: str, proposals, run_store, tester) -> _Parts:
     facts["reads_your_folders"] = tester.storage_reads(slug, row["body"])
     facts["local_services_reached"] = tester.overlaps(row["body"])
     facts["new_services"] = {sid: f.model_dump(mode="json") for sid, f in new.items()}
-    facts["inputs"] = {k: _cut_value(v) for k, v in request.inputs.items()}
-    facts["expected"] = {k: e.model_dump(mode="json") for k, e in request.expected.items()}
-    facts["config"] = request.config
-    facts["sites_it_should_reach"] = request.sites
+    inputs, cut = _cut_all(mask(request.inputs))
+    answers, cut2 = _cut_all(mask(request.agent_answers))
+    expected = {k: e.model_dump(mode="json") for k, e in request.expected.items()}
+    asked = {"inputs": inputs, "expected": expected, "config": request.config,
+             "sites it should reach": request.sites}
     if request.agent_answers:
-        facts["agent_answers"] = {k: _cut_value(v) for k, v in request.agent_answers.items()}
-    texts = [(f"input:{k}", v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str))
-             for k, v in request.inputs.items()]
-    return _Parts(facts=facts, blocks=blocks, claims=claims, texts=texts)
+        asked["agent answers"] = answers
+    facts[AS_ASKED] = asked
+    texts = [(f"input:{k}", _as_text(v)) for k, v in request.inputs.items()]
+    texts += [("expected", _as_text(expected)), ("config", _as_text(request.config))]
+    if request.agent_answers:
+        texts.append(("agent answers", _as_text(request.agent_answers)))
+    return _Parts(facts=facts, blocks=blocks, claims=claims, texts=texts, content=row["body"],
+                  values_cut=cut or cut2)
