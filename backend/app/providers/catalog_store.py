@@ -215,13 +215,25 @@ class CatalogStore:
 
     @staticmethod
     def _price_entry(provider: str, model_id: str, prices: dict[str, float | None], old: dict[str, Any],
-                     free: bool = False) -> dict[str, Any]:
+                     free: bool | None = None) -> dict[str, Any]:
+        """`free` None keeps the model's flag: a free model then stays exactly as the server set it."""
         entry = dict(old)
         entry["id"] = model_id
         entry["provider"] = provider
+        if free is None:
+            if old.get("free"):
+                return entry
+            free = False
         for key in PRICE_KEYS + MEDIA_KEYS + ("free",):
             entry.pop(key, None)
-        if free:  # the server sets a free model's prices: none, whatever the body carried
+        if free:
+            # The server sets a free model's prices, whatever the body carried: no token price, and
+            # each media price it already had at 0, so an image or video model stays one.
+            for key in MEDIA_KEYS:
+                if old.get(key) is None:
+                    continue
+                value = old[key]
+                entry[key] = {str(r): 0.0 for r in value} if isinstance(value, dict) else 0.0
             entry["free"] = True
             return entry
 
@@ -243,7 +255,7 @@ class CatalogStore:
 
     @_locked
     def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False,
-                  free: bool = False) -> None:
+                  free: bool | None = None) -> None:
         self._check_source(file)
         model_id = _strip_prefix(provider, id)
         if not model_id.strip():

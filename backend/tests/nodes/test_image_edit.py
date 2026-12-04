@@ -221,6 +221,14 @@ async def test_image_edit_free_model_runs_at_zero(ctx, dirs):
     assert q.cost_usd == 0
 
 
+async def test_image_edit_free_model_with_zeroed_prices_runs_at_zero(ctx, dirs):
+    ctx.catalog = media_catalog(ModelInfo(id="black-forest-labs/FLUX.1-kontext-pro", provider="together", free=True,
+                                          per_image=0, per_input_image=0))
+    assert ctx.catalog.find("together", "black-forest-labs/FLUX.1-kontext-pro").media is True
+    q = await ImageEdit().quote(ctx, {"spec": spec()}, cfg())
+    assert q.cost_usd == 0
+
+
 # ---------------------------------------------------------------- DeepInfra nano-banana-2
 
 DEEPINFRA_API = "https://api.deepinfra.com/v1/inference/google/nano-banana-2"

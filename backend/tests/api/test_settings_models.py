@@ -208,3 +208,29 @@ def test_a_local_model_cannot_be_marked_free_api(cl):
     assert r.status_code == 200
     r = cl.put(f"{BASE}/models/zed/m", json={"free": True, "file": "local"})
     assert r.status_code == 422 and r.json()["detail"] == "a local model is already free"
+
+
+def test_a_free_image_model_is_still_not_a_chat_model(cl):
+    assert cl.put(f"{BASE}/providers/acme/key", json={"key": "sk-x"}).status_code == 200
+    assert cl.put(f"{BASE}/models/acme/img", json={"per_image": 0.04, "file": "shared"}).status_code == 200
+    r = cl.put(f"{BASE}/models/acme/img", json={"free": True, "file": "shared"})
+    assert r.status_code == 200, r.text
+    m = next(m for m in r.json()["models"] if m["id"] == "img")
+    assert m["free"] is True and m["per_image"] == 0
+    pub = next(m for m in cl.get("/api/models").json()["models"] if m["id"] == "img")
+    assert pub["media"] is True
+    chat = cl.get("/api/operator/models").json()
+    assert "acme/img" not in chat and "acme/small" in chat
+
+
+def test_a_body_without_free_keeps_a_free_model_free(cl):
+    assert cl.put(f"{BASE}/models/acme/g", json={"free": True, "file": "shared"}).status_code == 200
+    r = cl.put(f"{BASE}/models/acme/g", json={"input_per_m": 5.0, "file": "shared"})
+    m = next(m for m in r.json()["models"] if m["id"] == "g")
+    assert m["free"] is True and m["input_per_m"] == 0
+    r = cl.put(f"{BASE}/models/acme/small", json={"input_per_m": 5.0, "output_per_m": 6.0, "file": "shared"})
+    m = next(m for m in r.json()["models"] if m["id"] == "small")
+    assert m["free"] is False and m["input_per_m"] == 5.0
+    r = cl.put(f"{BASE}/models/acme/g", json={"free": False, "input_per_m": 1.0, "file": "shared"})
+    m = next(m for m in r.json()["models"] if m["id"] == "g")
+    assert m["free"] is False and m["input_per_m"] == 1.0

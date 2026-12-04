@@ -25,7 +25,7 @@ class ModelBody(BaseModel):
     per_image: float | None = None
     per_input_image: float | None = None
     per_second: float | dict[str, float] | None = None
-    free: bool = False
+    free: bool | None = None  # None keeps the model's current flag
     file: str
     create: bool = False
 

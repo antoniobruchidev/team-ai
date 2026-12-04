@@ -204,7 +204,8 @@ function PriceEdit({
             type="button"
             className="settings-pri"
             disabled={!canSave || anyBad}
-            onClick={() => void onSave(free ? { ...NO_PRICES, free: true } : prices)}
+            // Left out, `free` keeps the model's flag: a model that was free says so when it is unticked.
+            onClick={() => void onSave(free ? { ...NO_PRICES, free: true } : startFree ? { ...prices, free: false } : prices)}
           >
             Save
           </button>

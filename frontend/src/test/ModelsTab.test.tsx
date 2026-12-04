@@ -445,6 +445,11 @@ describe('ModelsTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Edit gratis' }))
     expect(screen.getByRole('checkbox', { name: 'gratis Free' })).toBeChecked()
     expect(screen.getByLabelText('gratis Input')).toBeDisabled()
+    vi.mocked(api.putModel).mockResolvedValue(free)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'gratis Free' }))
+    await userEvent.type(screen.getByLabelText('gratis Input'), '1{Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.putModel).toHaveBeenCalledWith('deepinfra', 'gratis', expect.objectContaining({ free: false, input_per_m: 1 }))
   })
 
   it('no Free checkbox for a local provider model', async () => {
