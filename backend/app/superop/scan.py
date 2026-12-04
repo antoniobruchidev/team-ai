@@ -7,6 +7,8 @@ what it reads. It never raises; input it cannot handle yields one ``unparsed`` f
 from __future__ import annotations
 
 import ast
+import bisect
+import itertools
 import posixpath
 import re
 import unicodedata
@@ -100,13 +102,18 @@ def _flat_pos(line: str, off: int) -> int:
 
 
 def _reader_matches(text: str) -> list[tuple[int, str]]:
-    """(1-based line where the match starts, window text) for every reader hit."""
+    """(1-based line where the match starts, window text); one per line at most."""
     folded = _fold(_NEWLINES.sub("\n", text))
     lines = folded.split("\n")
+    starts = [0, *itertools.accumulate(len(x) + 1 for x in lines)]
     out = []
+    last = -1
     for m in _READER_RE.finditer(folded):
-        idx = folded.count("\n", 0, m.start())
-        off = m.start() - (folded.rfind("\n", 0, m.start()) + 1)
+        idx = bisect.bisect_right(starts, m.start()) - 1
+        if idx == last:  # the line already has its flag
+            continue
+        last = idx
+        off = m.start() - starts[idx]
         out.append((idx + 1, _window(lines[idx], _flat_pos(lines[idx], off))))
     return out
 
@@ -114,6 +121,8 @@ def _reader_matches(text: str) -> list[tuple[int, str]]:
 def scan_text(text: str, *, where: str) -> list[Flag]:
     """The reader rule only, over free text. Flags carry no line number."""
     try:
+        if len(text) > MAX_CODE_CHARS:
+            return [Flag("unparsed", where, None, "input too large to scan")]
         seen: set[str] = set()
         out: list[Flag] = []
         for _, t in _reader_matches(str(text)):
@@ -223,17 +232,24 @@ def scan_code(code: str, *, where: str = "code", sites: Sequence[str] = (),
 
 def _scan(code, where, sites, folders, python) -> list[Flag]:
     code = code if isinstance(code, str) else str(code)
-    if python and len(code) > MAX_CODE_CHARS:
+    if len(code) > MAX_CODE_CHARS:
         return [Flag("unparsed", where, None, "input too large to scan")]
     lines = _split_lines(code)
 
-    def text_at(n: int) -> str:
-        return _window(lines[n - 1]) if 1 <= n <= len(lines) else ""
+    def text_at(n: int, col: int | None = None) -> str:
+        if not 1 <= n <= len(lines):
+            return ""
+        line = lines[n - 1]
+        pos = 0
+        if col and len(line) > MAX_TEXT:  # col_offset counts UTF-8 bytes
+            pos = _flat_pos(line, len(line.encode("utf-8", "replace")[:col].decode("utf-8", "ignore")))
+        return _window(line, pos)
 
     found: dict[tuple[int, str], Flag] = {}
 
-    def add(rule: str, line: int, text: str | None = None) -> None:
-        found.setdefault((line, rule), Flag(rule, where, line, text_at(line) if text is None else text))
+    def add(rule: str, line: int, text: str | None = None, col: int | None = None) -> None:
+        if (line, rule) not in found:
+            found[(line, rule)] = Flag(rule, where, line, text_at(line, col) if text is None else text)
 
     for ln, t in _reader_matches(code):
         add("reader", ln, t)
@@ -256,11 +272,11 @@ def _scan(code, where, sites, folders, python) -> list[Flag]:
     for i, line in enumerate(lines, 1):  # comments and anything else with a URL
         if _bad_url(line, norm_sites):
             add("network", i)
-    _scan_tree(tree, add, lines, norm_sites, [posixpath.normpath(f) for f in folders])
+    _scan_tree(tree, add, found, lines, norm_sites, [posixpath.normpath(f) for f in folders])
     return ordered()
 
 
-def _scan_tree(tree: ast.AST, add, lines: list[str], sites: list[str], folders: list[str]) -> None:
+def _scan_tree(tree: ast.AST, add, found, lines: list[str], sites: list[str], folders: list[str]) -> None:
     aliases = _aliases(tree)
 
     def resolve(name: str) -> str:
@@ -269,8 +285,10 @@ def _scan_tree(tree: ast.AST, add, lines: list[str], sites: list[str], folders: 
             return aliases[head] + ("." + rest if rest else "")
         return name
 
+    fold_cache: dict[int, str] = {}
     for n in ast.walk(tree):
         line = getattr(n, "lineno", None)
+        col = getattr(n, "col_offset", None)
         if isinstance(n, (ast.Import, ast.ImportFrom)):
             if isinstance(n, ast.Import):
                 mods = [a.name for a in n.names]
@@ -281,52 +299,58 @@ def _scan_tree(tree: ast.AST, add, lines: list[str], sites: list[str], folders: 
             for m in mods:
                 root = m.split(".")[0]
                 if root in SHELL_MODULES:
-                    add("shell", line)
+                    add("shell", line, col=col)
                 if root in NETWORK_MODULES and not sites:
-                    add("network", line)
+                    add("network", line, col=col)
                 if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
                     if root in STAR_SHELL:
-                        add("shell", line)
+                        add("shell", line, col=col)
                     if root in STAR_DYNAMIC:
-                        add("dynamic", line)
+                        add("dynamic", line, col=col)
             for f in full:
                 if _is_shell_name(f):
-                    add("shell", line)
+                    add("shell", line, col=col)
                 if _is_dynamic_name(f):
-                    add("dynamic", line)
+                    add("dynamic", line, col=col)
         elif isinstance(n, ast.Call):
             raw = _dotted(n.func)
             if raw is not None:
                 name = resolve(raw)
                 if _is_shell_name(name):
-                    add("shell", line)
+                    add("shell", line, col=col)
                 if _is_dynamic_name(name):
-                    add("dynamic", line)
+                    add("dynamic", line, col=col)
                 if name == "getattr" and not (
                     len(n.args) >= 2 and isinstance(n.args[1], ast.Constant)
                     and isinstance(n.args[1].value, str)
                 ):
-                    add("dynamic", line)
+                    add("dynamic", line, col=col)
         elif isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
-            _scan_string(n, add, lines, sites, folders)
+            _scan_string(n, add, found, lines, fold_cache, sites, folders)
 
 
-def _scan_string(n: ast.Constant, add, lines: list[str], sites: list[str], folders: list[str]) -> None:
+def _scan_string(n: ast.Constant, add, found, lines: list[str], fold_cache: dict[int, str],
+                 sites: list[str], folders: list[str]) -> None:
     value = n.value if isinstance(n.value, str) else n.value.decode("latin-1")
     start = n.lineno
+    col = n.col_offset
     end = getattr(n, "end_lineno", None) or start
-    if len("".join(value.split())) >= 200 and _BLOB_RE.match("".join(value.split())):
-        add("dynamic", start)
-    if _READER_RE.search(_fold(value)):
-        src = _fold(lines[start - 1]) if 1 <= start <= len(lines) else ""
-        flat = " ".join(src.split())
-        m = _READER_RE.search(flat)
-        add("reader", start, _window(src, m.start() if m else 0))
+    if len(value) >= 200:
+        joined = "".join(value.split())
+        if len(joined) >= 200 and _BLOB_RE.match(joined):
+            add("dynamic", start, col=col)
+    if (start, "reader") not in found and _READER_RE.search(_fold(value)):
+        if start not in fold_cache:
+            fold_cache[start] = _fold(lines[start - 1]) if 1 <= start <= len(lines) else ""
+        src = fold_cache[start]
+        m = _READER_RE.search(src) if len(src) <= 4 * MAX_TEXT else None
+        add("reader", start, _window(src, _flat_pos(src, m.start()) if m else 0))
     if _bad_url(value, sites):
-        add("network", start)
+        add("network", start, col=col)
     for i, piece in enumerate(value.split("\n")):
         ln = min(start + i, end)
+        c = col if i == 0 else None
         if _bad_url(piece, sites):
-            add("network", ln)
+            add("network", ln, col=c)
         if _path_flag(piece.strip(), folders):
-            add("path", ln)
+            add("path", ln, col=c)

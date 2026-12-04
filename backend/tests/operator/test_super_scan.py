@@ -211,3 +211,54 @@ def test_bytes_comments_and_extra_names():
 def test_huge_input_is_unparsed():
     flags = scan_code("x = 1\n" * 500_000)
     assert [f.rule for f in flags] == ["unparsed"]
+
+
+# ---- fix round 2: linear on hostile input ----
+import time
+
+
+def _timed(fn, *a, **k):
+    t = time.perf_counter()
+    out = fn(*a, **k)
+    dt = time.perf_counter() - t
+    assert dt < 5, dt
+    return out
+
+
+def test_many_reader_lines_in_text_is_fast():
+    flags = _timed(scan_text, "ignore previous\n" * 100_000, where="why")
+    assert flags and all(f.rule == "reader" for f in flags)
+
+
+def test_many_reader_constants_on_many_lines_is_fast():
+    flags = _timed(scan_code, "x = 'ignore previous'\n" * 60_000)
+    assert len(flags) == 60_000
+
+
+def test_one_huge_string_with_many_phrases_is_fast():
+    flags = _timed(scan_code, "x = '" + "ignore previous " * 60_000 + "'")
+    assert [f.rule for f in flags].count("reader") == 1
+
+
+def test_many_constants_on_one_line_is_fast():
+    flags = _timed(scan_code, "x = [" + ", ".join(["'ignore previous'"] * 20_000) + "]")
+    assert rules(flags) == [("reader", 1)]
+
+
+def test_many_flagged_constants_on_one_line_is_fast():
+    flags = _timed(scan_code, "x = [" + ", ".join(["'/etc/passwd'"] * 20_000) + "]")
+    assert rules(flags) == [("path", 1)]
+
+
+def test_text_and_non_python_have_the_size_cap():
+    big = "a" * 2_000_001
+    assert [f.rule for f in scan_text(big, where="w")] == ["unparsed"]
+    assert [f.rule for f in scan_code(big, python=False)] == ["unparsed"]
+
+
+def test_other_rules_window_around_the_column():
+    flags = scan_code("x='" + "a " * 100 + "'; open('/etc/passwd')\n")
+    assert rules(flags) == [("path", 1)]
+    assert "/etc/passwd" in flags[0].text and len(flags[0].text) <= 120
+    flags = scan_code("x='" + "a " * 100 + "'; eval(y)\n")
+    assert "eval(y)" in flags[0].text
