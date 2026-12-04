@@ -118,6 +118,8 @@ class EscalationService:
             try:
                 keep = bool(await asyncio.wait_for(self.take(kind, ref, slug, text), TAKE_TIMEOUT_S))
             except asyncio.CancelledError:
+                # Never leave the page held: the timer sends it at its next tick.
+                await asyncio.shield(self.run_store.esc_release(row["id"], self.clock()))
                 raise
             except Exception:  # noqa: BLE001 - a broken or slow reviewer must never silence a page
                 log.exception("take failed for %s %s: paging as usual", kind, ref)

@@ -599,3 +599,23 @@ async def test_a_declined_take_records_notified(esc, tg, events):
     esc.take = _taker([], False)
     await esc.open("flow", "go?", "r1", kind="write", ref=1)
     assert [e[1] for e in events] == ["notified"]
+
+
+async def test_a_cancelled_open_leaves_the_page_unheld_for_the_timer(esc, tg, run_store):
+    started = asyncio.Event()
+
+    async def block(kind, ref, slug, text):
+        started.set()
+        await asyncio.sleep(60)
+
+    esc.take = block
+    task = asyncio.create_task(esc.open("flow", "go?", None, kind="write", ref=1))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    row = (await run_store.esc_open_ref("write", 1))[0]
+    assert row["held"] == 0 and row["acked_at"] is None
+    assert tg.sent == []
+    await esc.tick()
+    assert len(tg.sent) == 1
