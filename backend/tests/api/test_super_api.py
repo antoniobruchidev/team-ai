@@ -56,7 +56,8 @@ def _super(client) -> dict:
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
         "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0,
-        "dogs": False, "dogs_blocked": "Start the super-operator first."}
+        "dogs": False, "dogs_blocked": "Start the super-operator first.",
+        "dogs_needs_start": True}
 
 
 def test_start_runs_claude_as_the_backends_own_user(client, settings):
@@ -1071,3 +1072,31 @@ def test_the_super_token_cannot_flip_the_switch(client):
     agent = [r.path for r in agent_router.routes]
     assert agent and all(p.startswith("/api/super/agent/") for p in agent)
     assert not any("dogs" in p for p in agent)
+
+
+@pytest.mark.parametrize("body", [{"on": "yes"}, {"on": 1}, {"on": "true"}, {}])
+def test_the_switch_takes_only_true_or_false(client, body):
+    _super(client)
+    assert client.post("/api/super/dogs", json=body).status_code == 422
+    assert client.app.state.reviews.on is False
+
+
+def test_an_operators_token_cannot_flip_the_switch(client):
+    _super(client)
+    human_workflow(client, name="flow")
+    op = OperatorClient(client, "flow")
+    for on in (True, False):
+        assert op.post("/api/super/dogs", json={"on": on}).status_code in (401, 403)
+    assert client.app.state.reviews.on is False
+
+
+def test_status_says_when_the_switch_only_needs_a_start(client, monkeypatch):
+    st = client.get("/api/super").json()
+    assert st["dogs_needs_start"] is True
+    _super(client)
+    assert client.get("/api/super").json()["dogs_needs_start"] is False
+    from app.superop.reviews import NO_CLAUDE
+
+    monkeypatch.setattr(client.app.state.reviews, "can_turn_on", lambda: NO_CLAUDE)
+    st = client.get("/api/super").json()
+    assert st["dogs_blocked"] == NO_CLAUDE and st["dogs_needs_start"] is False

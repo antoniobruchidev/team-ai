@@ -14,12 +14,17 @@ interface SuperStatusState {
  * page polls it once however many of them are mounted. */
 export const useSuperStatus = create<SuperStatusState>((set) => ({
   status: null,
-  set: (status) => set({ status }),
+  set: (status) => {
+    generation += 1 // a poll sent before this answer would bring back the state it replaced
+    set({ status })
+  },
 }))
 
 let followers = 0
 let timer: ReturnType<typeof setInterval> | null = null
-let generation = 0 // a load answered after the last follower left is dropped
+/** Bumped when the last follower leaves and when an action stores its answer: a load sent before either
+ * is dropped when it answers. */
+let generation = 0
 
 async function load(): Promise<void> {
   const mine = generation

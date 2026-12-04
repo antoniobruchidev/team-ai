@@ -6,7 +6,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from typing import Annotated
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
@@ -17,7 +17,7 @@ from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
 from app.superop.incidents import NOTE_MAX, REASON_MAX, SUMMARY_MAX
-from app.superop.reviews import BACK_IN
+from app.superop.reviews import BACK_IN, NO_SUPER
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ def _text(limit: int):
 
 
 class DogsBody(BaseModel):
-    on: bool
+    on: StrictBool  # only true or false: "yes", 1 or "true" is refused, never read as on
 
 
 class NoteBody(BaseModel):
@@ -72,12 +72,13 @@ async def status(request: Request, _: Principal = Depends(require_owner)) -> dic
 
 async def _status(request: Request, out: dict | None = None) -> dict:
     """The super-operator's state, with how many workflows are handed to the owner and the
-    dogs-out switch: whether it is on and, while it cannot be turned on, why."""
+    dogs-out switch: whether it is on, while it cannot be turned on why, and whether a start is all it needs."""
     out = await request.app.state.superop.status() if out is None else out
     out["handed"] = await request.app.state.incidents.handed_count()
     reviews = request.app.state.reviews
     out["dogs"] = reviews.on
-    out["dogs_blocked"] = reviews.can_turn_on()
+    out["dogs_blocked"] = blocked = reviews.can_turn_on()
+    out["dogs_needs_start"] = blocked == NO_SUPER  # the only reason is that it is not running
     return out
 
 

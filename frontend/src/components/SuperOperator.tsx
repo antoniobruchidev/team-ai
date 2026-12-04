@@ -272,7 +272,8 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
     if (on && !window.confirm(DOGS_ASK)) return
     void act(() => api.setDogs(on))
   }
-  const dogsBlocked = status && !status.dogs ? (status.dogs_blocked ?? null) : null
+  // The note is for a reason the Start button does not already show; the switch's title still carries every reason.
+  const dogsBlocked = status && !status.dogs && !status.dogs_needs_start ? (status.dogs_blocked ?? null) : null
 
   const clear = async (i: Incident) => {
     if (clearing || !window.confirm(CLEAR_ASK)) return

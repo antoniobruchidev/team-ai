@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ import TerminalPane from '../components/TerminalPane'
 import PhoneView from '../components/phone/PhoneView'
 import { usePhone } from '../components/phone/usePhone'
 import { useOperator } from '../store/operator'
+import { useSuperStatus } from '../store/superStatus'
 import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
@@ -139,15 +140,16 @@ describe('PhoneView', () => {
   it('the phone header shows the Dogs out badge while it is on', async () => {
     vi.mocked(api.superStatus).mockResolvedValue({ state: 'idle', dogs: true, dogs_blocked: null } as SuperStatus)
     render(<PhoneView />)
-    const badge = await screen.findByText('Dogs out')
+    await waitFor(() => expect(useSuperStatus.getState().status).not.toBeNull()) // the status has loaded
+    const badge = screen.getByText('Dogs out')
     expect(badge.getAttribute('title')).toBe('The reviewer is deciding approvals in edit workflows')
     expect(badge.closest('.phone-top')).toBeTruthy()
   })
 
   it('the phone header has no badge while the dogs are in', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue({ state: 'idle', dogs: false, dogs_blocked: null } as SuperStatus)
     render(<PhoneView />)
-    await act(async () => {})
-    expect(api.superStatus).toHaveBeenCalled()
+    await waitFor(() => expect(useSuperStatus.getState().status?.dogs).toBe(false)) // the status has loaded
     expect(screen.queryByText('Dogs out')).toBeNull()
   })
 

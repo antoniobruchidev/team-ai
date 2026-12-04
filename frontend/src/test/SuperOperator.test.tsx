@@ -638,14 +638,71 @@ describe('SuperOperatorButton', () => {
   })
 
   it('a blocked switch is disabled and says why', async () => {
-    vi.mocked(api.superStatus).mockResolvedValue(status({ dogs: false, dogs_blocked: 'Start the super-operator first.' }))
+    vi.mocked(api.superStatus).mockResolvedValue(status({
+      state: 'idle', dogs: false, dogs_blocked: 'The claude command was not found: the reviewer cannot run.', dogs_needs_start: false,
+    }))
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toBeDisabled())
+    expect(sw).toHaveAttribute('title', 'The claude command was not found: the reviewer cannot run.')
+    expect(within(win).getByText('The claude command was not found: the reviewer cannot run.')).toBeInTheDocument()
+    await userEvent.click(sw)
+    expect(api.setDogs).not.toHaveBeenCalled()
+  })
+
+  it('a switch that only needs a start is disabled with its reason in the title, and no note', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ dogs: false, dogs_blocked: 'Start the super-operator first.', dogs_needs_start: true }))
     const win = await open()
     const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
     await waitFor(() => expect(sw).toBeDisabled())
     expect(sw).toHaveAttribute('title', 'Start the super-operator first.')
-    expect(within(win).getByText('Start the super-operator first.')).toBeInTheDocument()
+    expect(within(win).queryByText('Start the super-operator first.')).not.toBeInTheDocument()
+  })
+
+  it('a refused switch shows the error and keeps the state the server has', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    vi.mocked(api.setDogs).mockRejectedValue(new Error('Let the dogs out from this machine only.'))
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toBeEnabled())
     await userEvent.click(sw)
-    expect(api.setDogs).not.toHaveBeenCalled()
+    expect(await within(win).findByRole('alert')).toHaveTextContent('Let the dogs out from this machine only.')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('a second click while the switch is in flight sends one request', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    let answer!: (s: SuperStatus) => void
+    vi.mocked(api.setDogs).mockReturnValue(new Promise<SuperStatus>((r) => (answer = r)))
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+    await waitFor(() => expect(sw).toBeEnabled())
+    await userEvent.click(sw)
+    fireEvent.click(sw) // straight to the handler, past the disabled attribute's guard in userEvent
+    await userEvent.click(sw)
+    expect(api.setDogs).toHaveBeenCalledTimes(1)
+    await act(async () => answer(status({ state: 'idle', dogs: true, dogs_blocked: null })))
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('a poll that says the dogs are in turns the switch off without a click', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: true, dogs_blocked: null }))
+      const win = await open()
+      const sw = await within(win).findByRole('switch', { name: 'Dogs out' })
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+      vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000)
+      })
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+      expect(api.setDogs).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a pointer-down on the switch does not drag the window', async () => {

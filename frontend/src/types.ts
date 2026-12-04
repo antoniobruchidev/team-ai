@@ -363,6 +363,8 @@ export interface SuperStatus {
   dogs?: boolean
   /** Why the switch cannot be turned on now; null when it can. */
   dogs_blocked?: string | null
+  /** The only thing that keeps the switch off is that the super-operator is not running. */
+  dogs_needs_start?: boolean
 }
 
 /** A mechanical scan's finding on a request, as the reviewer saw it. */
