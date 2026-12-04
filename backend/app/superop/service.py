@@ -14,6 +14,7 @@ import pwd
 import shutil
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -84,6 +85,7 @@ class _Session:
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
     channels: int = 0
+    ended: bool = False  # on_stopped was awaited for it
 
 
 def frame(row: dict) -> dict:
@@ -120,6 +122,8 @@ class SuperService:
         self.inbox_bus = Bus()
         self._session: _Session | None = None
         self._lock = asyncio.Lock()
+        # Awaited once whenever a session ends: the owner's stop, shutdown, or the process dying.
+        self.on_stopped: Callable[[], Awaitable[None]] | None = None
 
     @property
     def work(self) -> Path:
@@ -201,6 +205,7 @@ class SuperService:
                 proc = self.launcher.spawn(SpawnSpec(slug=KEY, cwd=REPO, env=env, argv=argv, umask=UMASK))
             except BaseException:
                 self.clear_leftovers()
+                await asyncio.shield(self._stopped())  # nothing runs: whatever needed it, stops too
                 raise
             s = _Session(proc=proc, started_at=time.time(), resumed=bool(resume), session_id=resume)
             self._session = s
@@ -220,10 +225,22 @@ class SuperService:
             while s.proc.alive():
                 await asyncio.sleep(0.05)
         finally:
-            if self._session is s:
-                self.clear_leftovers()
-            if s.resumed and not s.stopping and time.time() - s.started_at < SHORT_LIVED_S:
-                await self.run_store.tg_state_set(SESSION_KEY, None)  # --resume found no conversation
+            try:
+                if self._session is s:
+                    self.clear_leftovers()
+                if s.resumed and not s.stopping and time.time() - s.started_at < SHORT_LIVED_S:
+                    await self.run_store.tg_state_set(SESSION_KEY, None)  # --resume found no conversation
+            finally:
+                if not s.ended:
+                    s.ended = True
+                    await self._stopped()
+
+    async def _stopped(self) -> None:
+        try:
+            if self.on_stopped is not None:
+                await self.on_stopped()
+        except Exception:  # noqa: BLE001 - the session has ended either way
+            log.exception("super-operator: on_stopped failed")
 
     async def _reap(self) -> None:
         s = self._session
