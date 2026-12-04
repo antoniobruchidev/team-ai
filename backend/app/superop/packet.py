@@ -359,11 +359,16 @@ def _storage_inside(spec) -> list[str]:
     return [f"/storage/{p.name}" for p in spec.inputs if p.type == "storage"]
 
 
-def _test_facts(test: dict | None) -> dict | None:
-    """What the test a proposal names showed, its log and outputs cut."""
+def _test_facts(test: dict | None) -> tuple[dict | None, bool]:
+    """What the test a proposal names showed, its log and outputs cut to LOG_MAX; its inputs each
+    cut to VALUE_MAX, and whether one was (then the packet is cut)."""
     if test is None:
-        return None
-    return {k: (_cut_value(v, LOG_MAX)[0] if k in ("log", "outputs", "inputs") else v) for k, v in test.items()}
+        return None, False
+    out = {k: (_cut_value(v, LOG_MAX)[0] if k in ("log", "outputs") else v) for k, v in test.items()}
+    cut = False
+    if isinstance(test.get("inputs"), dict):
+        out["inputs"], cut = _cut_all(test["inputs"])
+    return out, cut
 
 
 # ---- approved texts: code and storage wires ---------------------------------------------------
@@ -419,6 +424,43 @@ def _header(node_type_obj, config) -> str:
         return ""
 
 
+def _strict_head(text: str, node_type_obj) -> str:
+    """For the scan only, when the saved config no longer gives the approved text: the leading
+    lines of `text` that are exactly a header TeamAI generates, read in order (`effect:`, then
+    optional `network:on`, `lan:on`, `limits:`), the first line that does not fit ending it. Each
+    candidate is confirmed by building a config from it and generating the header again with the
+    node's own code_texts; a `limits:` value counts only when the sandbox's Limits reads it back to
+    exactly that text. "" when no header is confirmed."""
+    from app.sandbox import Limits
+
+    lines = text.split("\n")
+    m = re.fullmatch(r"effect:(read|write)", lines[0]) if len(lines) > 1 else None
+    if m is None:
+        return ""
+    fields: dict = {"effect": m[1]}
+    pos = 1
+    if pos < len(lines) - 1 and lines[pos] == "network:on":
+        fields["network"], pos = True, pos + 1
+    if pos < len(lines) - 1 and lines[pos] == "lan:on":
+        fields["lan"], pos = True, pos + 1
+    if pos < len(lines) - 1 and lines[pos].startswith("limits:"):
+        value = lines[pos][len("limits:"):]
+        try:
+            pairs = dict(part.split("=", 1) for part in value.split(","))
+            limits = {k: (float(v) if k == "cpus" else int(v)) for k, v in pairs.items()}
+            parsed = Limits.parse(limits)
+            if parsed.text() == value and not parsed.is_default():
+                fields["limits"], pos = limits, pos + 1
+        except (ValueError, TypeError):
+            pass  # not a limits line TeamAI writes: it is code
+    head = "\n".join(lines[:pos]) + "\n"
+    try:
+        config = node_type_obj.Config(code="", **fields)
+    except Exception:  # noqa: BLE001 - not a config this type takes: no header confirmed
+        return ""
+    return head if _header(node_type_obj, config) == head else ""
+
+
 def _code_blocks(codes: list[str], node_id: str, node_type: str | None, *, head: str = "",
                  sites=(), folders=()) -> list[dict]:
     """A node's approved code texts as blocks, each shown whole. `head`: the header TeamAI
@@ -458,9 +500,10 @@ async def _proposal(ref: int, slug: str, proposals, run_store, workflows) -> _Pa
     return parts
 
 
-async def _last_ran(run_store, code_gate, registry, slug: str, node_id: str, codes: list[str]):
+async def _last_ran(run_store, code_gate, registry, slug: str, node_id: str, node_type: str | None,
+                    codes: list[str]):
     """(code texts, run id) this node last ran with: the newest of the last RUNS_LOOKED_AT runs
-    whose node of this id ran code other than `codes`, all its texts still approved; else None."""
+    whose node of this id and type ran code other than `codes`, all its texts still approved; else None."""
     from app.engine.graph import Workflow
     from app.engine.wiring import texts_for_node
 
@@ -470,7 +513,7 @@ async def _last_ran(run_store, code_gate, registry, slug: str, node_id: str, cod
         try:
             wf = Workflow.model_validate(run.workflow_snapshot)
             node = next((x for x in wf.nodes if x.id == node_id), None)
-            if node is None:
+            if node is None or node_type is None or node.type != node_type:
                 continue
             texts = texts_for_node(wf, node, registry)
         except Exception:  # noqa: BLE001 - a snapshot that no longer reads says nothing
@@ -524,6 +567,11 @@ async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
             if head:
                 facts["python_header"] = _lines(head)[:-1]
         else:
+            if node.type == "python_code" and codes:
+                try:
+                    head = _strict_head(codes[0], registry.get("python_code"))
+                except Exception:  # noqa: BLE001 - no header confirmed: the whole text is scanned
+                    head = ""
             facts["effect_network_limits"] = (
                 "the node's saved config no longer gives this code: read them in the code itself "
                 "(a python_code text begins with its effect, network, LAN and limits lines)")
@@ -536,7 +584,7 @@ async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
     facts["packages"] = []
     blocks = _code_blocks(codes, proposal.node_id, node_type_name, head=head, folders=_wire_folders(wires))
     last = await _last_ran(run_store, getattr(proposals, "code_gate", None), registry, slug,
-                           proposal.node_id, codes)
+                           proposal.node_id, node_type_name, codes)
     if last is not None:
         then, run_id = last
         for i, b in enumerate(blocks):
@@ -562,6 +610,7 @@ async def _node(row, slug, proposals, run_store, workflows) -> _Parts:
     proposal = _StoredNodeProposal.model_validate(row["body"])
     spec = proposal.spec
     full = await proposals.get(row["id"])
+    test, cut = _test_facts(full.get("test"))
     replaces = proposal.replaces
     previous = None
     facts: dict = {
@@ -580,7 +629,7 @@ async def _node(row, slug, proposals, run_store, workflows) -> _Parts:
         "new_providers": {pid: f.model_dump(mode="json") for pid, f in proposal.new_providers.items()},
         "ports": {"inputs": [{"name": p.name, "type": p.type} for p in spec.inputs],
                   "outputs": [{"name": p.name, "type": p.type} for p in spec.outputs]},
-        "test": _test_facts(full.get("test")),
+        "test": test,
     }
     if replaces is not None:
         try:
@@ -604,7 +653,7 @@ async def _node(row, slug, proposals, run_store, workflows) -> _Parts:
               "description": spec.description}
     if proposal.family_description:
         claims["family_description"] = proposal.family_description
-    return _Parts(facts=facts, blocks=[block], claims=claims)
+    return _Parts(facts=facts, blocks=[block], claims=claims, values_cut=cut)
 
 
 def _folder_paths(text: str) -> list[str]:
@@ -620,6 +669,7 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
     proposal = MasterProposal.model_validate(row["body"])
     spec = proposal.spec
     full = await proposals.get(row["id"])
+    test, cut = _test_facts(full.get("test"))
     body = row["body"] or {}
     facts: dict = {
         "what": (f"add master node {spec.name}" if proposal.replaces is None
@@ -629,7 +679,7 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
         "moves": full.get("moves"),
         "changes_inside": full.get("changes"),
         "services": full.get("services") or [],
-        "test": _test_facts(full.get("test")),
+        "test": test,
     }
     # The box as the workflow holds it now, as the page computed it.
     folders: dict[str, str] = {}
@@ -706,7 +756,7 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
     for path, names in proposal.group_names.items():
         if names.title:
             claims[f"group {path} title"] = names.title
-    return _Parts(facts=facts, blocks=blocks, claims=claims, versions=body.get("versions"))
+    return _Parts(facts=facts, blocks=blocks, claims=claims, versions=body.get("versions"), values_cut=cut)
 
 
 async def _registry(row, slug, proposals, run_store, workflows) -> _Parts:
