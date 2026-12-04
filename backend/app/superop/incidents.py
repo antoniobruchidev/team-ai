@@ -74,22 +74,38 @@ class Incidents:
             reason, summary = reason[:REASON_MAX], summary[:SUMMARY_MAX]
             await self.run_store.incident_note_add(inc["id"], "handed", f"{reason}\n\n{summary}")
             await self.run_store.incident_hand(inc["id"], reason)
-            await self.escalations.open(
-                slug, f"Handed to you by the super-operator: {reason}. The summary is in the Super window.")
-            return await self.run_store.incident_open(slug)
+            got = await self.run_store.incident_open(slug)
+        await self._send(
+            [(slug, f"Handed to you by the super-operator: {reason}. The summary is in the Super window.")], [])
+        return got
+
+    async def _send(self, pages: list, notices: list) -> None:
+        """Outside the lock: the owner's page first, then the notices; one failing stops no other."""
+        for slug, text in pages:
+            try:
+                await self.escalations.open(slug, text)
+            except Exception:
+                log.exception("paging the owner about workflow %s failed", slug)
+        for kind, text, slug in notices:
+            try:
+                await self.superop.notify(kind, text, slug)
+            except Exception:
+                log.exception("notifying the super-operator about workflow %s failed", slug)
 
     async def clear(self, id: int) -> bool:
         async with self._lock:
             return await self.run_store.incident_close(id, "owner")
 
     async def on_run_finished(self, live, event) -> None:
+        pages, notices = [], []
         try:
             async with self._lock:
-                await self._finished(live, event)
+                await self._finished(live, event, pages, notices)
         except Exception:
             log.exception("incident bookkeeping for run %s failed", getattr(live, "run_id", "?"))
+        await self._send(pages, notices)
 
-    async def _finished(self, live, event) -> None:
+    async def _finished(self, live, event, pages: list, notices: list) -> None:
         store = self.run_store
         run_id, slug = live.run_id, live.slug
         was_started = run_id in self._started
@@ -103,14 +119,15 @@ class Incidents:
         if status == "completed":
             if inc is not None:
                 await store.incident_close(inc["id"], "run")
-                await self.superop.notify(
-                    "run_ok", f'Run {run_id} of workflow "{slug}" completed. Incident #{inc["id"]} is closed.', slug)
+                notices.append(("run_ok", f'Run {run_id} of workflow "{slug}" completed. '
+                                f'Incident #{inc["id"]} is closed.', slug))
             return
+        if inc is not None and inc["state"] == "handed":
+            return
+        mode = (await store.get_workflow_settings(slug))["operator_mode"]  # before any write
         if inc is None:
             inc = await store.incident_create(slug, run_id)
             counted, notice = False, True  # nothing was fixed yet: it opens at 0 attempts
-        elif inc["state"] == "handed":
-            return
         else:
             counted = inc["fix_pending"] or was_started
             notice = counted or inc["armed"]
@@ -124,7 +141,6 @@ class Incidents:
         if counted:
             attempts = await store.incident_add_attempt(inc["id"])
             third = attempts >= MAX_ATTEMPTS
-        mode = (await store.get_workflow_settings(slug))["operator_mode"]
         text = (f'Run {run_id} of workflow "{slug}" failed at node {node_id}.\n'
                 f"Its Operator is in {mode} mode.\n"
                 f"Incident #{inc['id']}: {attempts} of {MAX_ATTEMPTS} fix attempts used, {failures} failed runs.\n"
@@ -132,13 +148,16 @@ class Incidents:
         if third:
             text += "\n" + THIRD
             await store.incident_hand(inc["id"], "three failed fix attempts")
+            pages.append((slug, PAGE))
         await store.incident_set(inc["id"], armed=False)
-        await self.superop.notify("run_failed", text, slug)
-        if third:
-            await self.escalations.open(slug, PAGE)
+        notices.append(("run_failed", text, slug))
 
     async def _failure(self, run_id: str, event) -> tuple[str, str]:
         for e in await self.run_store.events(run_id):
             if e.type == "node_failed":
-                return e.node_id or "unknown", str(e.payload.get("error") or "unknown")[:ERROR_MAX]
-        return "unknown", str(event.payload.get("error") or "unknown")[:ERROR_MAX]
+                return e.node_id or "unknown", _one_line(e.payload.get("error"))
+        return "unknown", _one_line(event.payload.get("error"))
+
+
+def _one_line(error) -> str:
+    return " ".join(str(error or "unknown").split())[:ERROR_MAX] or "unknown"
