@@ -36,7 +36,7 @@
 2a. **The reviewer's model is Claude Code's default** unless `Settings.reviewer_model` (env `HARNESS_REVIEWER_MODEL`) names one.
 3. **A request nobody reviews returns to the owner after 10 minutes** (`REVIEW_WAIT_S = 600`).
 4. **Turning the switch off works from any device; turning it on only from this machine.**
-5. **A paid write with no price on its card is never delegated.**
+5. **Money follows the owner's rule: with a budget set and the run within it, the reviewer decides.** A priced card needs cost so far + price (+ other cards under review) within the budget. A card with no price, and a test that hands a draft real keys for a paid service, are reviewed when a budget is set and the run is still below it; with no budget they are the owner's. (The owner corrected an earlier version of this that sent every unpriced request to them, 2026-12-04.)
 6. **Telegram says when the switch goes on and when it goes off,** including when it goes off by itself.
 7. **Only one review runs at a time.**
 8. **An approval the reviewer gave that then fails to apply** (an install error, a refused approval) goes to the owner as a `pass`.
