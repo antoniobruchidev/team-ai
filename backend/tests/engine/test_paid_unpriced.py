@@ -37,6 +37,7 @@ SERVICES = (
     "services:\n"
     "  pdf-parse: {charge: unit, unit: page, price: 1.5}\n"
     "  ocr: {charge: unit, unit: page}\n"
+    "  zero: {charge: unit, unit: page, price: 0}\n"
 )
 LOCAL = "local_services:\n  redis:\n    address: '127.0.0.1:6379'\n    tests: open\n"
 
@@ -51,6 +52,7 @@ def _env(tmp_path):
     reg.register(_type("lib_unpriced", "ocr"))
     reg.register(_type("lib_missing", "nowhere"))
     reg.register(_type("lib_local", "redis"))
+    reg.register(_type("lib_zero", "zero"))
     reg.register(_type("lib_mixed", "redis", "ocr", "pdf-parse", "nowhere"))
     svc = ServiceCatalog(tmp_path / "s.yaml", tmp_path / "l.yaml")
     assert svc.errors == [] and svc.find_local("redis") is not None
@@ -68,6 +70,10 @@ def _unpriced(tmp_path, *nodes):
 
 def test_a_priced_service_is_not_listed(tmp_path):
     assert _unpriced(tmp_path, Node(id="p", type="lib_priced")) == []
+
+
+def test_a_service_priced_at_zero_is_not_listed(tmp_path):
+    assert _unpriced(tmp_path, Node(id="z", type="lib_zero")) == []
 
 
 def test_a_service_with_no_price_is_listed(tmp_path):

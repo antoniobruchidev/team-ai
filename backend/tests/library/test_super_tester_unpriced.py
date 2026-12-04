@@ -1,5 +1,7 @@
 """A node test runs under its workflow's budget: with one set, a service it uses with no price refuses it."""
 
+import logging
+
 import pytest
 
 from test_tester import SLUG, World, done, draft, request
@@ -40,3 +42,14 @@ async def test_with_no_budget_an_unpriced_service_runs_as_before(w):
     started = await w.tester.submit(SLUG, request(target=draft(network=True, services=["free-api"])))
     assert started["status"] == "running"
     assert (await done(w, started["id"]))["status"] == "passed"
+
+
+async def test_the_refusal_is_logged_without_a_traceback(w, caplog):
+    await w.store.set_limits(SLUG, 5.0, None, "owner")
+    with caplog.at_level(logging.INFO, logger="app.library.tester"):
+        started = await w.tester.submit(SLUG, request(target=draft(network=True, services=["free-api"])))
+        row = await done(w, started["id"])
+    assert row["error"] == REFUSED
+    mine = [r for r in caplog.records if r.name == "app.library.tester"]
+    assert not [r for r in mine if r.levelno >= logging.ERROR or r.exc_info]
+    assert any(r.levelno == logging.INFO and "refused" in r.getMessage() for r in mine)

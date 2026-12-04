@@ -82,6 +82,10 @@ class TestError(ValueError):
     __test__ = False
 
 
+class UnpricedRefused(TestError):
+    """A test refused because its workflow has a budget and a service it uses has no price."""
+
+
 @dataclass(frozen=True)
 class _Inner:
     """A node inside a tested box that runs code: a library node or one of the box's drafts."""
@@ -809,7 +813,10 @@ class Tester:
                 Node(id=NODE_ID, type=type_key, title=spec.title, config=request.config)])
             record = await self.manager.start(wf, inputs={NODE_ID: inputs}, types=types, kind="test")
         except Exception as exc:  # noqa: BLE001 - the test ends, the Operator is told why
-            log.exception("test %s could not start", id)
+            if isinstance(exc, UnpricedRefused):  # an expected refusal, not a fault
+                log.info("test %s refused: %s", id, exc)
+            else:
+                log.exception("test %s could not start", id)
             written = self._written(mounts, scratch)
             await self._end(id, slug, "", "error", error=clip(f"the test could not start: {exc}", 2000), **written)
             return "error"
@@ -829,7 +836,7 @@ class Tester:
         ids = [sid for t in node_types for sid in getattr(t, "services", ())]
         items = [Unpriced(NODE_ID, "service", sid) for sid in unpriced_services(ids, catalog)]
         if items:
-            raise TestError(refusal_text(items))
+            raise UnpricedRefused(refusal_text(items))
 
     def _box_run(self, id: int, slug: str, request: TestRequest, spec: MasterSpec, type_key: str | None,
                  keys: bool, drafts: list[DraftNodeType]):

@@ -70,6 +70,14 @@ def test_a_budgeted_workflow_with_an_unpriced_service_is_refused(client):
     assert _runs(client, slug) == []
 
 
+def test_a_budget_of_zero_is_a_budget(client):
+    slug = _flow(client, "pdf-parse")
+    _budget(client, slug, 0.0)
+    r = client.post(f"/api/workflows/{slug}/runs", json={})
+    assert r.status_code == 409 and r.json()["detail"] == _refusal("service pdf-parse (node n0)")
+    assert _runs(client, slug) == []
+
+
 def test_a_service_in_the_catalog_with_no_price_is_refused(client):
     slug = _flow(client, "ocr")
     r = client.put("/api/settings/services/services/ocr",
