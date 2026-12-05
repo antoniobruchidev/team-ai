@@ -306,7 +306,9 @@ async def agent_review(id: int, request: Request) -> dict:
         return out
     # A flag's text quotes the request's own code: the super-operator gets where it is, not the line.
     flags = [{k: f.get(k) for k in ("rule", "where", "line")} for f in out.get("flags") or [] if isinstance(f, dict)]
-    return {**out, "flags": flags}
+    # `cost` is the figure Claude Code prints for any session, at API prices, whatever the login: the
+    # reviewer runs on the owner's subscription and nothing is billed, so it is not reported as a cost.
+    return {**{k: v for k, v in out.items() if k != "cost"}, "flags": flags}
 
 
 @agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])

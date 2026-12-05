@@ -90,14 +90,15 @@ COL0_EXACT = set(HEADINGS) | {
     "page TeamAI would have sent the owner (TeamAI wrote it; it quotes request text):",
     "page TeamAI would have sent the owner: none is open for this request",
     "(no code in this request)", "the code asked for (TeamAI has no earlier code for it on record):",
-    "new, the code asked for:", "(no difference)", AS_ASKED + ":",
+    "new, the code asked for:", "(no difference)",
+    "the library version this node will run (from TeamAI's library):", AS_ASKED + ":",
 }
 COL0_PATTERNS = [re.compile(p) for p in (
     r"review: \d+", r"kind: (proposal|write|test)",
     r"block \d+ of \d+ \((python|json|text|expression)\), named:",
     r"diff, from (the code it replaces|the library version it replaces|the version this box runs there"
     r"|the library's latest version of this name|the box's inside as saved now"
-    r"|the graph of the version it replaces|the code this node last ran with \(run [0-9a-f]{8}\)) to new:",
+    r"|the graph of the version it replaces|the code this node last ran with \(run [0-9a-f]{8}\)|library version v\d+, which this node last ran \(run [0-9a-f]{8}\)) to new:",
     r"claim \d+ (name|text):", r"flag \d+: [a-z]+(, line \d+)?, in:", r"flag \d+ found:",
 )]
 # The fact names TeamAI writes, each shown as `<name>:` at the left margin.
@@ -977,3 +978,31 @@ def test_a_write_packet_reads_only_its_request_event(app, monkeypatch):
 
     monkeypatch.setattr(app.app.state.run_store, "events", everything)
     assert _packet(app, "write", aid).facts["price"]["cost_usd"] == 1.25
+
+
+def test_a_switch_to_a_library_version_shows_that_versions_code_and_its_approval():
+    """The second real review had nothing to judge: a library node's texts are only its wires."""
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from app.superop.packet import PacketError, _library_block
+
+    def spec(code):
+        return NS(code=code, effect="read", secrets=[], packages=[], services=[], inputs=[])
+    versions = {5: NS(spec=spec("result = 5"), approved_by="owner", approved_at=1_760_000_000.0),
+                6: NS(spec=spec("result = 6"), approved_by="owner", approved_at=1_760_000_100.0)}
+    library = NS(get=lambda name, version: versions[version])
+    snapshot = {"slug": "flow", "name": "Flow", "nodes": [{"id": "n1", "type": "lib:intake@5", "config": {}}], "edges": []}
+
+    class Runs:
+        async def list_runs(self, slug, limit):
+            return [NS(id="abcdef123456", workflow_snapshot=snapshot)]
+    proposals = NS(library=library, services=None)
+    facts: dict = {}
+    block = asyncio.run(_library_block(proposals, Runs(), "flow", "n1", "intake", 6, ["/storage/session"], facts, 9))
+    assert block["code"] == "result = 6" and block["python"] is True and block["name"] == "library:intake@6"
+    assert block["folders"] == ["/storage/session"]
+    assert block["previous"] == "result = 5" and "v5" in block["previous_label"]
+    assert facts["library_version"]["approved_by"] == "owner" and facts["library_version"]["version"] == 6
+    with pytest.raises(PacketError):
+        asyncio.run(_library_block(proposals, Runs(), "flow", "n1", "intake", 7, [], {}, 9))

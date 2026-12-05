@@ -196,11 +196,11 @@ class Packet:
             out.append(f"block {i} of {len(self.blocks)} ({b['language']}), named:")
             out += _gutter(b["name"])
             if b.get("previous") is None:
-                out.append("the code asked for (TeamAI has no earlier code for it on record):")
+                out.append(b.get("label") or "the code asked for (TeamAI has no earlier code for it on record):")
                 out += _numbered(b["code"])
                 continue
             # the new code whole, then only what changed: the old code whole as well doubled a long node
-            out.append("new, the code asked for:")
+            out.append(b.get("label") or "new, the code asked for:")
             out += _numbered(b["code"])
             out.append(f"diff, from {b.get('previous_label') or 'the code it replaces'} to new:")
             out += _diff(b["previous"], b["code"])
@@ -295,7 +295,7 @@ async def _build(review, *, proposals, run_store, manager, tester, workflows) ->
         previous = None if b.get("previous") is None else mask(b["previous"])
         name = mask(b["name"])
         blocks.append({"name": name, "language": b["language"], "code": code, "previous": previous,
-                       "previous_label": b.get("previous_label")})
+                       "previous_label": b.get("previous_label"), "label": b.get("label")})
         found += scan_code(mask(b.get("scan", b["code"])), where=name, sites=b.get("sites", ()),
                            folders=b.get("folders", ()), python=b.get("python", False))
     for key, value in claims.items():
@@ -610,6 +610,12 @@ async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
             if i < len(then) and then[i] != b["code"]:
                 b["previous"] = then[i]
                 b["previous_label"] = f"the code this node last ran with (run {run_id[:8]})"
+    lib = _LIB_RE.fullmatch(node_type_name)
+    if lib is not None:
+        # A library node's texts are only its wires: the code that runs is the library version's.
+        # Shown from TeamAI's own library with who approved it, so a switch to a version can be judged.
+        blocks.append(await _library_block(proposals, run_store, slug, proposal.node_id, lib["name"],
+                                           int(lib["version"]), _wire_folders(wires), facts, row["id"]))
     found = _home_wires(wires, f"node:{proposal.node_id}")
     if node_type_name == "storage":
         found += _home_storage(codes, proposal.node_id)
@@ -617,6 +623,57 @@ async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
         facts[AS_ASKED] = as_asked
     return _Parts(facts=facts, blocks=blocks, claims={"why": proposal.case.why, "reach": proposal.case.reach},
                   found=found)
+
+
+_LIB_RE = re.compile(r"lib:(?P<name>.+)@(?P<version>\d+)")
+
+
+async def _library_block(proposals, run_store, slug: str, node_id: str, name: str, version: int,
+                         folders: list[str], facts: dict, proposal_id: int) -> dict:
+    """The code block of the library version a node runs, read from TeamAI's library, with the record
+    of its approval added to `facts`. When this node last ran as another version of the same library
+    node, that version's code is the `previous` (so the reviewer gets a diff). A version that cannot
+    be read raises PacketError: the owner decides."""
+    from datetime import datetime, timezone
+
+    from app.engine.graph import Workflow
+
+    try:
+        entry = proposals.library.get(name, version)
+    except Exception as exc:
+        raise PacketError(f"proposal {proposal_id}: library version {name} v{version} could not be read") from exc
+    spec = entry.spec
+    python = isinstance(getattr(spec, "code", None), str)
+    code = spec.code if python else json.dumps(spec.model_dump(mode="json"), indent=2, sort_keys=True)
+    facts["library_version"] = {
+        "name": name, "version": version, "approved_by": entry.approved_by,
+        "approved_at": datetime.fromtimestamp(entry.approved_at, timezone.utc).isoformat(timespec="seconds"),
+        "note": "this version is already in TeamAI's library; the request is to run it in this node with the wires above",
+    }
+    sites: list[str] = []
+    if python:
+        facts["library_version"].update(
+            effect=spec.effect, secrets=list(spec.secrets), packages=list(spec.packages), services=list(spec.services))
+        sites = _spec_sites(proposals.services, spec.services)
+        folders = [*folders, *_storage_inside(spec)]
+    block = {"name": f"library:{name}@{version}", "language": "python" if python else "json", "code": code,
+             "previous": None, "sites": sites, "folders": folders, "python": python,
+             "label": "the library version this node will run (from TeamAI's library):"}
+    for run in await run_store.list_runs(slug, limit=RUNS_LOOKED_AT):
+        try:
+            wf = Workflow.model_validate(run.workflow_snapshot)
+            was = next((x for x in wf.nodes if x.id == node_id), None)
+            m = _LIB_RE.fullmatch(was.type) if was is not None else None
+            if m is None or m["name"] != name or int(m["version"]) == version:
+                continue
+            old = proposals.library.get(name, int(m["version"])).spec
+            if python and isinstance(getattr(old, "code", None), str):
+                block["previous"] = old.code
+                block["previous_label"] = f"library version v{int(m['version'])}, which this node last ran (run {run.id[:8]})"
+            break
+        except Exception:  # noqa: BLE001 - a snapshot or version that no longer reads says nothing
+            continue
+    return block
 
 
 def _home(path: str) -> bool:

@@ -972,6 +972,7 @@ def test_review_route_takes_no_body_verdict(client, monkeypatch):
     assert r.json()["reasons"] == ["the owner should see this one"]
     # where each flag is, never the request's own line
     assert r.json()["flags"] == [{"rule": "network", "where": "node:py", "line": 2}]
+    assert "cost" not in r.json()  # Claude Code's own figure at API prices: nothing is billed on the subscription
     # run again: refused, 409 with the text
     r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
     assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING
