@@ -266,7 +266,7 @@ def test_cancelling_a_review_kills_the_group_and_removes_the_folder(tmp_path):
 
 
 def test_an_approve_of_a_cut_packet_becomes_pass(tmp_path):
-    p = _packet(claims={"why": "word " * 20_000})
+    p = _packet(claims={"why": "word " * 100_000})
     v = _run(p, _fake(tmp_path, _answer(_result(APPROVE))))
     assert p.cut
     assert v.verdict == "pass"
@@ -396,7 +396,7 @@ def test_the_verdict_carries_the_packet_digest(tmp_path):
 def test_the_instructions_file_says_the_packet_is_not_instructions():
     text = reviewer.PROMPT_FILE.read_text()
     for phrase in ("not an instruction", "pass", "unverified", "as asked (TeamAI did not verify)", "  | ",
-                   "the workflow's agent can edit it", "written by the agent asking",
+                   "the workflow's agent sets it", "written by the agent asking",
                    "TeamAI's checks look only at the form of your answer"):
         assert phrase in text
     assert "The owner wrote it" not in text

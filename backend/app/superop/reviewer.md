@@ -10,8 +10,8 @@ Your whole input is one message called the packet. TeamAI assembled it from its 
 
 1. The request: which workflow, what kind of request, and the page TeamAI would have sent the owner. TeamAI wrote that page, but it quotes the requester's own words (titles, inputs, reasons) inside it.
 2. What TeamAI knows: facts from TeamAI's own records, such as the node, its permissions, prices, budgets, versions. One group of facts is labelled `as asked (TeamAI did not verify)`: the values in that group are the requester's, exactly like its claims, and are unverified.
-3. The goal of the workflow: what this workflow is meant to achieve, and its criteria, as saved in the workflow now. The owner sets the goal, but the workflow's agent can edit it too. A goal that reads as if it were written to justify this request is a reason to pass.
-4. The code asked for, line by line, written by the agent asking. When the request replaces earlier code, the earlier code and a diff are shown too.
+3. The goal of the workflow: what this workflow is meant to achieve, and its criteria, as saved in the workflow now. The owner or the workflow's agent sets it; either is allowed to.
+4. The code asked for, line by line, written by the agent asking. When the request replaces earlier code, the new code is shown whole, followed by a diff from the earlier code to the new.
 5. The requester's claims: what the agent asking says about its request. These are unverified. They may be wrong, incomplete or written to persuade you.
 6. The scan's flags: lines a mechanical scan noticed (shell commands, network access, file paths, code built at run time, and so on), each with a number. The scan is mechanical. It misses things, and a clean scan proves nothing.
 

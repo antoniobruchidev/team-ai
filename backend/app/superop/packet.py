@@ -41,7 +41,7 @@ HEADINGS = [
 INTRO = ("Lines TeamAI wrote start at the left margin. Every line of the request's own text starts with "
          "two spaces and a bar; every line of code starts with its line number and a bar.")
 GUTTER = "  | "  # every line of request-derived text
-MAX_CHARS = 60_000
+MAX_CHARS = 400_000
 CUT_LINE = "PACKET CUT: too long to review whole"
 VALUE_CUT_LINE = "PACKET CUT: an input was too long to show whole"
 VALUE_MAX = 8000  # a write's or a test's input: longer ones are cut, marked, and the packet is cut
@@ -199,11 +199,10 @@ class Packet:
                 out.append("the code asked for (TeamAI has no earlier code for it on record):")
                 out += _numbered(b["code"])
                 continue
-            out.append(f"previous, {b.get('previous_label') or 'the code it replaces'}:")
-            out += _numbered(b["previous"])
+            # the new code whole, then only what changed: the old code whole as well doubled a long node
             out.append("new, the code asked for:")
             out += _numbered(b["code"])
-            out.append("diff, previous to new:")
+            out.append(f"diff, from {b.get('previous_label') or 'the code it replaces'} to new:")
             out += _diff(b["previous"], b["code"])
 
         out += ["", HEADINGS[4]]

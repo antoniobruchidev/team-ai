@@ -547,7 +547,7 @@ class Reviews:
             said = [verdict.note] if verdict.note and verdict.note not in verdict.reasons else []
             if not verdict.note:  # the reviewer's own pass (TeamAI's reasons leave a note): it counts
                 await self.run_store.review_set(id, own_pass=1)
-            return await self._finish(rev, owned, "passed", ("pass. " + "; ".join(said + verdict.reasons))[:PASS_MAX])
+            return await self._finish(rev, owned, "passed", ("left to you. " + "; ".join(said + verdict.reasons))[:PASS_MAX])
         return await self._apply(rev, owned, verdict, packet)
 
     async def _packet(self, rev: dict):

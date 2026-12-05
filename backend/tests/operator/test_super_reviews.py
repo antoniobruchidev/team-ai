@@ -1114,10 +1114,10 @@ async def test_pass_releases_the_page_with_the_notes(reviews, store, esc, manage
     ref, page, rid = await request("test", store, esc, manager)
     out = await reviews.run(rid)
     assert out["state"] == "passed" and out["verdict"] == "pass"
-    assert out["note"] == "pass. it is unclear what the site serves; ask the owner"
+    assert out["note"] == "left to you. it is unclear what the site serves; ask the owner"
     assert reviews.tester.calls == []
     [sent] = tg.pages()
-    assert sent["text"].startswith("[flow] Reviewer: pass. it is unclear what the site serves; ask the owner test?")
+    assert sent["text"].startswith("[flow] Reviewer: left to you. it is unclear what the site serves; ask the owner test?")
     assert not await held(store, page) and not await closed(store, page)
 
 
@@ -1137,7 +1137,7 @@ async def test_an_approve_of_a_cut_packet_reaches_the_owner(reviews, store, esc,
     out = await reviews.run(rid)
     assert out["state"] == "passed" and reviews.proposals.calls == []
     assert "the packet was too long to review whole" in out["note"]
-    assert "Reviewer: pass. the packet was too long to review whole" in tg.pages()[0]["text"]
+    assert "Reviewer: left to you. the packet was too long to review whole" in tg.pages()[0]["text"]
 
 
 async def test_the_owner_decided_first_drops_the_verdict(reviews, store, esc, manager, tg, reviewer):

@@ -90,14 +90,14 @@ COL0_EXACT = set(HEADINGS) | {
     "page TeamAI would have sent the owner (TeamAI wrote it; it quotes request text):",
     "page TeamAI would have sent the owner: none is open for this request",
     "(no code in this request)", "the code asked for (TeamAI has no earlier code for it on record):",
-    "new, the code asked for:", "diff, previous to new:", "(no difference)", AS_ASKED + ":",
+    "new, the code asked for:", "(no difference)", AS_ASKED + ":",
 }
 COL0_PATTERNS = [re.compile(p) for p in (
     r"review: \d+", r"kind: (proposal|write|test)",
     r"block \d+ of \d+ \((python|json|text|expression)\), named:",
-    r"previous, (the code it replaces|the library version it replaces|the version this box runs there"
+    r"diff, from (the code it replaces|the library version it replaces|the version this box runs there"
     r"|the library's latest version of this name|the box's inside as saved now"
-    r"|the graph of the version it replaces|the code this node last ran with \(run [0-9a-f]{8}\)):",
+    r"|the graph of the version it replaces|the code this node last ran with \(run [0-9a-f]{8}\)) to new:",
     r"claim \d+ (name|text):", r"flag \d+: [a-z]+(, line \d+)?, in:", r"flag \d+ found:",
 )]
 # The fact names TeamAI writes, each shown as `<name>:` at the left margin.
@@ -347,7 +347,7 @@ def test_a_secret_in_a_write_input_shows_its_name_only(app):
 
 
 def test_an_oversized_packet_is_cut_and_marked(app, operator):
-    _flow(app, code="x = 1\n" * 12_000)
+    _flow(app, code="x = 1\n" * 80_000)
     pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
     p = _packet(app, "proposal", pid)
     assert p.cut is True  # known before text() is asked for
@@ -659,6 +659,26 @@ def test_previous_is_the_code_this_node_last_ran_with(app):
     text = p.text()
     assert "-result = 0" in text and "+result = 1" in text
     _only_my_headings(text)
+
+
+def test_a_long_node_changed_by_a_few_lines_is_shown_whole(app):
+    """A 30,000-character node with a small change: the new code whole and a diff, not cut (the old
+    code is not repeated whole, which doubled the packet and got a real request passed to the owner)."""
+    body = "".join(f"# note {i}: nothing here\n" for i in range(1500))
+    assert len(body) > 30_000
+    _flow(app, code="result = 0")
+    wf = app.get("/api/workflows/flow").json()["workflow"]
+    next(n for n in wf["nodes"] if n["id"] == "py")["config"]["code"] = body + "result = 0"
+    assert app.put("/api/workflows/flow", json=wf).status_code == 200  # the owner's save approves it
+    run = start(app, "flow")
+    done = wait_status(app, run["id"], "completed", "failed")
+    assert done["run"]["status"] == "completed", [str(e.get("payload"))[:300] for e in done.get("events", []) if "fail" in e.get("type", "")]
+    _operator_saves(app, body + "result = 1")
+    p = _packet(app, "proposal", _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"}))
+    text = p.text()
+    assert p.cut is False and CUT_LINE not in text
+    assert text.count("# note 700: nothing here") == 1  # once, in the new code; unchanged lines are not repeated
+    assert "-result = 0" in text and "+result = 1" in text and len(text) < 80_000
 
 
 def test_without_a_run_previous_stays_none(app):

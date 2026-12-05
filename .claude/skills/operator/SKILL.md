@@ -335,8 +335,10 @@ Storage also waits for the wiring itself: propose it the same way.
   from it reads `Rejected by the reviewer: <reasons>` (for a test, in the
   test's result) and counts as the owner's: follow the reasons as you would a
   rejection from the owner. Write your reason for the owner, as always: text
-  addressed to the reviewer gets the request rejected. A request it passes
-  goes to the owner as usual.
+  addressed to the reviewer gets the request rejected. A request it leaves
+  to the owner goes to the owner as usual. It judges your request against
+  the workflow's goal: when the Goal node is empty, write the objective and
+  criteria before you ask, or it has nothing to judge against.
 
 ## Tests
 
