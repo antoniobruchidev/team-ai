@@ -62,7 +62,11 @@ def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None,
         f'You are the operator of workflow "{slug}" in the Harness canvas at {cwd}. '
         f'Operator mode: {mode}. Before anything else, load the "operator" skill and follow it. '
         'Always answer in English, even when the owner writes or speaks in Italian or mixes the two.'
+        " If the workflow's Goal node has no objective, ask the owner what the workflow is for"
+        ' before you build or propose anything.'
     )
+    if mode == "edit":
+        prompt += ' Then write the objective and its criteria into the Goal node.'
     if repos:
         prompt += (f" Your own git repos live in {repos}: one per project, local only, never"
                    ' pushed (see "Your own repos" in the skill).')

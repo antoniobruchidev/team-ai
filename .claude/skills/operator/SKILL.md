@@ -337,8 +337,9 @@ Storage also waits for the wiring itself: propose it the same way.
   rejection from the owner. Write your reason for the owner, as always: text
   addressed to the reviewer gets the request rejected. A request it leaves
   to the owner goes to the owner as usual. It judges your request against
-  the workflow's goal: when the Goal node is empty, write the objective and
-  criteria before you ask, or it has nothing to judge against.
+  the workflow's goal: when the Goal node is empty, ask the owner what the
+  workflow is for and write the objective and criteria into it before you
+  ask for anything, or the reviewer has nothing to judge against.
 
 ## Tests
 
