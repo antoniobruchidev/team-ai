@@ -17,6 +17,8 @@ export type VoiceState =
 export const MAX_RECORDING_MS = 5 * 60 * 1000;
 export const MAX_CLIP_BYTES = 10 * 1024 * 1024;
 export const NOTICE_MS = 3000;
+/** An error line goes by itself after this long (a tap dismisses it sooner). */
+export const ERROR_MS = 8000;
 
 export const MESSAGES = {
   operatorNotRunning: 'The Operator is not running',
@@ -57,9 +59,13 @@ export interface ClipRecorder {
   discard(): void;
 }
 
-/** The phone's own recogniser (on-phone mode): no file, nothing uploaded. */
+/** The phone's own recogniser (on-phone mode): no file, and nothing goes to TeamAI until Send (the phone's
+ * speech service may use Apple's or Google's servers). */
 export interface PhoneRecognizer {
   available(): Promise<boolean>;
+  /** `fn` runs once when recognition ends by itself (the iPhone stops server recognition after about a
+   * minute) or fails, while nobody asked it to stop: then `stop()` gives the text heard so far, or the error. */
+  onEnded(fn: () => void): void;
   start(): Promise<void>;
   /** The final text. */
   stop(): Promise<string>;
@@ -82,7 +88,7 @@ export interface FlowDeps {
   /** Deletes a temporary clip. */
   remove(uri: string): void;
   post(path: string, json: unknown, opts?: { unlock?: boolean }): Promise<unknown>;
-  unlock: { ensure(): Promise<boolean>; lapsed(): void };
+  unlock: { ensure(reason?: string): Promise<boolean>; lapsed(): void };
   now(): number;
   /** Runs `fn` after `ms`; returns the cancel. */
   later(fn: () => void, ms: number): () => void;
@@ -101,6 +107,8 @@ export interface VoiceFlow {
   leave(): void;
   /** Back to idle whatever is going on (sign-out); a send already in flight still lands on the server. */
   reset(): void;
+  /** A tap on the error line: it goes. Nothing in any other state. */
+  dismiss(): void;
 }
 
 type Stage = 'record' | 'transcribe' | 'operator' | 'super';
@@ -154,6 +162,9 @@ export function gestureOutcome(g: GestureAnswer): { ok: boolean; text: string } 
   return { ok: false, text: 'Gestures may still be on: check the computer' };
 }
 
+/** What the password sheet says it is for, when sending to Super. */
+const SUPER_REASON = 'to send to Super';
+
 const isShellLocked = (e: unknown) =>
   statusOf(e) === 403 && (e as { code?: unknown }).code === 'shell_locked';
 
@@ -193,7 +204,12 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
   };
   const fail = (message: string) => {
     clearTimer();
-    move({ kind: 'error', message });
+    const error: VoiceState = { kind: 'error', message };
+    move(error);
+    cancelTimer = deps.later(() => {
+      cancelTimer = null;
+      if (state === error) idle();
+    }, ERROR_MS);
   };
 
   const dropCapture = () => {
@@ -210,11 +226,20 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
     const mine = ++generation;
     const mode = deps.mode();
     let recognizer: PhoneRecognizer | null = null;
+    // Recognition that ends by itself (or fails) while recording is stopped as if the owner tapped, so the
+    // clock does not run on while later speech is lost; an end before the recording shows is kept for then.
+    let endedEarly = false;
+    const ended = () => {
+      if (mine !== generation) return;
+      if (state.kind === 'recording' && capture?.mode === 'phone' && capture.recognizer === recognizer) void stop();
+      else endedEarly = true;
+    };
     try {
       if (mode === 'phone') {
         recognizer = deps.phone(deps.language());
         if (!(await recognizer.available())) throw new VoiceError(MESSAGES.noRecognizer);
         if (mine !== generation) return;
+        recognizer.onEnded(ended);
         await recognizer.start();
       } else {
         await deps.recorder.start();
@@ -231,6 +256,10 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       return;
     }
     move({ kind: 'recording', target, startedAt: deps.now() });
+    if (endedEarly) {
+      void stop();
+      return;
+    }
     cancelTimer = deps.later(() => {
       cancelTimer = null;
       if (mine === generation && state.kind === 'recording') void stop();
@@ -275,13 +304,13 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       const answer = (await deps.post(textPath(target), { text })) as { gesture?: GestureAnswer } | undefined;
       return answer?.gesture ? { gesture: answer.gesture } : 'sent';
     }
-    if (!(await deps.unlock.ensure())) return 'cancelled';
+    if (!(await deps.unlock.ensure(SUPER_REASON))) return 'cancelled';
     try {
       await deps.post(textPath(target), { text }, { unlock: true });
     } catch (e) {
       if (!isShellLocked(e)) throw e;
       deps.unlock.lapsed();
-      if (!(await deps.unlock.ensure())) return 'cancelled';
+      if (!(await deps.unlock.ensure(SUPER_REASON))) return 'cancelled';
       await deps.post(textPath(target), { text }, { unlock: true });
     }
     return 'sent';
@@ -335,6 +364,9 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       dropCapture();
       if (state.kind !== 'idle' || state.notice !== null) idle();
       else clearTimer();
+    },
+    dismiss() {
+      if (state.kind === 'error') idle();
     },
   };
 }

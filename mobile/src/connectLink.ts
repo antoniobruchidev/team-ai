@@ -1,5 +1,6 @@
 import { ApiError, SLOW_TIMEOUT_MS, userAgent, withDeadline } from './api';
 import { saveSession, type Session } from './session';
+import { hostOf } from './settings';
 
 export type ConnectLink = { base: string; token: string; pair: string };
 
@@ -33,6 +34,12 @@ export function linkProblem(link: string): string | null {
 /** What the sign-in screen shows after pair() returned (not threw): a problem, or null to carry on. */
 export function pairOutcome(result: Session | 'pending' | 'denied'): { problem: string } | null {
   return result === 'denied' ? { problem: 'The owner denied this device' } : null;
+}
+
+/** Asked before pairing, for a scan and a pasted link alike: which server the phone is about to trust.
+ * Host and port only: never the token or the code. */
+export function connectQuestion(link: ConnectLink): string {
+  return `Connect to ${hostOf(link.base)}?`;
 }
 
 /** A failed code is scanned again at once if the camera stays on: ignore the same data until the user asks again. */

@@ -1,6 +1,6 @@
 import { api, ApiError } from '@/api';
 import { getUnlock, setUnlock } from './unlockToken';
-import { useUnlock, ensureUnlock, submitPassword, cancelUnlock, lapsed, lockShell, refusalMessage, resetUnlock } from './unlock';
+import { useUnlock, ensureUnlock, submitPassword, cancelUnlock, lapsed, lockShell, promptText, refusalMessage, resetUnlock } from './unlock';
 
 jest.mock('@/api', () => {
   class ApiError extends Error {
@@ -203,4 +203,23 @@ it('a caller joining the open sheet leaves its refusal showing', async () => {
   await submitPassword('bad');
   void ensureUnlock();
   expect(useUnlock.getState().error).toBe('Wrong password.');
+});
+
+describe('the reason', () => {
+  it('the sheet shows why it was opened; a caller joining it keeps the first reason; it goes when the sheet closes', async () => {
+    const a = ensureUnlock('to start the super-operator');
+    expect(useUnlock.getState().reason).toBe('to start the super-operator');
+    const b = ensureUnlock('to let the dogs out');
+    expect(useUnlock.getState().reason).toBe('to start the super-operator');
+    cancelUnlock();
+    await Promise.all([a, b]);
+    expect(useUnlock.getState().reason).toBeNull();
+  });
+  it('promptText names the server and what follows', () => {
+    expect(promptText('https://100.64.0.1:7443', 'to send to Super')).toEqual({
+      title: 'Shell password for 100.64.0.1:7443',
+      hint: 'Type it to send to Super.',
+    });
+    expect(promptText('https://100.64.0.1:7443', null).hint).toBe('Type the shell password for this machine.');
+  });
 });

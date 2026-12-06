@@ -1,17 +1,28 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { keyboardBehavior } from '@/keyboardBehavior';
-import { cancelUnlock, submitPassword, useUnlock } from '@/unlock';
+import { cachedSession } from '@/session';
+import { cancelUnlock, promptText, submitPassword, useUnlock } from '@/unlock';
 import { colors } from '@/theme';
 
 /** The shell password prompt. Mounted once, in the signed-in part of the layout. The password lives
- * in this field only until Unlock is pressed: it is cleared before the request goes. */
+ * in this field only until Unlock is pressed: it is cleared before the request goes. It names the server
+ * and what the password is for, and the app going to the background cancels it. */
 export function UnlockSheet() {
-  const { prompting, busy, error } = useUnlock();
+  const { prompting, busy, error, reason } = useUnlock();
   const [password, setPassword] = useState('');
+  const text = promptText(cachedSession()?.base ?? null, reason);
 
   useEffect(() => {
     if (!prompting) setPassword('');
+  }, [prompting]);
+
+  useEffect(() => {
+    if (!prompting) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background') cancelUnlock();
+    });
+    return () => sub.remove();
   }, [prompting]);
 
   const send = () => {
@@ -25,8 +36,8 @@ export function UnlockSheet() {
     <Modal transparent animationType="fade" visible={prompting} onRequestClose={cancelUnlock}>
       <KeyboardAvoidingView style={styles.backdrop} behavior={keyboardBehavior(Platform.OS)}>
         <View style={styles.card}>
-          <Text style={styles.title}>Unlock the shell</Text>
-          <Text style={styles.hint}>Type the shell password for this machine.</Text>
+          <Text style={styles.title}>{text.title}</Text>
+          <Text style={styles.hint}>{text.hint}</Text>
           <TextInput
             style={styles.input}
             value={password}

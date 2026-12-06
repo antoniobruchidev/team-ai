@@ -80,7 +80,7 @@ function ShellBody({ id, slug }: { id: string | null; slug: string | null }) {
 
   const unlock = useCallback(async () => {
     if (bad) return;
-    if (await ensure()) setAsked(true);
+    if (await ensure('to see this command')) setAsked(true);
   }, [ensure, bad]);
 
   useEffect(() => {

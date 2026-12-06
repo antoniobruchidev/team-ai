@@ -2,7 +2,7 @@ import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import { api, TRANSCRIBE_TIMEOUT_MS } from '@/api';
 import { MESSAGES, VoiceError, type PhoneLanguage, type PhoneRecognizer } from './flow';
 
-/** On my machine: the clip goes to TeamAI's backend, which transcribes it and sends nothing on. */
+/** On my machine: the clip goes to TeamAI's backend, which transcribes it and sends nothing on until Send. */
 export async function onMachine(uri: string): Promise<string> {
   const form = new FormData();
   // React Native's FormData takes a file as { uri, name, type }; the backend accepts .m4a / audio/mp4.
@@ -24,14 +24,23 @@ function errorFor(code: string): VoiceError | null {
   return new VoiceError(MESSAGES.couldNotTranscribe);
 }
 
-/** On this phone: the phone's own speech recognition listens live; no file is kept and nothing is
- * sent to TeamAI. One recogniser per recording. */
+/** On this phone: the phone's own speech recognition listens live; no file is kept and nothing is sent to
+ * TeamAI until Send (the phone's speech service may send the audio to Apple's or Google's servers). One
+ * recogniser per recording. */
 export function onPhone(language: PhoneLanguage): PhoneRecognizer {
   const finals: string[] = [];
   let partial = '';
   let failure: VoiceError | null = null;
   let ended = false;
   let onEnd: (() => void) | null = null;
+  // The flow's hook for an end nobody asked for: told once, on the end or on a real error.
+  let endedHook: (() => void) | null = null;
+  let told = false;
+  const tell = () => {
+    if (told) return;
+    told = true;
+    endedHook?.();
+  };
   let subs: Array<{ remove(): void }> = [];
 
   const detach = () => {
@@ -41,10 +50,14 @@ export function onPhone(language: PhoneLanguage): PhoneRecognizer {
   const finish = () => {
     ended = true;
     onEnd?.();
+    tell();
   };
   const heard = () => [...finals, partial].map((s) => s.trim()).filter(Boolean).join(' ');
 
   return {
+    onEnded: (fn) => {
+      endedHook = fn;
+    },
     available: async () => {
       try {
         return ExpoSpeechRecognitionModule.isRecognitionAvailable();
@@ -69,6 +82,7 @@ export function onPhone(language: PhoneLanguage): PhoneRecognizer {
         }),
         ExpoSpeechRecognitionModule.addListener('error', (e) => {
           failure = failure ?? errorFor(e.error);
+          if (failure) tell(); // shown at once, not only when the owner stops
         }),
         ExpoSpeechRecognitionModule.addListener('end', finish),
       ];
@@ -85,6 +99,15 @@ export function onPhone(language: PhoneLanguage): PhoneRecognizer {
           else resolve(heard());
         };
         if (ended) return settle();
+        if (failure) {
+          // It failed and has not ended: stop it listening and give the error now.
+          try {
+            ExpoSpeechRecognitionModule.abort();
+          } catch {
+            // already stopped
+          }
+          return settle();
+        }
         onEnd = settle;
         timer = setTimeout(() => {
           timer = null;

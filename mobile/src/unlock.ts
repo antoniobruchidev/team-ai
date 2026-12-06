@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api, ApiError, SLOW_TIMEOUT_MS } from '@/api';
+import { hostOf } from './settings';
 import { getUnlock, onUnlockChange, setUnlock } from './unlockToken';
 
 // The one holder of the shell unlock. The token lives in unlockToken.ts (memory only, read by api.ts);
@@ -36,7 +37,9 @@ interface UnlockState {
   busy: boolean;
   /** The last refusal, shown under the field. */
   error: string | null;
-  ensure: () => Promise<boolean>;
+  /** What the password is for, as the sheet says it ("to start the super-operator"); null when not given. */
+  reason: string | null;
+  ensure: (reason?: string) => Promise<boolean>;
   lock: () => Promise<void>;
   lapsed: () => void;
 }
@@ -50,19 +53,28 @@ function settle(ok: boolean): void {
   generation += 1;
   const all = waiters;
   waiters = [];
-  useUnlock.setState({ prompting: false, busy: false, error: null });
+  useUnlock.setState({ prompting: false, busy: false, error: null, reason: null });
   all.forEach((resolve) => resolve(ok));
 }
 
-/** True at once when an unlock is held; else opens the sheet. Callers that ask while it is open
- * share it and all get its outcome (true on unlock, false on cancel). */
-export function ensureUnlock(): Promise<boolean> {
+/** True at once when an unlock is held; else opens the sheet, which says `reason` (what follows the
+ * unlock). Callers that ask while it is open share it and all get its outcome (true on unlock, false on
+ * cancel); the sheet keeps the first caller's reason. */
+export function ensureUnlock(reason?: string): Promise<boolean> {
   if (getUnlock()) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
     waiters.push(resolve);
-    // A caller joining an open sheet leaves the refusal it shows alone.
-    if (!useUnlock.getState().prompting) useUnlock.setState({ prompting: true, error: null });
+    // A caller joining an open sheet leaves the refusal and the reason it shows alone.
+    if (!useUnlock.getState().prompting) useUnlock.setState({ prompting: true, error: null, reason: reason ?? null });
   });
+}
+
+/** The sheet's title and hint: which server the password is for, and what it will be used for. */
+export function promptText(base: string | null, reason: string | null): { title: string; hint: string } {
+  return {
+    title: `Shell password for ${hostOf(base)}`,
+    hint: reason ? `Type it ${reason}.` : 'Type the shell password for this machine.',
+  };
 }
 
 /** Sends the password. A wrong one keeps the sheet open with the refusal; a good one holds the token. */
@@ -82,6 +94,7 @@ export async function submitPassword(password: string): Promise<void> {
   }
 }
 
+/** Cancel, Back, or the app going to the background: an old prompt cannot complete an old action later. */
 export function cancelUnlock(): void {
   settle(false);
 }
@@ -114,6 +127,7 @@ export const useUnlock = create<UnlockState>(() => ({
   prompting: false,
   busy: false,
   error: null,
+  reason: null,
   ensure: ensureUnlock,
   lock: lockShell,
   lapsed,

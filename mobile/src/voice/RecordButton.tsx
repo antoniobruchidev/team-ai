@@ -80,10 +80,19 @@ export function RecordButton({ target }: { target: Target | null }) {
           <Ionicons name="mic" size={30} color="#fff" />
         )}
       </Pressable>
-      {line && (
-        <Text numberOfLines={2} style={[styles.line, line.error && styles.error]}>
-          {line.text}
-        </Text>
+      {line?.error ? (
+        // An error line is dismissed by a tap (it also goes by itself after a few seconds).
+        <Pressable accessibilityRole="button" accessibilityHint="Dismisses the message" onPress={() => voice.dismiss()}>
+          <Text numberOfLines={2} style={[styles.line, styles.error]}>
+            {line.text}
+          </Text>
+        </Pressable>
+      ) : (
+        line && (
+          <Text numberOfLines={2} style={styles.line}>
+            {line.text}
+          </Text>
+        )
       )}
     </View>
   );

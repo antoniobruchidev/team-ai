@@ -13,6 +13,7 @@ import {
   deviceLine,
   hostOf,
   shellLine,
+  signOut,
   showLanguagePicker,
   transcriptionChoices,
   transcriptionNote,
@@ -79,10 +80,10 @@ export default function SettingsScreen() {
     };
   }, []);
 
-  const signOut = () =>
+  const askSignOut = () =>
     Alert.alert(SIGN_OUT_QUESTION, undefined, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void clearSession() },
+      { text: 'Sign out', style: 'destructive', onPress: () => void signOut({ lock, clear: clearSession }) },
     ]);
 
   return (
@@ -104,7 +105,7 @@ export default function SettingsScreen() {
             {hostOf(session?.base ?? null)}
           </Text>
           <Text style={styles.muted}>{deviceLine(session?.device ?? null)}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={signOut} style={styles.button}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={askSignOut} style={styles.button}>
             <Text style={styles.dangerText}>Sign out</Text>
           </Pressable>
         </Section>

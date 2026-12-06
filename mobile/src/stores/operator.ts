@@ -38,6 +38,9 @@ const idle = { running: false, agent: null, hasMenus: false, loaded: false, erro
 const fromAnswer = (a: OperatorAnswer) => ({ running: a.state !== 'stopped', agent: a.agent, hasMenus: hasMenusFor(a), loaded: true });
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The start or stop in flight, if any: another tap meanwhile does nothing. Following ends forget it. */
+let acting: object | null = null;
+
 /** Every poll takes a ticket; so does an action's answer and every change of the followed slug.
  * An answer whose ticket is no longer the newest is dropped. */
 const ticket = latest();
@@ -45,7 +48,9 @@ const ticket = latest();
 export const useOperatorStatus = create<OperatorState>((set, get) => {
   const act = async (verb: 'start' | 'stop') => {
     const slug = get().slug;
-    if (!slug) return;
+    if (!slug || acting) return; // a double tap: the first one's request is on its way
+    const mine = {};
+    acting = mine;
     try {
       const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator/${verb}`, { method: 'POST' });
       if (get().slug !== slug) return;
@@ -54,6 +59,8 @@ export const useOperatorStatus = create<OperatorState>((set, get) => {
     } catch (e) {
       reportFailure(e);
       if (get().slug === slug) set({ error: message(e) });
+    } finally {
+      if (acting === mine) acting = null;
     }
   };
   return { slug: null, ...idle, start: () => act('start'), stop: () => act('stop') };
@@ -96,6 +103,7 @@ function end(): void {
   stopTimer = null;
   followed = null;
   looking = null;
+  acting = null;
   ticket();
   useOperatorStatus.setState({ slug: null, ...idle });
 }

@@ -1,19 +1,28 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import type { MenuChoice } from '@/menu';
+import { MENU_SETTLE_MS } from '@/operatorPane';
 import { colors } from '@/theme';
 
-/** One button per choice of the Operator's on-screen menu, and Esc. A tap posts the key; `onSent`
- * runs when the server took it, so the pane can hide this menu until the screen changes. */
+/** One button per choice of the Operator's on-screen menu, and Esc. A tap posts the key once (never again
+ * after a timeout); `onSent` runs when the server took it, so the pane can hide this menu until the screen
+ * changes. Mount it keyed by the menu: the buttons wake MENU_SETTLE_MS after a menu appears, so a tap meant
+ * for the menu before cannot land on this one. */
 export function Choices({ slug, choices, onSent }: { slug: string; choices: MenuChoice[]; onSent: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [settled, setSettled] = useState(false);
   const inFlight = useRef(false);
 
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(true), MENU_SETTLE_MS);
+    return () => clearTimeout(id);
+  }, []);
+
   const press = async (key: string) => {
-    if (inFlight.current) return;
+    if (inFlight.current || !settled) return;
     inFlight.current = true;
     setBusy(true);
     setError('');
@@ -34,9 +43,9 @@ export function Choices({ slug, choices, onSent }: { slug: string; choices: Menu
       key={key}
       accessibilityRole="button"
       accessibilityLabel={label}
-      disabled={busy}
+      disabled={busy || !settled}
       onPress={() => void press(key)}
-      style={[styles.button, busy && styles.busy]}
+      style={[styles.button, (busy || !settled) && styles.busy]}
     >
       <Text style={styles.text}>{text}</Text>
     </Pressable>

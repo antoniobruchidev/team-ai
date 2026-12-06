@@ -8,6 +8,7 @@ import {
   hostOf,
   showLanguagePicker,
   shellLine,
+  signOut,
   transcriptionChoices,
   transcriptionNote,
   versionLine,
@@ -87,5 +88,22 @@ describe('shell and about', () => {
   });
   it('asks before signing out', () => {
     expect(SIGN_OUT_QUESTION).toBe('Sign out of this server?');
+  });
+});
+
+describe('signOut', () => {
+  it('ends the unlock on the server before the session is forgotten, and forgets it even when that fails', async () => {
+    const order: string[] = [];
+    await signOut({ lock: async () => void order.push('lock'), clear: async () => void order.push('clear') });
+    expect(order).toEqual(['lock', 'clear']);
+    order.length = 0;
+    await signOut({
+      lock: async () => {
+        order.push('lock');
+        throw new Error('down');
+      },
+      clear: async () => void order.push('clear'),
+    });
+    expect(order).toEqual(['lock', 'clear']);
   });
 });

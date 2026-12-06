@@ -6,9 +6,9 @@ The app is new. It has been written and its logic tested, but nobody has run it 
 
 ## Signing in
 
-Open `Connect phone` in Settings → Devices on your machine. It shows a QR code and a link. In the app, scan the code or paste the link. The link works once and expires after 10 minutes. The link must start with `https`: the app refuses plain `http` on both platforms. Reach TeamAI through your Tailscale address (see the phone access page).
+Open `Connect phone` in Settings → Devices on your machine. It shows a QR code and a link. In the app, scan the code or paste the link. Before it connects, the app asks "Connect to <address>?" with the address the link points at: check it is your machine, then press `Connect`; `Cancel` sends nothing. The link works once and expires after 10 minutes. The link must start with `https`: the app refuses plain `http` on both platforms, and empties the field when it does. Reach TeamAI through your Tailscale address (see the phone access page).
 
-If device approval is on, a phone that is not yet allowed shows "Waiting for the owner" and checks again every few seconds. Press `Allow` for it in Settings → Devices. A denied phone says so, and `Sign out` there lets you try another link.
+If device approval is on, a phone that is not yet allowed shows "Waiting for the owner" and checks again every few seconds. Press `Allow` for it in Settings → Devices. A denied phone says so and stops checking: `Check again` looks once more, and `Sign out` lets you try another link. While TeamAI cannot be reached, the waiting screen stays as it is.
 
 The token and the device id are kept in the phone's secure storage. The app never displays them, except that a link you paste stays visible in the sign-in field until it is used.
 
@@ -33,7 +33,7 @@ If the phone has no speech recognition, Settings says so and `On this phone` is 
 
 ## The super-operator and the shell password
 
-The robot icon in the top bar opens the super-operator's pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out forgets the unlock on the phone; the server's copy simply lapses.
+The robot icon in the top bar opens the super-operator's pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The password sheet names the server it is for and what it is about to do (for example "Type it to start the super-operator."), and it closes by itself, doing nothing, if the app goes to the background. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out first ends the unlock on the server, as `Lock now` does, then forgets it on the phone; if the server cannot be reached then, its copy lapses after 10 idle minutes.
 
 Need the shell password:
 
@@ -86,4 +86,4 @@ The canvas and building workflows, deploys, Settings (providers, models, devices
 
 ## Settings
 
-Settings in the app has four parts: Server (its address, whether the phone is registered as a device, `Sign out`), Transcription, Shell and About. Signing out asks first, forgets the session and the shell unlock and returns to the sign-in screen. The transcription choice stays on the phone after signing out.
+Settings in the app has four parts: Server (its address, whether the phone is registered as a device, `Sign out`), Transcription, Shell and About. Signing out asks first, ends the shell unlock on the server, forgets the session and the unlock on the phone, and returns to the sign-in screen. The transcription choice stays on the phone after signing out.

@@ -199,3 +199,24 @@ it('a timeout is never sent again, even after a lapsed unlock was asked for', as
   expect(mockLapsed).not.toHaveBeenCalled();
   expect(useSuperStatus.getState().error).toBe('TeamAI did not answer in time');
 });
+
+it('says why it asks: starting, or letting the dogs out', async () => {
+  mockApi.mockResolvedValue(status());
+  await useSuperStatus.getState().start();
+  await useSuperStatus.getState().setDogs(true);
+  expect(mockEnsure.mock.calls).toEqual([['to start the super-operator'], ['to let the dogs out']]);
+});
+
+it('a double tap sends one request', async () => {
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const a = useSuperStatus.getState().stop();
+  const b = useSuperStatus.getState().stop();
+  const c = useSuperStatus.getState().start();
+  answer(status({ state: 'stopped' }));
+  await Promise.all([a, b, c]);
+  expect(mockApi).toHaveBeenCalledTimes(1);
+  mockApi.mockResolvedValue(status());
+  await useSuperStatus.getState().stop();
+  expect(mockApi).toHaveBeenCalledTimes(2);
+});

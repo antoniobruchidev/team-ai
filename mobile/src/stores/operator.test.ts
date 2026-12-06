@@ -147,3 +147,18 @@ it('a look still in flight for another workflow does not hold up the new one', a
   expect(useOperatorStatus.getState()).toMatchObject({ slug: 'b', loaded: true });
   stopB();
 });
+
+it('a double tap on start sends one request', async () => {
+  mockApi.mockResolvedValue(st({ state: 'stopped' }));
+  const stop = followOperator('wf');
+  await flush();
+  mockApi.mockClear();
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const a = useOperatorStatus.getState().start();
+  const b = useOperatorStatus.getState().start();
+  answer(st({ state: 'starting' }));
+  await Promise.all([a, b]);
+  expect(mockApi).toHaveBeenCalledTimes(1);
+  stop();
+});

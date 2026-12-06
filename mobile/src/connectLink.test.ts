@@ -1,4 +1,4 @@
-import { isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from './connectLink';
+import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from './connectLink';
 import { loadSession, clearSession } from './session';
 
 jest.mock('expo-secure-store', () => {
@@ -143,5 +143,14 @@ describe('pair', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('connectQuestion', () => {
+  it('names the host and port only, never the token or the code', () => {
+    const q = connectQuestion({ base: 'https://100.64.0.1:7443', token: 'secret', pair: 'code' });
+    expect(q).toBe('Connect to 100.64.0.1:7443?');
+    expect(q).not.toContain('secret');
+    expect(q).not.toContain('code');
   });
 });

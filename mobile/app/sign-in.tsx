@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
-import { isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from '@/connectLink';
+import { Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink, type ConnectLink } from '@/connectLink';
 import { colors } from '@/theme';
 
 export default function SignIn() {
@@ -9,6 +9,8 @@ export default function SignIn() {
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  // The "Connect to <host>?" question is open.
+  const [asking, setAsking] = useState(false);
   const busy = useRef(false);
 
   useEffect(() => {
@@ -24,15 +26,7 @@ export default function SignIn() {
     setProblem(message);
   };
 
-  // Scanning stops after the first valid link: `busy` stays set while an attempt runs.
-  const connect = async (raw: string, scanned = false) => {
-    if (busy.current) return;
-    if (scanned && isRepeatScan(lastTried.current, raw)) return;
-    lastTried.current = raw;
-    const bad = linkProblem(raw);
-    const link = parseConnectLink(raw);
-    if (bad || !link) return setProblem(bad ?? 'This is not a TeamAI connect link');
-    busy.current = true;
+  const redeem = async (link: ConnectLink) => {
     setConnecting(true);
     setProblem(null);
     try {
@@ -43,7 +37,45 @@ export default function SignIn() {
     }
   };
 
-  const scanning = permission?.granted && !connecting;
+  // Scanning stops after the first valid link: `busy` stays set while the question is open and while an
+  // attempt runs. Nothing is sent before the owner confirms which server this is.
+  const connect = (raw: string, scanned = false) => {
+    if (busy.current) return;
+    if (scanned && isRepeatScan(lastTried.current, raw)) return;
+    lastTried.current = raw;
+    const bad = linkProblem(raw);
+    const link = parseConnectLink(raw);
+    if (bad || !link) {
+      if (link) setText(''); // a refused http link still holds a live token
+      return setProblem(bad ?? 'This is not a TeamAI connect link');
+    }
+    busy.current = true;
+    setAsking(true);
+    setProblem(null);
+    const cancel = () => {
+      busy.current = false;
+      setAsking(false);
+      setText(''); // the field may hold the token
+    };
+    Alert.alert(
+      connectQuestion(link),
+      undefined,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: cancel },
+        {
+          text: 'Connect',
+          onPress: () => {
+            setAsking(false);
+            void redeem(link);
+          },
+        },
+      ],
+      // Android: a tap outside the dialog cancels it too.
+      { cancelable: true, onDismiss: cancel },
+    );
+  };
+
+  const scanning = permission?.granted && !connecting && !asking;
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg, padding: 24, justifyContent: 'center' }}>
       <Text style={{ color: colors.text, fontSize: 22, fontWeight: '600' }}>Connect to TeamAI</Text>
@@ -54,7 +86,7 @@ export default function SignIn() {
         <CameraView
           style={{ height: 280, marginTop: 16, borderRadius: 8, overflow: 'hidden' }}
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={({ data }) => void connect(data, true)}
+          onBarcodeScanned={({ data }) => connect(data, true)}
         />
       )}
       {permission && !permission.granted && (
@@ -69,7 +101,7 @@ export default function SignIn() {
           )}
         </View>
       )}
-      {lastTried.current !== null && !connecting && (
+      {lastTried.current !== null && !connecting && !asking && (
         <Pressable onPress={() => { lastTried.current = null; setProblem(null); }} style={{ paddingVertical: 8 }}>
           <Text style={{ color: colors.accent }}>Scan again</Text>
         </Pressable>
@@ -84,7 +116,7 @@ export default function SignIn() {
         style={{ marginTop: 16, padding: 12, color: colors.text, backgroundColor: colors.panel, borderRadius: 8 }}
       />
       <Pressable
-        onPress={() => void connect(text)}
+        onPress={() => connect(text)}
         style={{ marginTop: 12, padding: 12, backgroundColor: colors.accent, borderRadius: 8, alignItems: 'center' }}
       >
         <Text style={{ color: colors.bg, fontWeight: '600' }}>Connect</Text>

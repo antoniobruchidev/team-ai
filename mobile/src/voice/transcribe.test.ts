@@ -126,3 +126,40 @@ test('onPhone: abort cancels and removes its listeners', async () => {
   expect(mockModule.abort).toHaveBeenCalled();
   expect(listeners()).toBe(0);
 });
+
+test('onPhone: onEnded hears the recogniser end by itself', async () => {
+  const rec = onPhone('it-IT');
+  const ended = jest.fn();
+  rec.onEnded(ended);
+  await rec.start();
+  result('ciao', true);
+  emit('end');
+  expect(ended).toHaveBeenCalledTimes(1);
+  await expect(rec.stop()).resolves.toBe('ciao');
+  expect(mockModule.stop).not.toHaveBeenCalled(); // it had ended already
+});
+
+test('onPhone: a real error ends it at once, and stop gives the error without waiting for the end', async () => {
+  jest.useFakeTimers();
+  const rec = onPhone('it-IT');
+  const ended = jest.fn();
+  rec.onEnded(ended);
+  await rec.start();
+  emit('error', { error: 'network', message: '' });
+  expect(ended).toHaveBeenCalledTimes(1);
+  const p = rec.stop();
+  await expect(p).rejects.toThrow(MESSAGES.couldNotTranscribe);
+  expect(mockModule.abort).toHaveBeenCalled();
+  expect(listeners()).toBe(0);
+});
+
+test('onPhone: a silent error is not an end by itself; the end that follows is', async () => {
+  const rec = onPhone('it-IT');
+  const ended = jest.fn();
+  rec.onEnded(ended);
+  await rec.start();
+  emit('error', { error: 'no-speech', message: '' });
+  expect(ended).not.toHaveBeenCalled();
+  emit('end');
+  expect(ended).toHaveBeenCalledTimes(1);
+});

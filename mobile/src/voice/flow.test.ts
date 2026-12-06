@@ -3,6 +3,7 @@ import {
   MAX_CLIP_BYTES,
   MAX_RECORDING_MS,
   NOTICE_MS,
+  ERROR_MS,
   VoiceError,
   voiceMessage,
   MESSAGES,
@@ -38,7 +39,9 @@ function setup(over: Partial<FlowDeps> = {}) {
     stop: jest.fn(async () => ({ uri: 'file:///clip.m4a', size: 2048 })),
     discard: jest.fn(() => void log.push('rec.discard')),
   };
+  let ended: (() => void) | null = null;
   const recognizer = {
+    onEnded: jest.fn((fn: () => void) => void (ended = fn)),
     available: jest.fn(async () => true),
     start: jest.fn(async () => void log.push('phone.start')),
     stop: jest.fn(async () => 'ciao dal telefono'),
@@ -73,7 +76,8 @@ function setup(over: Partial<FlowDeps> = {}) {
       t.fn();
     }
   };
-  return { flow, deps, recorder, recognizer, posts, log, advance };
+  const endByItself = () => ended?.();
+  return { flow, deps, recorder, recognizer, posts, log, advance, endByItself };
 }
 
 const op: Target = { kind: 'operator', slug: 'alpha' };
@@ -324,6 +328,7 @@ describe('the super target', () => {
     flow.send();
     await flush();
     expect(deps.unlock.ensure).toHaveBeenCalledTimes(1);
+    expect(deps.unlock.ensure).toHaveBeenCalledWith('to send to Super');
     expect(posts).toEqual([{ path: '/api/super/text', json: { text: 'hello from the machine' }, unlock: true }]);
     expect(flow.get()).toEqual({ kind: 'idle', notice: null });
   });
@@ -491,5 +496,91 @@ describe('timeouts', () => {
     expect(deps.transcribe).toHaveBeenCalledTimes(1);
     expect(deps.remove).toHaveBeenCalledWith('file:///clip.m4a');
     expect(flow.get()).toEqual({ kind: 'error', message: 'TeamAI did not answer in time' });
+  });
+});
+
+describe('on-phone recognition that ends by itself', () => {
+  test('the flow stops and keeps the text heard so far', async () => {
+    const { flow, recognizer, endByItself } = setup({ mode: () => 'phone' });
+    recognizer.stop.mockResolvedValue('heard so far');
+    flow.tap(op);
+    await flush();
+    expect(flow.get().kind).toBe('recording');
+    endByItself();
+    await flush();
+    expect(recognizer.stop).toHaveBeenCalledTimes(1);
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'heard so far' });
+  });
+
+  test("a recogniser error during recording shows at once", async () => {
+    const { flow, recognizer, endByItself } = setup({ mode: () => 'phone' });
+    recognizer.stop.mockRejectedValue(new VoiceError(MESSAGES.micRefused));
+    flow.tap(op);
+    await flush();
+    endByItself();
+    await flush();
+    expect(flow.get()).toEqual({ kind: 'error', message: MESSAGES.micRefused });
+  });
+
+  test('an end after the owner stopped, left or cancelled does nothing', async () => {
+    const { flow, recognizer, endByItself } = setup({ mode: () => 'phone' });
+    flow.tap(op);
+    await flush();
+    flow.tap(op);
+    await flush();
+    endByItself();
+    await flush();
+    expect(recognizer.stop).toHaveBeenCalledTimes(1);
+    expect(flow.get().kind).toBe('review');
+    flow.cancel();
+    flow.tap(op);
+    await flush();
+    flow.leave();
+    endByItself();
+    await flush();
+    expect(recognizer.stop).toHaveBeenCalledTimes(1);
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+  });
+});
+
+describe('the error line', () => {
+  const failing = () => setup({ transcribe: jest.fn(async () => Promise.reject(new Failure(502))) });
+  const toError = async (flow: ReturnType<typeof setup>['flow']) => {
+    flow.tap(op);
+    await flush();
+    flow.tap(op);
+    await flush();
+  };
+
+  test('goes by itself after 8 s', async () => {
+    const { flow, advance } = failing();
+    await toError(flow);
+    expect(flow.get().kind).toBe('error');
+    advance(ERROR_MS - 1);
+    expect(flow.get().kind).toBe('error');
+    advance(1);
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+  });
+
+  test('a tap dismisses it, and dismiss does nothing in other states', async () => {
+    const { flow, advance } = failing();
+    await toError(flow);
+    flow.dismiss();
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+    advance(ERROR_MS);
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+    flow.tap(op);
+    await flush();
+    flow.dismiss();
+    expect(flow.get().kind).toBe('recording');
+  });
+
+  test('a new recording started from the error is not ended by the old timer', async () => {
+    const { flow, advance } = failing();
+    await toError(flow);
+    flow.tap(op);
+    await flush();
+    advance(ERROR_MS);
+    expect(flow.get().kind).toBe('recording');
   });
 });

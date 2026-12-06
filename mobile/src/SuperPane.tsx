@@ -49,7 +49,7 @@ function Open() {
     if (code === 4423) lapsed();
   };
   const watch = async () => {
-    if (!(await ensure())) return;
+    if (!(await ensure('to watch the super-operator'))) return;
     setClosed(null);
     setSession((n) => n + 1);
   };

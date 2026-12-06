@@ -30,6 +30,9 @@ interface SuperState {
   setDogs: (on: boolean) => Promise<void>;
 }
 
+/** The action in flight, if any: another tap meanwhile does nothing. Sign-out forgets it. */
+let acting: object | null = null;
+
 /** Every poll and every action's answer takes a ticket: an answer whose ticket is no longer the
  * newest (an older poll, or one sent before an action's answer) is dropped. */
 const ticket = latest();
@@ -49,13 +52,23 @@ const failure = (e: unknown) => (e instanceof ApiError && e.code === 'shell_lock
 export const useSuperStatus = create<SuperState>((set) => {
   /** One POST per tap. The only resend is after `shell_locked` (the server refused it, so nothing was
    * done), once, with a fresh unlock; a timeout is never sent again: it may have been applied. */
-  const act = async (path: string, init: { json?: unknown; unlock?: boolean; timeoutMs?: number } = {}) => {
+  const act = async (path: string, init: { json?: unknown; unlock?: boolean; timeoutMs?: number } = {}, reason?: string) => {
+    if (acting) return; // a double tap: the first one's request is on its way
+    const mine = {};
+    acting = mine;
+    try {
+      await attempt(path, init, reason);
+    } finally {
+      if (acting === mine) acting = null;
+    }
+  };
+  const attempt = async (path: string, init: { json?: unknown; unlock?: boolean; timeoutMs?: number }, reason?: string) => {
     const current = sameGeneration();
     const send = () => api<SuperAnswer>(path, { method: 'POST', ...init });
     // Signed out meanwhile: whatever comes back belongs to the old server and is dropped.
     const quiet = () => (current() ? set({ error: null }) : undefined);
     try {
-      if (init.unlock && !(await ensureUnlock())) return quiet(); // cancelled: nothing happens, no error
+      if (init.unlock && !(await ensureUnlock(reason))) return quiet(); // cancelled: nothing happens, no error
       if (!current()) return;
       let answer: SuperAnswer;
       try {
@@ -63,7 +76,7 @@ export const useSuperStatus = create<SuperState>((set) => {
       } catch (e) {
         if (!(init.unlock && e instanceof ApiError && e.code === 'shell_locked') || !current()) throw e;
         lapsed();
-        if (!(await ensureUnlock())) return quiet();
+        if (!(await ensureUnlock(reason))) return quiet();
         if (!current()) return;
         answer = await send();
       }
@@ -81,9 +94,9 @@ export const useSuperStatus = create<SuperState>((set) => {
     dogsBlocked: null,
     loaded: false,
     error: null,
-    start: () => act('/api/super/start', { unlock: true, timeoutMs: SLOW_TIMEOUT_MS }),
+    start: () => act('/api/super/start', { unlock: true, timeoutMs: SLOW_TIMEOUT_MS }, 'to start the super-operator'),
     stop: () => act('/api/super/stop'),
-    setDogs: (on) => act('/api/super/dogs', on ? { json: { on }, unlock: true } : { json: { on } }),
+    setDogs: (on) => act('/api/super/dogs', on ? { json: { on }, unlock: true } : { json: { on } }, 'to let the dogs out'),
   };
 });
 
@@ -98,6 +111,7 @@ export function stopSuperPolling(): void {
   stopTimer?.();
   stopTimer = null;
   looking = null;
+  acting = null;
   ticket();
 }
 

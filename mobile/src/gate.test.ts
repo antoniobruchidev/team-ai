@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { gateOf, routeFor, waitingText } from './gate';
+import { gateAfter, gateOf, routeFor, waitingStep, waitingText } from './gate';
 
 const s = { base: 'https://100.64.0.1', token: 't', device: 'd' };
 
@@ -35,5 +35,45 @@ describe('waitingText', () => {
   it('names the state', () => {
     expect(waitingText('pending')).toMatch(/Allow/);
     expect(waitingText('denied')).toMatch(/denied/i);
+  });
+});
+
+describe('gateAfter', () => {
+  const other = { base: 'https://192.168.1.10', token: 'u', device: 'd' };
+  it('opens the gate when the check succeeds', () => {
+    expect(gateAfter({ session: s, gate: 'pending' }, s, null)).toBeNull();
+  });
+  it('takes the gate a refusal names', () => {
+    expect(gateAfter(null, s, new ApiError(403, 'device_pending', 'x'))).toBe('pending');
+    expect(gateAfter({ session: s, gate: null }, s, new ApiError(401, null, 'x'))).toBe('signed-out');
+  });
+  it('keeps the gate it had for the same session when TeamAI cannot be reached', () => {
+    for (const e of [new TypeError('Network request failed'), new ApiError(408, 'timeout', 'x'), new ApiError(502, null, 'x')]) {
+      expect(gateAfter({ session: { ...s }, gate: 'pending' }, s, e)).toBe('pending');
+      expect(gateAfter({ session: s, gate: 'denied' }, s, e)).toBe('denied');
+      expect(gateAfter({ session: s, gate: null }, s, e)).toBeNull();
+    }
+  });
+  it('lets a new session in when TeamAI cannot be reached: the app says so itself', () => {
+    const e = new TypeError('Network request failed');
+    expect(gateAfter(null, s, e)).toBeNull();
+    expect(gateAfter({ session: null, gate: 'signed-out' }, s, e)).toBeNull();
+    expect(gateAfter({ session: other, gate: 'pending' }, s, e)).toBeNull();
+  });
+});
+
+describe('waitingStep', () => {
+  it('leaves the waiting screen once the device is let in, or the token is refused', () => {
+    expect(waitingStep({ ok: true })).toBe('leave');
+    expect(waitingStep({ ok: false, error: new ApiError(401, null, 'x') })).toBe('leave');
+  });
+  it('shows pending or denied', () => {
+    expect(waitingStep({ ok: false, error: new ApiError(403, 'device_pending', 'x') })).toBe('pending');
+    expect(waitingStep({ ok: false, error: new ApiError(403, 'device_denied', 'x') })).toBe('denied');
+  });
+  it('stays on the waiting screen when TeamAI cannot be reached or fails', () => {
+    for (const e of [new TypeError('Network request failed'), new ApiError(408, 'timeout', 'x'), new ApiError(500, null, 'x'), new ApiError(403, 'other', 'x')]) {
+      expect(waitingStep({ ok: false, error: e })).toBe('stay');
+    }
   });
 });

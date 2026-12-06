@@ -7,6 +7,17 @@ export const ATTRIBUTION_TEXT = 'Built on TeamAI by Antonio Bruchi';
 export const ATTRIBUTION_URL = 'https://antoniobruchi.dev';
 
 export const SIGN_OUT_QUESTION = 'Sign out of this server?';
+
+/** Sign-out: the unlock is ended on the server first (`lock` clears it here even when that call fails),
+ * then the session is forgotten. */
+export async function signOut(deps: { lock: () => Promise<void>; clear: () => Promise<void> }): Promise<void> {
+  try {
+    await deps.lock();
+  } catch {
+    // the session goes all the same
+  }
+  await deps.clear();
+}
 export const SHELL_IDLE_LINE = 'The shell password is asked again after 10 idle minutes.';
 
 /** The server's address as shown: host and port only, never a path, a query, a login or the token. */

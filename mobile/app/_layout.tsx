@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { api } from '@/api';
-import { gateOf, routeFor, type Gate } from '@/gate';
+import { gateAfter, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
 import { UnlockSheet } from '@/UnlockSheet';
 import { resetStores } from '@/stores/reset';
@@ -22,12 +22,14 @@ export default function RootLayout() {
     const session = await loadSession();
     if (!current()) return;
     if (!session) return setAuth({ session: null, gate: null });
+    let error: unknown | null = null;
     try {
       await api('/api/workflows');
-      if (current()) setAuth({ session, gate: null });
     } catch (e) {
-      if (current()) setAuth({ session, gate: gateOf(e) });
+      error = e;
     }
+    // A network failure keeps the gate it had: a waiting device is not let into the app by it.
+    if (current()) setAuth((previous) => ({ session, gate: gateAfter(previous, session, error) }));
   }, []);
 
   useEffect(() => {
