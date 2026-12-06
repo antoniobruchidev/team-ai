@@ -24,7 +24,7 @@ import { startPolling } from '@/polling';
 import { sameData } from '@/proposals';
 import { loadCounts } from '@/stores/counts';
 import { colors } from '@/theme';
-import { actions, dismissReason, meta, noteText, NOTES_MAX, openTickets, refusalText, ticketTitle, type Ticket } from '@/tickets';
+import { actions, closedNote, dismissReason, meta, noteText, NOTES_MAX, openTickets, refusalText, settleRemoved, sheetAfter, ticketTitle, type Ticket } from '@/tickets';
 
 const POLL_MS = 15_000;
 
@@ -37,13 +37,17 @@ export default function TicketsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const ticket = useRef(latest()).current;
+  // Ids dismissed or returned here: a load already in flight may still list them.
+  const removed = useRef<Set<number>>(new Set());
 
   const load = useCallback(async () => {
     const current = ticket();
     try {
       const all = await api<Ticket[]>('/api/tickets');
       if (!current()) return;
-      const next = openTickets(all);
+      const settled = settleRemoved(openTickets(all), removed.current);
+      removed.current = settled.removed;
+      const next = settled.list;
       // The same data again changes nothing, so an open detail is not redrawn at every poll.
       setTickets((was) => (sameData(was, next) ? was : next));
       setError('');
@@ -69,6 +73,7 @@ export default function TicketsScreen() {
   const open = tickets.find((t) => t.id === selected) ?? null;
 
   const done = (id: number) => {
+    removed.current.add(id);
     setTickets((all) => all.filter((t) => t.id !== id));
     setSelected(null);
     void loadCounts();
@@ -99,8 +104,11 @@ export default function TicketsScreen() {
           ListEmptyComponent={loaded && !error ? <Text style={styles.muted}>No open tickets.</Text> : null}
           renderItem={({ item }) => (
             <Pressable accessibilityRole="button" onPress={() => setSelected(item.id)} style={styles.item}>
-              <Text style={styles.itemTitle}>{ticketTitle(item)}</Text>
-              <Text style={styles.muted}>{meta(item)}</Text>
+              <Text style={styles.itemTitle} numberOfLines={2}>
+                {ticketTitle(item)}
+              </Text>
+              <Text style={styles.muted} numberOfLines={1}>
+                {meta(item)}</Text>
             </Pressable>
           )}
         />
@@ -117,9 +125,10 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
   const [note, setNote] = useState('');
   const inFlight = useRef(false);
   const ticket = useRef(latest()).current;
-  // What an open dialog checks again when it is answered: the freshest word on the state.
-  const latestTicket = useRef<Ticket | null>(null);
-  latestTicket.current = full ?? row;
+  // What an open dialog checks again when it is answered: the polled row. A ticket that left the
+  // polled list of open tickets is not open, whatever the detail fetched earlier says.
+  const latestRow = useRef(row);
+  latestRow.current = row;
 
   const fetchOne = useCallback(async () => {
     const current = ticket();
@@ -138,19 +147,21 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
     }, [fetchOne]),
   );
 
-  const send = async (path: 'dismiss' | 'return', json: Record<string, string>) => {
-    if (inFlight.current) return;
+  const send = async (path: 'dismiss' | 'return', json: Record<string, string>): Promise<boolean> => {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setError('');
     try {
       await api<Ticket>(`/api/tickets/${id}/${path}`, { method: 'POST', json });
       onDone();
+      return true;
     } catch (e) {
       reportFailure(e);
       setError(refusalText(e));
       // It may have been dealt with elsewhere (409): look again at it and at the list.
       await Promise.all([fetchOne(), reload()]);
+      return false;
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -171,8 +182,9 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
         text: 'Dismiss',
         style: 'destructive',
         onPress: () => {
+          if (inFlight.current) return;
           // Answered later than asked: it may not be open any more.
-          if (!actions(latestTicket.current).dismiss) return changed();
+          if (!actions(latestRow.current).dismiss) return changed();
           void send('dismiss', { reason: dismissReason });
         },
       },
@@ -182,18 +194,22 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
   const sendNote = () => {
     const text = noteText(note);
     if (text === null || inFlight.current) return;
-    if (!actions(latestTicket.current).return) return changed();
-    setReturning(false);
-    setNote('');
-    void send('return', { notes: text });
+    if (!actions(latestRow.current).return) return changed();
+    void send('return', { notes: text }).then((sent) => {
+      const after = sheetAfter(sent, text);
+      setReturning(after.open);
+      setNote(after.note);
+    });
   };
 
   const shown = full ?? row;
-  const can = actions(latestTicket.current);
+  const can = actions(row);
+  const closed = closedNote(row);
 
   return (
     <ScrollView contentContainerStyle={styles.detail} keyboardShouldPersistTaps="handled">
       {!!error && <Text style={styles.error}>{error}</Text>}
+      {!!closed && <Text style={styles.error}>{closed}</Text>}
       {!shown && !error && <Text style={styles.muted}>Loading…</Text>}
       {shown && (
         <>
@@ -228,6 +244,7 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
           <View style={styles.card}>
             <Text style={styles.itemTitle}>Return to the Operator</Text>
             <Text style={styles.muted}>Say what it should do about this.</Text>
+            {!!error && <Text style={styles.error}>{error}</Text>}
             <TextInput
               style={styles.input}
               value={note}

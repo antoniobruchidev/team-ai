@@ -54,3 +54,27 @@ export const dismissReason = 'Dismissed on the phone';
 export function refusalText(error: unknown): string {
   return error instanceof ApiError ? error.message : 'Cannot reach TeamAI';
 }
+
+/** What the Return sheet does after a send: it closes and forgets the note only once the send worked;
+ * after a failure it stays open with the text, so up to 4000 typed characters are not lost. */
+export function sheetAfter(sent: boolean, note: string): { open: boolean; note: string } {
+  return sent ? { open: false, note: '' } : { open: true, note };
+}
+
+export const CLOSED_NOTE = 'This ticket is no longer open';
+
+/** The line for a detail whose ticket is not in the polled list of open tickets (`row` is null). */
+export function closedNote(row: Ticket | null): string {
+  return row ? '' : CLOSED_NOTE;
+}
+
+/** The open list without the ids just dismissed or returned here: a load that was already in flight
+ * may still carry them. An id is forgotten once the server's list no longer has it. */
+export function settleRemoved(list: Ticket[], removed: ReadonlySet<number>): { list: Ticket[]; removed: Set<number> } {
+  if (removed.size === 0) return { list, removed: new Set() };
+  const listed = new Set(list.map((t) => t.id));
+  return {
+    list: list.filter((t) => t.id === null || !removed.has(t.id)),
+    removed: new Set([...removed].filter((id) => listed.has(id))),
+  };
+}

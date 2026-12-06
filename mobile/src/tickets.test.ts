@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { actions, dismissReason, meta, noteText, openTickets, refusalText, ticketTitle, type Ticket } from './tickets';
+import { actions, closedNote, dismissReason, meta, noteText, openTickets, refusalText, settleRemoved, sheetAfter, ticketTitle, type Ticket } from './tickets';
 
 const t = (id: number | null, over: Partial<Ticket> = {}): Ticket => ({
   id,
@@ -97,5 +97,46 @@ describe('refusalText', () => {
   it('gives the server message as is, and a network failure otherwise', () => {
     expect(refusalText(new ApiError(409, null, 'ticket 3 is closed, not open'))).toBe('ticket 3 is closed, not open');
     expect(refusalText(new TypeError('Network request failed'))).toBe('Cannot reach TeamAI');
+  });
+});
+
+describe('sheetAfter', () => {
+  it('closes the sheet and clears the note once the ticket was returned', () => {
+    expect(sheetAfter(true, 'try again')).toEqual({ open: false, note: '' });
+  });
+
+  it('keeps the sheet open with the typed note when the send failed', () => {
+    expect(sheetAfter(false, 'x'.repeat(4000))).toEqual({ open: true, note: 'x'.repeat(4000) });
+  });
+});
+
+describe('a ticket that left the polled list', () => {
+  it('has no buttons and says it is no longer open', () => {
+    // The screen passes the row from the polled list: null when the ticket is not in it.
+    expect(actions(null)).toEqual({ dismiss: false, return: false });
+    expect(closedNote(null)).toBe('This ticket is no longer open');
+  });
+
+  it('says nothing while the polled row is there', () => {
+    expect(closedNote(t(1))).toBe('');
+  });
+});
+
+describe('settleRemoved', () => {
+  it('hides a ticket just dismissed that a slower load brought back', () => {
+    const out = settleRemoved([t(3), t(1)], new Set([3]));
+    expect(out.list.map((r) => r.id)).toEqual([1]);
+    expect([...out.removed]).toEqual([3]);
+  });
+
+  it('forgets a removed id once the server no longer lists it, so a reopened ticket shows again', () => {
+    const first = settleRemoved([t(1)], new Set([3]));
+    expect([...first.removed]).toEqual([]);
+    expect(settleRemoved([t(3), t(1)], first.removed).list.map((r) => r.id)).toEqual([3, 1]);
+  });
+
+  it('keeps the list as it is when nothing was removed', () => {
+    const list = [t(2), t(1)];
+    expect(settleRemoved(list, new Set()).list).toBe(list);
   });
 });
