@@ -341,3 +341,83 @@ def test_startup_warns_about_a_public_url_without_a_scheme(settings, caplog):
         with TestClient(create_app(settings)):
             pass
     assert any("HARNESS_PUBLIC_URL" in r.getMessage() for r in caplog.records)
+
+
+# POST /api/login/pair: the app's way into the Connect phone link (Bearer only).
+def _code(client):
+    return client.post("/api/devices/pair-code", json={"base": "https://phone.example.ts.net"}).json()["code"]
+
+
+def _pair(client, pair, token=None, device=None, headers=None):
+    token = token or client.app.state.tokens.remote_token()
+    cookie = {"Cookie": f"harness_device={device}"} if device else {}
+    return client.post("/api/login/pair", json={"pair": pair},
+                       headers={**REMOTE_HEADERS, **cookie, "Authorization": f"Bearer {token}", **(headers or {})})
+
+
+def test_pair_with_a_good_code_allows_the_device_and_returns_its_id(client):
+    r = _pair(client, _code(client))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["state"] == "allowed" and body["device"]
+    assert "token" not in json.dumps(body)
+    [row] = client.get("/api/devices").json()
+    assert row["id"] == body["device"] and row["name"] == "Paired phone" and row["status"] == "allowed"
+
+
+def test_the_returned_id_as_cookie_passes_the_device_gate(client):
+    device = _pair(client, _code(client)).json()["device"]
+    r = client.get("/api/workflows", headers={**REMOTE_HEADERS, "Authorization": f"Bearer {client.app.state.tokens.remote_token()}",
+                                              "Cookie": f"harness_device={device}"})
+    assert r.status_code == 200
+
+
+def test_a_used_code_leaves_a_new_device_pending(client):
+    code = _code(client)
+    assert _pair(client, code).json()["state"] == "allowed"
+    r = _pair(client, code, headers={"User-Agent": "OtherPhone/2.0"})
+    assert r.status_code == 200 and r.json()["state"] == "pending" and r.json()["device"]
+
+
+def test_no_code_reports_the_state_of_the_cookie_device(client, allowed_remote):
+    r = _pair(client, "", device=allowed_remote.device)
+    assert r.json() == {"device": allowed_remote.device, "state": "allowed"}
+    assert [d["id"] for d in client.get("/api/devices").json()] == [allowed_remote.device]
+
+
+def test_a_bad_token_is_403_and_keeps_the_code_usable(client):
+    code = _code(client)
+    r = _pair(client, code, token="nope")
+    assert r.status_code == 403 and r.json()["detail"] == "bad token"
+    assert _pair(client, code).json()["state"] == "allowed"
+
+
+def test_an_operator_token_is_403(client, operator):
+    code = _code(client)
+    token = operator.headers["Authorization"].split()[1]
+    assert _pair(client, code, token=token).status_code == 403
+    assert client.get("/api/devices").json() == []
+    assert _pair(client, code).json()["state"] == "allowed"
+
+
+def test_with_device_approval_off_there_is_no_device(client):
+    client.app.state.settings.device_approval = False
+    assert _pair(client, _code(client)).json() == {"device": None, "state": "allowed"}
+
+
+def test_the_owner_cookie_alone_is_not_accepted(client):
+    code = _code(client)
+    token = client.app.state.tokens.remote_token()
+    r = client.post("/api/login/pair", json={"pair": code},
+                    headers={**REMOTE_HEADERS, "Authorization": "", "Cookie": f"harness_owner={token}"})
+    assert r.status_code == 403 and r.json()["detail"] == "bad token"
+    assert _pair(client, code).json()["state"] == "allowed"
+
+
+def test_a_good_code_does_not_re_allow_a_denied_device(client, allowed_remote):
+    client.app.state.devices.deny(allowed_remote.device)
+    code = _code(client)
+    r = _pair(client, code, device=allowed_remote.device)
+    assert r.json() == {"device": allowed_remote.device, "state": "denied"}
+    assert client.app.state.devices.get(allowed_remote.device)["status"] == "denied"
+    assert _pair(client, code).json()["state"] == "allowed"  # the code was not spent on it

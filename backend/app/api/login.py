@@ -3,6 +3,7 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 
 from app.api.devices import PAIRED_NAME
 from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE, SIGN_IN_MAX_AGE, device_gated, see_device
@@ -46,3 +47,27 @@ async def login(request: Request, token: str = "", pair: str = "") -> RedirectRe
         response.set_cookie(DEVICE_COOKIE, device, max_age=DEVICE_COOKIE_MAX_AGE, httponly=True,
                             samesite="lax", path="/")
     return response
+
+
+class PairBody(BaseModel):
+    pair: str = ""
+
+
+@router.post("/api/login/pair", include_in_schema=False)
+async def login_pair(request: Request, body: PairBody) -> dict:
+    """The app's way into `/login?token=..&pair=..`: the Bearer token is the only credential (no
+    cookie, no query) and is checked before the code is looked at, so a bad token never uses a
+    code. Answers the device id to send as the `harness_device` cookie and its state. A device the
+    owner denied stays denied, and its code is left unused."""
+    auth = request.headers.get("authorization", "")
+    scheme, _, value = auth.partition(" ")
+    principal = request.app.state.tokens.resolve(value.strip()) if scheme.lower() == "bearer" else None
+    if principal is None or principal.kind != "owner":
+        raise HTTPException(status_code=403, detail="bad token")
+    if not device_gated(request):
+        return {"device": None, "state": "allowed"}
+    device, state = see_device(request, quiet=True)
+    if body.pair and state != "denied" and request.app.state.pair_codes.redeem(body.pair):
+        request.app.state.devices.allow(device, PAIRED_NAME)
+        state = "allowed"
+    return {"device": device, "state": state}
