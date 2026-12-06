@@ -11,6 +11,22 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Super window has the dogs-out switch and lists every decision the reviewer made, with its reasons. The top bar says when the dogs are out.
 - Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
+
+### Changed
+
+- A workflow's Operator asks you what the workflow is for when its goal is empty, before it builds or proposes anything.
+- The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
+- A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
+- Applying a workflow change to a live run with a budget is refused while something it adds has no price.
+
+### Security
+
+- The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
+
+## [0.2.0] - 2026-12-06
+
+### Added
+
 - The Super window lists each failing workflow with what was tried, and a Clear button for the ones handed to you.
 - A failed run wakes the super-operator. After three failed attempts on a workflow it stops, and you get a Telegram ping. It also hands the workflow to you at once, with no attempt, when the cause cannot be fixed by changing the workflow or its Operator is in monitor mode.
 - Each workflow's Operator keeps its own notes in a memory folder inside its work folder, which you and the super-operator can read.
@@ -80,10 +96,6 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
-- A workflow's Operator asks you what the workflow is for when its goal is empty, before it builds or proposes anything.
-- The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
-- A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
-- Applying a workflow change to a live run with a budget is refused while something it adds has no price.
 - A box no longer prints the raw value of its last run inside itself. Select a box that has run and a card under it shows each output by name: text as readable text, data as indented, coloured JSON, an error in red, and the text of a running node as it streams.
 - Every dialog shares one look. Dialogs that can hold a lot (Settings, Node library, Proposals, Save to library, Deploy, Write approval, Send to Claude) are 80% of the window wide, start at a 16:9 shape and lay their content out side by side; short prompts stay small. Fields and buttons look the same in all of them.
 - The node palette shows library nodes as a tree: a family such as Abuse Report opens to its variants, a variant to its versions, and hovering a version shows its description. Library nodes appear only while you search; Output, Agent and IO nodes sit above the library, which comes last.
@@ -105,14 +117,12 @@ Notable changes to TeamAI, in plain language. The format follows
 - After an upgrade that needs the setup step run again on a deploy server, Settings → Deployed marks that server "setup is out of date" as soon as TeamAI starts. Before, it kept saying "connected" until the server was tested.
 - Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
-
 - A Docker service that logs nothing after it starts (Qdrant, for one) is no
   longer stopped a few seconds in with "the container's logs ended while it
   still runs".
 
 ### Security
 
-- The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 - A stolen sign-in link or token alone no longer reaches TeamAI from another
   device.
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast
@@ -166,5 +176,6 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/antoniobruchidev/team-ai/releases/tag/v0.1.0
