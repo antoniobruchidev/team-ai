@@ -939,7 +939,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-11-27-docker-volumes-design.md` — Design spec for Docker service nodes mounting Storage as persistent volumes so service data survives restarts. <!--hash:75cbb640-->
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
-- `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:ada31817-->
+- `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:d9f26009-->
 
 ## docs/superpowers/spikes/
 
