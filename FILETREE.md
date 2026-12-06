@@ -1242,7 +1242,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:a35b52d3-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:3624558c-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:e04859e9-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
 
 ## mobile/app/
@@ -1256,12 +1256,19 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tickets.tsx` — Placeholder Tickets screen. <!--hash:b2e165b4-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
 
+## mobile/scripts/
+
+- `build-terminal-html.mjs` — Bundles the terminal page and xterm with esbuild into one offline HTML string in src/terminalHtml.ts, with a source hash. <!--hash:53b5d626-->
+
 ## mobile/src/
 
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:e4910201-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
 - `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
+- `base64.test.ts` — Tests base64 against the standard encoding and round trips arbitrary bytes. <!--hash:11ef848a-->
+- `base64.ts` — Pure base64 encode and decode for terminal bytes crossing into the web view. <!--hash:6c90ae43-->
 - `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:a0b27b8e-->
 - `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
@@ -1274,6 +1281,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
+- `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, refusal codes, close, input and background. <!--hash:007b12d3-->
+- `terminalFeed.ts` — Terminal WebSocket owner: size frame and output bytes to handlers, backoff reconnects, final refusal codes, pauses in the background. <!--hash:6ce9b61f-->
+- `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:5180086b-->
+- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:454c14ac-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
@@ -1290,6 +1301,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
 - `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:18a23f7a-->
 - `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:a6971594-->
+
+## mobile/terminal-web/
+
+- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows. <!--hash:cc7b4875-->
 
 ## scripts/
 
