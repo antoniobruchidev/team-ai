@@ -8,11 +8,27 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "dev.teamai.app"
+      "bundleIdentifier": "dev.teamai.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "TeamAI uses the camera to scan the Connect phone code."
+      }
     },
     "android": {
-      "package": "dev.teamai.app"
+      "package": "dev.teamai.app",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
-    "plugins": ["expo-router"]
+    "plugins": [
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "TeamAI uses the camera to scan the Connect phone code.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }

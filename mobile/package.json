@@ -10,6 +10,7 @@
   "dependencies": {
     "@expo/metro-runtime": "~57.0.17",
     "expo": "~57.0.29",
+    "expo-camera": "~57.0.6",
     "expo-constants": "~57.0.20",
     "expo-font": "~57.0.4",
     "expo-linking": "~57.0.13",

@@ -1239,21 +1239,33 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/
 
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:231f79c0-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:a35b52d3-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:782f616a-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:1367cae5-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
 
 ## mobile/app/
 
-- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:67f50fd7-->
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:13d6d287-->
 - `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:962942de-->
+- `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
+- `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
 
 ## mobile/src/
 
+- `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
+- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
+- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:c66fd412-->
+- `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:1b139a85-->
+- `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
+- `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
+- `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:45282326-->
+- `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:7f5cfd17-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
+- `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
+- `unlockToken.ts` — In-memory holder of the shell unlock token; never stored. <!--hash:14d1bf56-->
 
 ## scripts/
 
