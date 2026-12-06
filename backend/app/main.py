@@ -82,6 +82,7 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.voice.service_client import ServiceTranscriber
 from app.voice.transcriber import Transcriber
 
 log = logging.getLogger(__name__)
@@ -240,7 +241,8 @@ async def lifespan(app: FastAPI):
         manager.on_agent_step_waiting = on_agent_step_waiting
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
-        app.state.transcriber = Transcriber(settings)
+        app.state.transcriber = (ServiceTranscriber(settings) if settings.voice_service_url
+                                 else Transcriber(settings))
         app.state.github = GitHubService(settings)
         app.state.routine = RoutineService(settings)
         app.state.claude_token = ClaudeTokenStore(settings)
@@ -524,6 +526,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhook_taken = {}  # signed posts already taken, against replay (api/hooks.py)
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
+    app.state.delivery_locks = {}  # workflow slug -> asyncio.Lock: one text send at a time (api/voice.py)
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.volumes = VolumeRecord(settings.data_dir / "volumes.json")

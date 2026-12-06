@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import logging
 import os
@@ -11,7 +12,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.canvas_gestures import GestureRefused, parse_gesture_command
 from app.api.identity import require_owner
-from app.operator.agents.claude_code import paste_bytes  # noqa: F401  (Claude Code's paste, re-exported)
+from app.operator.agents.claude_code import paste_bytes, paste_text  # noqa: F401  (paste_bytes re-exported)
 from app.operator.agents.codex_client import CodexError
 from app.operator.agents.opencode_client import OpenCodeError
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_CLIP = 10 * 1024 * 1024
+TEXT_MAX = 20_000  # characters of reviewed text sent to the Operator
 _ENVELOPE = 64 * 1024  # multipart framing around the clip
 _EXTENSIONS = {".webm", ".mp4", ".m4a", ".ogg", ".wav"}
 _TYPES = {
@@ -81,17 +83,13 @@ def _voice_dir(request: Request) -> Path:
     return d
 
 
-@router.post("/workflows/{slug}/operator/voice", dependencies=[Depends(require_owner)])
-async def send_voice(slug: str, request: Request) -> dict:
-    # The process the clip is for, if one is live: ordinary dictation needs that same process
-    # when it is delivered; a gesture command never reaches the Operator, so it needs none.
-    proc = request.app.state.operator.process(slug)
-    session = request.app.state.operator.session_for(slug) if proc is not None else None
+async def _clip_text(request: Request, key: str) -> str:
+    """The text of the clip in this request. The busy slot under `key` covers reading the clip and
+    transcribing it only: it is free again when this returns or raises."""
     busy: set[str] = request.app.state.voice_busy
-    if slug in busy:
+    if key in busy:
         raise HTTPException(409, "a clip is already being transcribed")
-    busy.add(slug)
-    holding = True  # this request's slot: once given up, its `finally` must not free a later clip's
+    busy.add(key)
     path: str | None = None
     form = None
     try:
@@ -117,44 +115,90 @@ async def send_voice(slug: str, request: Request) -> dict:
                     raise HTTPException(413, "the clip is larger than 10 MB")
                 out.write(chunk)
         try:
-            text = await request.app.state.transcriber.transcribe(Path(path))
+            return await request.app.state.transcriber.transcribe(Path(path))
         except TranscribeError as e:
-            log.warning("voice clip for %s failed: %s", slug, e)
+            log.warning("voice clip for %s failed: %s", key, e)
             raise HTTPException(504 if isinstance(e, TranscribeTimeout) else 502, str(e)) from None
-        if not text:
-            return {"text": ""}
-        if (action := parse_gesture_command(text)) is not None:
-            # Transcribed: the wait for the desktop holds no slot, so a "stop gestures" said
-            # meanwhile gets through (and cancels or replaces this start).
-            busy.discard(slug)
-            holding = False
-            try:
-                status = await request.app.state.canvas_gestures.dispatch(slug, action)
-            except GestureRefused as e:
-                raise HTTPException(e.status_code, e.detail) from None
-            return {"text": text, "gesture": {"action": action, "status": status}}
-        if proc is None or session is None:
-            raise HTTPException(409, "the operator is not running")
-        # The session can die or restart while a clip is transcribed.
-        _same_session(request, slug, proc)
-        try:
-            await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
-        except (OpenCodeError, CodexError) as e:  # the Operator's server refused or was unreachable: no cause
-            log.warning("voice text for %s not delivered: %s", slug, e)
-            raise HTTPException(502, "the operator did not accept the message") from None
-        if not session.agent.writes_to_pane:
-            # An HTTP send ignores the guarded proc, so a restart during it is caught here.
-            _same_session(request, slug, proc)
-        request.app.state.replies.note_cause(slug, "owner")
-        return {"text": text}
     finally:
-        if holding:
-            busy.discard(slug)
+        busy.discard(key)
         if form is not None:
             await form.close()
         if path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(path)
+
+
+@router.post("/voice/transcribe", dependencies=[Depends(require_owner)])
+async def transcribe_clip(request: Request) -> dict:
+    """Clip in, text out: nothing is sent to any session."""
+    # "/transcribe": no workflow slug contains a slash, so this slot is never a workflow's.
+    return {"text": await _clip_text(request, "/transcribe")}
+
+
+@router.post("/workflows/{slug}/operator/voice", dependencies=[Depends(require_owner)])
+async def send_voice(slug: str, request: Request) -> dict:
+    # The process the clip is for, if one is live: ordinary dictation needs that same process
+    # when it is delivered; a gesture command never reaches the Operator, so it needs none.
+    proc = request.app.state.operator.process(slug)
+    session = request.app.state.operator.session_for(slug) if proc is not None else None
+    text = await _clip_text(request, slug)
+    if not text:
+        return {"text": ""}
+    return await _deliver(request, slug, text, proc, session)
+
+
+class TextRequest(BaseModel):
+    text: str
+
+
+def check_text(text: str) -> None:
+    """413 past TEXT_MAX characters (checked first); 422 when nothing would be typed: blank once the
+    paste's cleaning has removed escapes and other control characters."""
+    if len(text) > TEXT_MAX:
+        raise HTTPException(413, f"the text is longer than {TEXT_MAX} characters")
+    if not paste_text(text).strip():
+        raise HTTPException(422, "the text is empty")
+
+
+@router.post("/workflows/{slug}/operator/text", dependencies=[Depends(require_owner)])
+async def send_text(slug: str, body: TextRequest, request: Request) -> dict:
+    """Text the owner has already read (the phone's transcript, possibly edited), sent as typed."""
+    check_text(body.text)
+    # The session this request arrived for; `_Guarded` re-checks it at every write.
+    proc = request.app.state.operator.process(slug)
+    session = request.app.state.operator.session_for(slug) if proc is not None else None
+    return await _deliver(request, slug, body.text, proc, session)
+
+
+async def _deliver(request: Request, slug: str, text: str, proc, session) -> dict:
+    """Give non-empty text to the workflow: a gesture command goes to the desktop canvas, anything
+    else is typed into the Operator `proc`/`session` that was live when the request arrived."""
+    if (action := parse_gesture_command(text)) is not None:
+        # No slot is held, so a "stop gestures" said while this waits for the desktop gets
+        # through (and cancels or replaces this start).
+        try:
+            status = await request.app.state.canvas_gestures.dispatch(slug, action)
+        except GestureRefused as e:
+            raise HTTPException(e.status_code, e.detail) from None
+        return {"text": text, "gesture": {"action": action, "status": status}}
+    if proc is None or session is None:
+        raise HTTPException(409, "the operator is not running")
+    # The session can die or restart while a clip is transcribed.
+    _same_session(request, slug, proc)
+    locks: dict[str, asyncio.Lock] = request.app.state.delivery_locks
+    try:
+        # One send at a time per workflow: a paste, its pause and its Enter must not interleave
+        # with another send's. A second send waits its turn.
+        async with locks.setdefault(slug, asyncio.Lock()):
+            await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
+    except (OpenCodeError, CodexError) as e:  # the Operator's server refused or was unreachable: no cause
+        log.warning("text for %s not delivered: %s", slug, e)
+        raise HTTPException(502, "the operator did not accept the message") from None
+    if not session.agent.writes_to_pane:
+        # An HTTP send ignores the guarded proc, so a restart during it is caught here.
+        _same_session(request, slug, proc)
+    request.app.state.replies.note_cause(slug, "owner")
+    return {"text": text}
 
 
 @router.post("/workflows/{slug}/operator/key", status_code=204, dependencies=[Depends(require_owner)])

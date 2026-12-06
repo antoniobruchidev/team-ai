@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Voice clips can be transcribed by a separate transcribe service set in `.env`, instead of TeamAI's own copy of the model.
 - The Super window has the dogs-out switch and lists every decision the reviewer made, with its reasons. The top bar says when the dogs are out.
 - Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
@@ -18,9 +19,11 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
 - A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
 - Applying a workflow change to a live run with a budget is refused while something it adds has no price.
+- The backend now lets a paired device that has unlocked the shell start the super-operator, let the dogs out, watch its terminal and send it text. This is for the phone app, which is not released yet: a browser on another device is still refused these for now.
 
 ### Security
 
+- The super-operator's terminal is output-only from another device.
 - The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 
 ## [0.2.0] - 2026-12-06

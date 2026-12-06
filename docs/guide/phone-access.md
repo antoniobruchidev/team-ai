@@ -50,3 +50,15 @@ Press `Rotate phone token` in Settings → Devices (it asks first). The new toke
 - The phone gets its own layout: the workflow picker, the Operator's terminal full screen, and a record button to talk to the Operator by voice. See the phone voice page.
 - Display node windows open from the `Display` button in the top bar and fill the screen below the picker.
 - Telegram pages for approvals and escalations reach the phone too.
+
+## The super-operator from an allowed device
+
+The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. TeamAI now accepts these from an allowed device that has unlocked the shell with the shell password. This is for the phone app, which is not released yet. A browser on another device is still refused for now: the web page does not send the shell unlock when it starts the super-operator, lets the dogs out or opens its terminal, so do these from this machine. A device running the app may:
+
+- start the super-operator and let the dogs out;
+- watch its terminal. The terminal is output only from another device: what the device sends to it is dropped;
+- send it a line of text, which goes in as if you had typed it and pressed Enter.
+
+Seeing whether it is running, stopping it, bringing the dogs in, and listing or reading the files it hands you need no unlock, as before. A command it hands you is listed, but its text stays hidden until the unlock, and attaching to its terminal needs the unlock too.
+
+This works only when shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), a shell password is set and device approval is on. Otherwise starting it, the dogs and typing to it stay on this machine. See Security.

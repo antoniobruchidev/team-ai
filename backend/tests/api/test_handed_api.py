@@ -4,6 +4,7 @@ import base64
 from runs_helpers import save
 
 from app.operator.handed import FILE_MAX
+from conftest import RemoteClient
 
 
 def body(path="/home/op/report.md", data=b"# hi", **kw):
@@ -96,3 +97,25 @@ def test_handing_publishes_file_handed(client, operator):
     e = operator.post("/api/workflows/flow/files", json=body()).json()
     msg = q.get_nowait()
     assert msg == {"type": "file_handed", "file": e}
+
+
+# -- the super-operator's files from a paired phone ------------------------------
+
+def _phone(client):
+    devices = client.app.state.devices
+    device, _ = devices.seen(None, "PhoneBrowser/1.0", None, quiet=True)
+    devices.allow(device, "Phone")
+    return RemoteClient(client, device)
+
+
+def test_a_paired_phone_lists_and_reads_the_super_operators_files_without_an_unlock(client):
+    entry = client.app.state.handed.put("super", "/home/x/report.md", "Report", b"# hi")
+    phone = _phone(client)
+    listed = phone.get("/api/workflows/super/files")
+    assert listed.status_code == 200 and [e["id"] for e in listed.json()] == [entry["id"]]
+    got = phone.get(f"/api/workflows/super/files/{entry['id']}")
+    assert got.status_code == 200 and got.content == b"# hi"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    # Today's rule for a workflow's files is the same: reading needs no unlock.
+    save(client, "Flow", [], [])
+    assert phone.get("/api/workflows/flow/files").status_code == 200

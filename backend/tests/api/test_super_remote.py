@@ -1,0 +1,420 @@
+"""The super-operator from a paired device: behind the shell unlock, its terminal output-only, and
+the text route. No real claude: the service's launcher is swapped for a fake one."""
+
+import asyncio
+import json
+import queue
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import shell as shell_api
+from app.api.superop import DOGS_HERE, THIS_MACHINE
+from app.api.voice import TEXT_MAX
+from app.main import create_app
+from app.operator.agents.claude_code import paste_bytes
+from app.shell.lock import IDLE_S, ShellLock
+from conftest import OperatorClient, RemoteClient
+
+PW = "correct horse"
+LOCKED = {"error": "shell_locked",
+          "message": "Unlock the shell on this device first. A browser on another device cannot do this yet: "
+                     "use this machine."}
+
+
+class FakeProc:
+    pid = 4242
+
+    def __init__(self):
+        self._alive = True
+        self._chunks: asyncio.Queue = asyncio.Queue()
+        self.writes: list[bytes] = []
+        self.size: tuple[int, int] | None = (80, 24)
+
+    def alive(self):
+        return self._alive
+
+    async def read(self):
+        return await self._chunks.get()
+
+    def write(self, data):
+        self.writes.append(data)
+
+    def resize(self, cols, rows):
+        self.size = (cols, rows)
+
+    def feed(self, data: bytes) -> None:  # on the app's loop, through the portal
+        self._chunks.put_nowait(data)
+
+    async def terminate(self, grace_s=5.0, kill=None):
+        self._alive = False
+        self._chunks.put_nowait(b"")
+
+
+class FakeLauncher:
+    def __init__(self):
+        self.procs: list[FakeProc] = []
+
+    def spawn(self, spec):
+        p = FakeProc()
+        self.procs.append(p)
+        return p
+
+
+class Clock:
+    def __init__(self, t=100.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _make(settings, tmp_path, **update):
+    s = settings.model_copy(update={
+        "shell_handoff": True, "claude_sessions_dir": tmp_path / "sessions",
+        "super_claude": tmp_path / "ownbin" / "claude",  # never looked up on PATH, never run
+        **update})
+    return s
+
+
+@pytest.fixture
+def mono():
+    return Clock()
+
+
+def _app(settings, mono):
+    c = TestClient(create_app(settings))
+    c.__enter__()
+    c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+    c.app.state.superop.launcher = FakeLauncher()
+    lock = ShellLock(settings.tokens_dir, mono=mono)
+    lock.set_password(PW)
+    c.app.state.shell_lock = lock
+    return c
+
+
+@pytest.fixture
+def app(settings, tmp_path, mono):
+    c = _app(_make(settings, tmp_path), mono)
+    try:
+        yield c
+    finally:
+        c.__exit__(None, None, None)
+
+
+def _phone(client):
+    devices = client.app.state.devices
+    device, _ = devices.seen(None, "PhoneBrowser/1.0", None, quiet=True)
+    devices.allow(device, "Phone")
+    return RemoteClient(client, device)
+
+
+def _unlock(phone) -> str:
+    r = phone.post("/api/shell/unlock", json={"password": PW})
+    assert r.status_code == 200, r.text
+    return r.json()["unlock"]
+
+
+def _proc(client) -> FakeProc:
+    return client.app.state.superop.launcher.procs[-1]
+
+
+def _start_here(client) -> FakeProc:
+    r = client.post("/api/super/start")
+    assert r.status_code == 200, r.text
+    return _proc(client)
+
+
+def _recv(receive, timeout=10.0):
+    box: queue.Queue = queue.Queue()
+
+    def worker():
+        try:
+            box.put((True, receive()))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread
+            box.put((False, exc))
+
+    threading.Thread(target=worker, daemon=True).start()
+    try:
+        ok, value = box.get(timeout=timeout)
+    except queue.Empty:
+        raise AssertionError(f"no websocket frame within {timeout} s") from None
+    if not ok:
+        raise value
+    return value
+
+
+def _close_code(ws):
+    for _ in range(100):
+        try:
+            _recv(ws.receive_bytes)
+        except AssertionError:
+            raise
+        except Exception as exc:  # starlette WebSocketDisconnect
+            return getattr(exc, "code", None)
+    raise AssertionError("expected close")
+
+
+def _until(ws, needle: bytes) -> bytes:
+    seen = b""
+    for _ in range(200):
+        msg = _recv(ws.receive)
+        seen += msg.get("bytes") or b""
+        if needle in seen:
+            return seen
+    raise AssertionError(f"{needle!r} never arrived; got {seen!r}")
+
+
+def _wait(pred, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not met in time")
+
+
+# -- start and dogs ------------------------------------------------------------
+
+def test_remote_locked_cannot_start(app):
+    r = _phone(app).post("/api/super/start")
+    assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    assert not app.app.state.superop.is_running()
+
+
+def test_the_locked_refusal_names_the_error_first_and_says_what_to_do(app):
+    r = _phone(app).post("/api/super/start")
+    assert r.status_code == 403
+    detail = r.json()["detail"]
+    assert list(detail) == ["error", "message"]  # the web's isShellLocked reads `error`, apiMessage `message`
+    assert detail["error"] == "shell_locked"
+    assert detail["message"] == ("Unlock the shell on this device first. A browser on another device cannot do "
+                                 "this yet: use this machine.")
+
+
+def _pending(client):
+    phone = RemoteClient(client)
+    assert phone.get("/api/super").json()["detail"] == {"error": "device_pending"}  # now it has an id
+    assert phone.device
+    return phone
+
+
+def _denied(client):
+    phone = _phone(client)
+    client.app.state.devices.deny(phone.device)
+    return phone
+
+
+@pytest.mark.parametrize("make, refusal", [(_pending, "device_pending"), (_denied, "device_denied")])
+def test_a_pending_or_denied_device_is_refused_the_super_operator(app, make, refusal):
+    phone = make(app)
+    refused = {"error": refusal}
+    r = phone.post("/api/super/start")
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert not app.app.state.superop.is_running()
+    proc = _start_here(app)
+    r = phone.post("/api/super/dogs", json={"on": True})
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert app.app.state.reviews.on is False
+    r = phone.post("/api/super/text", json={"text": "hi"})
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert proc.writes == []
+    with phone.websocket_connect("/ws/super/terminal") as ws:
+        assert _close_code(ws) == 4409
+
+
+def test_remote_unlocked_starts(app):
+    phone = _phone(app)
+    r = phone.post("/api/super/start", headers={"X-Shell-Unlock": _unlock(phone)})
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] in ("starting", "idle")
+    assert app.app.state.superop.is_running()
+
+
+def test_remote_locked_cannot_let_the_dogs_out(app):
+    _start_here(app)
+    r = _phone(app).post("/api/super/dogs", json={"on": True})
+    assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    assert app.app.state.reviews.on is False
+
+
+def test_remote_unlocked_lets_the_dogs_out(app):
+    _start_here(app)
+    phone = _phone(app)
+    r = phone.post("/api/super/dogs", json={"on": True}, headers={"X-Shell-Unlock": _unlock(phone)})
+    assert r.status_code == 200 and r.json()["dogs"] is True
+
+
+def test_remote_locked_still_stops_and_brings_the_dogs_in(app):
+    _start_here(app)
+    assert app.post("/api/super/dogs", json={"on": True}).json()["dogs"] is True
+    phone = _phone(app)
+    assert phone.get("/api/super").status_code == 200
+    r = phone.post("/api/super/dogs", json={"on": False})
+    assert r.status_code == 200 and r.json()["dogs"] is False
+    r = phone.post("/api/super/stop")
+    assert r.status_code == 200 and r.json()["state"] == "stopped"
+
+
+def test_remote_with_shell_handoff_off_is_refused_with_the_machine_message(settings, tmp_path, mono):
+    c = _app(_make(settings, tmp_path, shell_handoff=False), mono)
+    try:
+        phone = _phone(c)
+        assert phone.post("/api/shell/unlock", json={"password": PW}).status_code == 409  # no unlock to get
+        r = phone.post("/api/super/start")
+        assert r.status_code == 403 and r.json()["detail"] == THIS_MACHINE
+        _start_here(c)
+        r = phone.post("/api/super/dogs", json={"on": True})
+        assert r.status_code == 403 and r.json()["detail"] == DOGS_HERE
+        r = phone.post("/api/super/text", json={"text": "hi"})
+        assert r.status_code == 403 and r.json()["detail"] == THIS_MACHINE
+        with phone.websocket_connect("/ws/super/terminal") as ws:
+            assert _close_code(ws) == 4403
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_remote_with_device_approval_off_is_refused(settings, tmp_path, mono):
+    c = _app(_make(settings, tmp_path, device_approval=False), mono)
+    try:
+        phone = RemoteClient(c)  # no device: nothing to unlock
+        assert phone.get("/api/super").status_code == 200
+        r = phone.post("/api/super/start")
+        assert r.status_code == 403 and r.json()["detail"] == LOCKED
+        _start_here(c)
+        r = phone.post("/api/super/dogs", json={"on": True})
+        assert r.status_code == 403 and r.json()["detail"] == LOCKED
+        r = phone.post("/api/super/text", json={"text": "hi"})
+        assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_local_start_and_dogs_work_as_before(app):
+    _start_here(app)
+    assert app.post("/api/super/dogs", json={"on": True}).json()["dogs"] is True
+    assert app.post("/api/super/dogs", json={"on": False}).json()["dogs"] is False
+
+
+# -- the terminal --------------------------------------------------------------
+
+def test_remote_locked_terminal_closes_4423(app):
+    _start_here(app)
+    with _phone(app).websocket_connect("/ws/super/terminal") as ws:
+        assert _close_code(ws) == shell_api.WS_LOCKED == 4423
+
+
+def test_remote_unlocked_terminal_streams_output(app):
+    proc = _start_here(app)
+    app.portal.call(proc.feed, b"before ")
+    _wait(lambda: b"before" in app.app.state.superop.scrollback())
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?unlock={_unlock(phone)}") as ws:
+        assert json.loads(_recv(ws.receive_text)) == {"size": [80, 24]}
+        assert _recv(ws.receive_bytes) == b"before "
+        app.portal.call(proc.feed, b"after")
+        _until(ws, b"after")
+
+
+def test_remote_terminal_drops_what_the_client_sends(app):
+    proc = _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?unlock={_unlock(phone)}") as ws:
+        _recv(ws.receive_text)  # the size
+        _recv(ws.receive_bytes)  # the scrollback
+        ws.send_bytes(b"rm -rf ~\r")
+        ws.send_text(json.dumps({"resize": [10, 5]}))
+        # Output still flows after both frames were sent: the socket is alive, the frames went nowhere.
+        app.portal.call(proc.feed, b"still here")
+        _until(ws, b"still here")
+    time.sleep(0.2)
+    assert proc.writes == [] and proc.size == (80, 24)
+
+
+def test_remote_terminal_closes_when_the_unlock_lapses(app, mono, monkeypatch):
+    monkeypatch.setattr(shell_api, "CHECK_S", 0.1)
+    _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?unlock={_unlock(phone)}") as ws:
+        _recv(ws.receive_text)
+        _recv(ws.receive_bytes)
+        mono.t += IDLE_S + 1
+        assert _close_code(ws) == 4423
+
+
+def test_local_terminal_still_types(app):
+    proc = _start_here(app)
+    with app.websocket_connect("/ws/super/terminal") as ws:
+        _recv(ws.receive_text)
+        _recv(ws.receive_bytes)
+        ws.send_bytes(b"hello\r")
+        ws.send_text(json.dumps({"resize": [100, 30]}))
+        _wait(lambda: proc.writes == [b"hello\r"] and proc.size == (100, 30))
+
+
+# -- text ----------------------------------------------------------------------
+
+def test_super_text_is_pasted_with_enter(app):
+    proc = _start_here(app)
+    phone = _phone(app)
+    r = phone.post("/api/super/text", json={"text": "check the build"}, headers={"X-Shell-Unlock": _unlock(phone)})
+    assert r.status_code == 204, r.text
+    assert proc.writes == [paste_bytes("check the build"), b"\r"]
+    assert app.post("/api/super/text", json={"text": "from here"}).status_code == 204
+    assert proc.writes[2:] == [paste_bytes("from here"), b"\r"]
+
+
+def test_super_text_strips_escapes(app):
+    proc = _start_here(app)
+    assert app.post("/api/super/text", json={"text": "hi\x1b[2J\x03there"}).status_code == 204
+    assert proc.writes == [b"\x1b[200~hi[2Jthere\x1b[201~", b"\r"]
+
+
+def test_super_text_length_and_blank(app):
+    proc = _start_here(app)
+    r = app.post("/api/super/text", json={"text": " " * (TEXT_MAX + 1)})
+    assert r.status_code == 413  # the length check first, even for a blank text
+    assert app.post("/api/super/text", json={"text": " \n\t "}).status_code == 422
+    # Only control characters: the paste would carry nothing, so it is blank too (no bare Enter).
+    assert app.post("/api/super/text", json={"text": "\x1b"}).status_code == 422
+    assert app.post("/api/super/text", json={"text": "\x1b\x03 \x7f\x9b"}).status_code == 422
+    assert app.post("/api/super/text", json={"text": "x" * TEXT_MAX}).status_code == 204
+    assert proc.writes == [paste_bytes("x" * TEXT_MAX), b"\r"]
+
+
+def test_super_text_remote_locked_is_403(app):
+    proc = _start_here(app)
+    r = _phone(app).post("/api/super/text", json={"text": "hi"})
+    assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    assert proc.writes == []
+
+
+def test_super_text_when_stopped_is_409(app):
+    r = app.post("/api/super/text", json={"text": "hi"})
+    assert r.status_code == 409 and r.json()["detail"] == "the super-operator is not running"
+
+
+def test_super_text_refuses_operator_and_super_tokens(app):
+    proc = _start_here(app)
+    from runs_helpers import human_workflow
+
+    human_workflow(app, name="flow")
+    op = OperatorClient(app, "flow")
+    assert op.post("/api/super/text", json={"text": "hi"}).status_code == 403
+    token = (app.app.state.settings.tokens_dir / "super" / "token").read_text()
+    r = app.post("/api/super/text", json={"text": "hi"}, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 401
+    assert proc.writes == []
+
+
+def test_two_texts_do_not_interleave(app):
+    proc = _start_here(app)
+    service = app.app.state.superop
+
+    async def both():
+        await asyncio.gather(service.say("A"), service.say("B"))
+
+    app.portal.call(both)
+    assert proc.writes == [paste_bytes("A"), b"\r", paste_bytes("B"), b"\r"]

@@ -57,6 +57,12 @@ What it does not:
 - It does not judge the command. The Operator writes it, and Enter runs it as you: read all of it, in the window's text panel, before you press Enter.
 - It does not stop someone at an unlocked device during its unlock.
 
+## The super-operator from another device
+
+The super-operator is a Claude Code session that runs as you. Text sent to it from an allowed device is input to that session, so it can do whatever you can do. It is guarded by three things together: the sign-in, the device being allowed, and the shell password. An allowed device with no unlock can only look: it sees whether the super-operator is running, can stop it and bring the dogs in, and can list and read the files it hands you and see that a command was handed, but the command's text and its terminal need the unlock. Starting it, letting the dogs out, watching its terminal and sending it text need the unlock. TeamAI accepts these from such a device for the phone app, which is not released yet. A browser on another device is still refused them for now, because the web page does not send the unlock for them. Its terminal is output only from another device: keys and resize requests that device sends are dropped, so only text sent through the text route reaches the session.
+
+With shell handoffs off, with no shell password set, or with device approval off, starting it, the dogs and typing to it stay on this machine.
+
 ## Related pages
 
 Approvals describes what must be approved before code or writes run; Secrets describes credential storage and masking.

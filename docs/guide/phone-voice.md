@@ -61,6 +61,15 @@ Transcription runs faster-whisper in a separate Python environment with a GPU. T
 
 A clip that is detected as neither the expected nor the fallback language is transcribed again as the fallback language.
 
+To use a separate transcribe service instead, set these in `.env`:
+
+| Setting | Meaning |
+|---|---|
+| `HARNESS_VOICE_SERVICE_URL` | The address of the service. When it is set, clips are sent there, and TeamAI no longer loads its own copy of the model. Leave it empty to use the settings above. |
+| `HARNESS_VOICE_SERVICE_TOKEN` | The token the service asks for, if it asks for one. |
+
+The phone page itself is unchanged: it records and sends in the same way, whichever transcriber answers.
+
 ## Limits and privacy
 
 - A clip may be at most 10 MB, and each workflow transcribes one clip at a time.

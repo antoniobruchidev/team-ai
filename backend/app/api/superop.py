@@ -9,13 +9,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from typing import Annotated
 
+from app.api import shell as shell_api
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
 from app.api.operator import _client_to_pty
-from app.api.shell import HandoffBody, _of_slug, make_handoff
+from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
+from app.api.voice import TextRequest, check_text
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
+from app.shell.lock import shell_allowed
 from app.superop.incidents import NOTE_MAX, REASON_MAX, SUMMARY_MAX
 from app.superop.reviews import BACK_IN, NO_SUPER
 from app.superop.service import KEY, TEXT_MAX, NotIdle
@@ -97,11 +100,30 @@ async def clear_incident(id: int, request: Request, _: Principal = Depends(requi
 THIS_MACHINE = "The super-operator runs as your own user: start it and type in it from this machine only."
 
 
+def _desk_or_unlocked(conn: Request | WebSocket, p: Principal) -> bool:
+    """A terminal as the owner's own user is a shell: this machine, or a remote owner device whose
+    shell unlock holds while shell handoffs are on. An HTTP check is activity on the unlock."""
+    if from_this_machine(conn):
+        return True
+    return conn.app.state.settings.shell_handoff and shell_allowed(conn, p, conn.app.state.shell_lock)
+
+
+LOCKED_MESSAGE = ("Unlock the shell on this device first. A browser on another device cannot do this yet: "
+                  "use this machine.")
+
+
+def _refuse(request: Request, off_message: str) -> HTTPException:
+    """With the shell on, a remote device is told to unlock (`error` first, as the shell routes'
+    refusal; `message` for the web to show); with it off, the this-machine message."""
+    if request.app.state.settings.shell_handoff:
+        return HTTPException(403, {"error": "shell_locked", "message": LOCKED_MESSAGE})
+    return HTTPException(403, off_message)
+
+
 @router.post("/super/start")
-async def start(request: Request, _: Principal = Depends(require_owner)) -> dict:
-    # A terminal as the owner's own user is a shell: never opened from another device.
-    if not from_this_machine(request):
-        raise HTTPException(403, THIS_MACHINE)
+async def start(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    if not _desk_or_unlocked(request, p):
+        raise _refuse(request, THIS_MACHINE)
     try:
         out = await request.app.state.superop.start()
     except (RuntimeError, OSError) as exc:
@@ -116,6 +138,19 @@ async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
     return await _status(request)
 
 
+@router.post("/super/text", status_code=204)
+async def say(body: TextRequest, request: Request, p: Principal = Depends(require_owner)) -> Response:
+    """Text the owner has read (a phone's transcript, possibly edited), typed into its terminal."""
+    if not _desk_or_unlocked(request, p):
+        raise _refuse(request, THIS_MACHINE)
+    check_text(body.text)
+    try:
+        await request.app.state.superop.say(body.text)
+    except RuntimeError:
+        raise HTTPException(409, "the super-operator is not running") from None
+    return Response(status_code=204)
+
+
 DOGS_HERE = "Let the dogs out from this machine only. You can bring them back in from any device."
 REVIEWS_MAX = 100
 # What the owner's list carries of a review: never the packet or the held page's text.
@@ -124,13 +159,13 @@ REVIEW_FIELDS = ("id", "kind", "ref", "slug", "state", "verdict", "reasons", "fl
 
 
 @router.post("/super/dogs")
-async def dogs(body: DogsBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
-    """The dogs-out switch. On hands approvals to the reviewer: from this machine only, as starting
-    the super-operator is. Off is always allowed, from any device, and when already off."""
+async def dogs(body: DogsBody, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    """The dogs-out switch. On hands approvals to the reviewer: behind the same gate as starting the
+    super-operator. Off is always allowed, from any device, and when already off."""
     reviews = request.app.state.reviews
     if body.on:
-        if not from_this_machine(request):
-            raise HTTPException(403, DOGS_HERE)
+        if not _desk_or_unlocked(request, p):
+            raise _refuse(request, DOGS_HERE)
         if (reason := reviews.can_turn_on()) is not None:
             raise HTTPException(409, reason)
         try:
@@ -338,34 +373,59 @@ class _One:
         return self.service.process()
 
 
+async def _drop_client_frames(ws: WebSocket) -> None:
+    """A remote viewer's keystrokes and resizes are read and dropped, until it disconnects."""
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass
+
+
 @ws_router.websocket("/ws/super/terminal")
 async def terminal(ws: WebSocket) -> None:
+    """This machine types into it. A remote owner device with its shell unlocked only watches: its
+    frames never reach the PTY, and the socket closes once the unlock lapses."""
     await ws.accept()
     who = await principal_ws(ws)
     if who is None:
         return
-    if who.kind != "owner" or not from_this_machine(ws):
+    if who.kind != "owner":
         await ws.close(code=4403)
         return
+    local = from_this_machine(ws)
+    if not _desk_or_unlocked(ws, who):
+        await ws.close(code=WS_LOCKED if ws.app.state.settings.shell_handoff else 4403)
+        return
     service = ws.app.state.superop
+    lock = ws.app.state.shell_lock
     queue = service.terminal_bus.subscribe(KEY)  # with the snapshot, so no chunk is lost or doubled
     backlog = service.scrollback()
     proc = service.process()
-    receiver = asyncio.create_task(_client_to_pty(ws, _One(service), KEY))
+    pump = _client_to_pty(ws, _One(service), KEY) if local else _drop_client_frames(ws)
+    receiver = asyncio.create_task(pump)
+    getter: asyncio.Task | None = None
     try:
         if proc is not None and proc.size:
             await ws.send_text(json.dumps({"size": list(proc.size)}))
         await ws.send_bytes(backlog)
         while True:
-            getter = asyncio.create_task(queue.get())
-            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
-            if not getter.done():
-                getter.cancel()
+            if getter is None:
+                getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, timeout=None if local else shell_api.CHECK_S,
+                               return_when=asyncio.FIRST_COMPLETED)
+            if receiver.done():  # the client went away
                 return
-            await ws.send_bytes(getter.result()["data"])
+            # Watching is not activity: the check does not keep the unlock alive, and a lapsed one
+            # ends the socket before anything more is sent.
+            if not local and not shell_allowed(ws, who, lock, refresh=False):
+                await ws.close(code=WS_LOCKED)
+                return
+            if getter.done():
+                await ws.send_bytes(getter.result()["data"])
+                getter = None
     except WebSocketDisconnect:
         pass
     finally:
+        if getter is not None:
+            getter.cancel()
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(KEY, queue)

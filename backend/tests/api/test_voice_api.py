@@ -739,3 +739,215 @@ def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, proc):
         gate.set()
         t2.join(10)
     assert out["dictation"].status_code == 200
+
+
+def test_transcribe_returns_the_text_and_sends_nothing(client, proc):
+    client.app.state.transcriber = FakeTranscriber("ciao mondo")
+    r = client.post("/api/voice/transcribe", files=_clip())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "ciao mondo"}
+    assert proc.writes == []
+    assert client.app.state.voice_busy == set()
+
+
+def test_transcribe_works_with_no_operator_running(client):
+    client.app.state.transcriber = FakeTranscriber("ciao")
+    r = client.post("/api/voice/transcribe", files=_clip())
+    assert r.status_code == 200 and r.json() == {"text": "ciao"}
+
+
+def test_transcribe_is_owner_only(client, operator):
+    client.app.state.transcriber = FakeTranscriber()
+    assert operator.post("/api/voice/transcribe", files=_clip()).status_code == 403
+
+
+def test_transcribe_refuses_a_second_clip_while_one_runs(client):
+    gate, entered = threading.Event(), threading.Event()
+    client.app.state.transcriber = FakeTranscriber(gate=gate, entered=entered)
+    first = {}
+    t = threading.Thread(target=lambda: first.update(r=client.post("/api/voice/transcribe", files=_clip())))
+    t.start()
+    try:
+        assert entered.wait(10)
+        r = client.post("/api/voice/transcribe", files=_clip())
+        assert r.status_code == 409 and r.json()["detail"] == "a clip is already being transcribed"
+    finally:
+        gate.set()
+        t.join(10)
+    assert first["r"].status_code == 200
+
+
+def test_transcribe_slot_is_not_a_workflow_named_transcribe(client):
+    gate, entered = threading.Event(), threading.Event()
+    client.app.state.transcriber = FakeTranscriber("ok", gate=gate, entered=entered)
+    client.app.state.voice_busy.add("transcribe")  # a clip for the workflow "transcribe" is running
+    first = {}
+    t = threading.Thread(target=lambda: first.update(r=client.post("/api/voice/transcribe", files=_clip())))
+    t.start()
+    try:
+        assert entered.wait(10)
+        assert client.app.state.voice_busy == {"transcribe", "/transcribe"}
+    finally:
+        gate.set()
+        t.join(10)
+    assert first["r"].status_code == 200
+    assert client.app.state.voice_busy == {"transcribe"}
+
+
+def test_transcribe_keeps_the_limits(client):
+    client.app.state.transcriber = FakeTranscriber()
+    assert client.post("/api/voice/transcribe", files=_clip(size=10 * 1024 * 1024 + 1)).status_code == 413
+    assert client.post("/api/voice/transcribe", files=_clip(name="a.txt", kind="text/plain")).status_code == 415
+    assert client.post("/api/voice/transcribe", files={"other": ("a.webm", b"x", "audio/webm")}).status_code == 422
+    assert not client.app.state.transcriber.paths
+    assert list(_voice_dir(client).iterdir()) == []
+
+
+def test_transcribe_deletes_the_clip_file_on_failure(client):
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError("transcriber failed: x"))
+    assert client.post("/api/voice/transcribe", files=_clip()).status_code == 502
+    assert list(_voice_dir(client).iterdir()) == []
+    client.app.state.transcriber = FakeTranscriber("ok")
+    assert client.post("/api/voice/transcribe", files=_clip()).status_code == 200
+
+
+# --- reviewed text (mobile app backend, Task 3) -----------------------------------------------
+
+def _text(client, text, slug="flow"):
+    return client.post(f"/api/workflows/{slug}/operator/text", json={"text": text})
+
+
+def test_text_is_pasted_with_enter(client, proc):
+    r = _text(client, "ciao")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "ciao"}
+    assert proc.writes == [paste_bytes("ciao"), b"\r"]
+
+
+def test_text_strips_escapes_and_control_characters(client, proc):
+    r = _text(client, "a\x1b[201~b\x03")
+    assert r.status_code == 200, r.text
+    assert proc.writes == [paste_bytes("a\x1b[201~b\x03"), b"\r"]
+    pasted = proc.writes[0]
+    assert pasted.startswith(b"\x1b[200~") and pasted.endswith(b"\x1b[201~")
+    inner = pasted[len(b"\x1b[200~"):-len(b"\x1b[201~")]
+    assert b"\x1b" not in inner and b"\x03" not in inner
+
+
+@pytest.mark.parametrize("text", ["", " ", "\n\t  \n", "\x1b", "\x1b\x03 \x7f\x9b"])
+def test_text_empty_or_blank_is_422(client, proc, text):
+    assert _text(client, text).status_code == 422
+    assert proc.writes == []
+
+
+def test_text_missing_field_is_422(client, proc):
+    assert client.post("/api/workflows/flow/operator/text", json={}).status_code == 422
+
+
+def test_text_over_20000_characters_is_413(client, proc):
+    assert _text(client, "a" * 20_001).status_code == 413
+    assert proc.writes == []
+    assert _text(client, "a" * 20_000).status_code == 200
+
+
+def test_text_length_counts_characters_and_is_checked_first(client):
+    # No operator is running: the length refusal still comes before the 409.
+    assert _text(client, "è" * 20_001).status_code == 413
+    assert _text(client, "ok").status_code == 409
+
+
+def test_text_with_no_operator_is_409(client):
+    r = _text(client, "ciao")
+    assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
+
+
+def test_text_is_owner_only(client, operator, proc):
+    assert operator.post("/api/workflows/flow/operator/text", json={"text": "ciao"}).status_code == 403
+    assert proc.writes == []
+
+
+def test_text_that_is_a_gesture_command_reaches_the_canvas_not_the_operator(client, proc):
+    _desktop_poll(client)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=_text(client, "START GESTURES")))
+    t.start()
+    cmd = None
+    end = time.monotonic() + 10
+    while cmd is None and time.monotonic() < end and t.is_alive():
+        cmd = _desktop_poll(client)
+    assert cmd is not None
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB}/ack",
+                       json={"id": cmd["id"], "status": "active"}).status_code == 204
+    t.join(10)
+    assert out["r"].status_code == 200 and out["r"].json()["gesture"]["status"] == "active"
+    assert proc.writes == []
+    assert not client.app.state.replies.pending_causes("flow")
+
+
+def test_text_notes_the_owner_as_the_cause(client, proc):
+    assert _text(client, "ciao").status_code == 200
+    assert client.app.state.replies.pending_causes("flow") == {"owner"}
+
+
+def test_text_is_sent_as_given_not_stripped(client, proc):
+    r = _text(client, "  ciao \n")
+    assert r.json() == {"text": "  ciao \n"}
+
+
+def test_two_concurrent_text_sends_to_one_workflow_do_not_interleave(client, proc):
+    out = {}
+
+    def post(key, text):
+        out[key] = _text(client, text)
+
+    ts = [threading.Thread(target=post, args=(k, k)) for k in ("A", "B")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert out["A"].status_code == 200 and out["B"].status_code == 200
+    assert proc.writes in (
+        [paste_bytes("A"), b"\r", paste_bytes("B"), b"\r"],
+        [paste_bytes("B"), b"\r", paste_bytes("A"), b"\r"],
+    )
+
+
+class _GatedAgent:
+    """Holds a send open until the gate is set (waiting off the event loop, like FakeTranscriber)."""
+
+    writes_to_pane = True
+
+    def __init__(self, gate, entered):
+        self.gate, self.entered = gate, entered
+
+    async def send_text(self, launched, proc, text):
+        import asyncio
+        self.entered.set()
+        await asyncio.get_running_loop().run_in_executor(None, self.gate.wait, 10)
+        proc.write(text.encode())
+
+
+def test_text_sends_to_different_workflows_do_not_wait_for_each_other(client, proc):
+    from types import SimpleNamespace
+
+    from app.operator.agents.base import Launched
+
+    gate, entered = threading.Event(), threading.Event()
+    slow = FakeProc()
+    slow_session = SimpleNamespace(agent=_GatedAgent(gate, entered), launched=Launched(proc=slow, session_id=None, files=[]))
+    fast_proc, fast_session = client.app.state.operator.process, client.app.state.operator.session_for
+    client.app.state.operator.process = lambda slug: slow if slug == "slow" else fast_proc(slug)
+    client.app.state.operator.session_for = lambda slug: slow_session if slug == "slow" else fast_session(slug)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=_text(client, "held", slug="slow")))
+    t.start()
+    try:
+        assert entered.wait(10)
+        r = _text(client, "ciao")  # "flow" while "slow" is mid-send
+        assert r.status_code == 200
+        assert proc.writes == [paste_bytes("ciao"), b"\r"]
+        assert slow.writes == []
+    finally:
+        gate.set()
+        t.join(10)
+    assert out["r"].status_code == 200 and slow.writes == [b"held"]

@@ -393,3 +393,44 @@ def test_forgetting_an_attached_unlocked_phone_ends_everything(shell, home, monk
     time.sleep(ENTER_ARM_S + 0.2)
     assert reached == []
     assert service.get(hid)["state"] == "waiting"
+
+
+# -- the super-operator's commands from a paired phone ---------------------------
+
+def _super_command(shell, home):
+    return shell.app.state.shell_handoffs.create("super", "echo hi", "Say hi", str(home))
+
+
+def test_a_paired_phone_lists_and_reads_the_super_operators_commands_locked(shell, home):
+    h = _super_command(shell, home)
+    phone = _phone(shell)
+    listed = phone.get("/api/workflows/super/shell")
+    assert listed.status_code == 200 and [x["id"] for x in listed.json()] == [h["id"]]
+    assert listed.json()[0]["command"] is None and listed.json()[0]["locked"] is True  # as for a workflow's
+    one = phone.get(f"/api/workflows/super/shell/{h['id']}")
+    assert one.status_code == 200 and one.json()["id"] == h["id"] and one.json()["command"] is None
+    token = phone.post("/api/shell/unlock", json={"password": PW}).json()["unlock"]
+    seen = phone.get(f"/api/workflows/super/shell/{h['id']}", headers={"X-Shell-Unlock": token}).json()
+    assert seen["command"] == "echo hi" and "locked" not in seen
+
+
+def test_a_super_operator_command_attaches_when_unlocked_and_closes_4423_when_not(shell, home):
+    hid = _super_command(shell, home)["id"]
+    phone = _phone(shell)
+    with phone.websocket_connect(f"/ws/shell/{hid}") as ws:
+        assert _close_code(ws) == 4423
+    token = phone.post("/api/shell/unlock", json={"password": PW}).json()["unlock"]
+    with phone.websocket_connect(f"/ws/shell/{hid}?unlock={token}") as ws:
+        assert b"Say hi" in _recv(ws.receive_bytes)
+
+
+def test_a_pending_device_gets_none_of_them(shell, home):
+    h = _super_command(shell, home)
+    entry = shell.app.state.handed.put("super", "/home/x/report.md", "Report", b"# hi")
+    pending = RemoteClient(shell)  # no device cookie: a new, pending browser
+    for url in ("/api/workflows/super/files", f"/api/workflows/super/files/{entry['id']}",
+                "/api/workflows/super/shell", f"/api/workflows/super/shell/{h['id']}"):
+        r = pending.get(url)
+        assert r.status_code == 403 and r.json()["detail"] == {"error": "device_pending"}, url
+    with pending.websocket_connect(f"/ws/shell/{h['id']}") as ws:
+        assert _close_code(ws) == 4409
