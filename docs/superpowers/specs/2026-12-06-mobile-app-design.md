@@ -17,7 +17,7 @@ over Tailscale.
 
 ## 2. Goals
 
-- A native app with no canvas **(owner)**.
+- A native app with no canvas, for Android and iPhone **(owner)**.
 - One screen that is the Operator of the chosen workflow, with voice as the main input **(owner)**.
 - The super-operator's state always visible, and its pane one tap away **(owner)**.
 - Proposals, tickets, files and settings reachable from the top bar **(owner)**.
@@ -31,8 +31,6 @@ over Tailscale.
 - Store release, payments, accounts. This version is installed on the owner's phone from a build
   **(my call)**.
 - Push notifications. Telegram keeps buzzing the phone as today **(my call)**.
-- iOS. Android first, because the owner's other phone app (Eyeball) ships for Android; nothing
-  in the design should prevent iOS later **(my call)**.
 - Typing with the keyboard into the Operator. Voice only, as on the phone web page **(my call)**.
 - Any change to the phone web page.
 
@@ -52,6 +50,8 @@ over Tailscale.
 - The app lives in `mobile/` in this repository, which is private **(owner, 11.3)**.
 - It talks only to the TeamAI backend the owner already runs (port 7440 behind `tailscale serve`).
   It never calls another service itself **(my call, see section 8)**.
+- One code base for both platforms. The iPhone only connects over https, which the Tailscale
+  address already is; building for iPhone needs the owner's Apple developer account.
 - Tests: Jest for logic and stores, as in Eyeball's app. What is seen on the phone is checked by the
   owner through eyeball tasks.
 
@@ -260,7 +260,7 @@ The repository is private and stays private. Nothing in this work changes its vi
 
 ## 12. Done when
 
-On the owner's Android phone, over Tailscale: sign in by QR; pick a workflow; see its Operator;
+On an Android phone and on an iPhone, over Tailscale: sign in by QR; pick a workflow; see its Operator;
 record, read the text, send, and see the Operator act on it, in both transcription modes; see the
 robot's three colours follow the super-operator; open its pane, start it and let the dogs out from the phone; approve a proposal; dismiss a ticket;
 open a handed file; unlock and run a handed shell command.

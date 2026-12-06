@@ -907,7 +907,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-04-super-operator-part-2-failed-runs.md` — Implementation plan for counting failed-run attempts per workflow and escalating to the owner after three. <!--hash:412cd211-->
 - `2026-12-04-super-operator-part-3-dogs-out.md` — Implementation plan for super-operator part 3: the dogs-out switch, the reviewer and the mechanical scan. <!--hash:2784c712-->
 - `2026-12-06-mobile-app-backend.md` — Implementation plan, part 1 of the phone app: backend routes for app sign-in, clip-to-text, text-to-session and the super-operator from a paired device. <!--hash:9a96c826-->
-- `2026-12-06-mobile-app.md` — Implementation plan, part 2 of the phone app: the Expo app in mobile/, screen by screen. <!--hash:2defc287-->
+- `2026-12-06-mobile-app.md` — Implementation plan, part 2 of the phone app: the Expo app in mobile/, screen by screen. <!--hash:66700433-->
 
 ## docs/superpowers/specs/
 
@@ -939,7 +939,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-11-27-docker-volumes-design.md` — Design spec for Docker service nodes mounting Storage as persistent volumes so service data survives restarts. <!--hash:75cbb640-->
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
-- `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:d9f26009-->
+- `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:158237ba-->
 
 ## docs/superpowers/spikes/
 

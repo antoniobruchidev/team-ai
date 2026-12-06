@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development (recommended) or executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** An Android app in `mobile/` that shows a workflow's Operator, takes voice, shows and steers the super-operator, and handles proposals, tickets, handed files and handed shell commands.
+**Goal:** An app for Android and iPhone in `mobile/` that shows a workflow's Operator, takes voice, shows and steers the super-operator, and handles proposals, tickets, handed files and handed shell commands.
 
 **Architecture:** Expo Router app, one main screen plus four pushed screens. All logic that can be tested without a phone lives in plain TypeScript modules under `mobile/src/` with Jest tests; screens are thin. Sockets are opened by the app, never by a web view: the terminal web view only draws bytes it is handed, so no token enters it.
 
@@ -14,7 +14,9 @@
 
 - Tests run only through `scripts/test-mobile.sh` (Task 1 creates it: 3 GB cap, 4 workers, temp files under `/media/storage/team-ai-tests/mobile`, never `/tmp`). Never bare `jest`. One run at a time.
 - Pin the same versions as the owner's other Expo app, read from `/media/dev/eyeball_tracker/mobile/package.json` (read only; never edit that project). A package that app does not use is added with `npx expo install <name>` so the SDK picks the version; before using a library's API, read its current documentation, do not write it from memory.
-- No store release, no push notifications, no iOS-only code, no keyboard input into any session.
+- No store release, no push notifications, no keyboard input into any session.
+- One code base for Android and iPhone. Every permission, plugin and native setting is declared for both in `app.json` (iPhone: `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`, `NSCameraUsageDescription`, each a plain sentence). Code that branches on `Platform.OS` has a test for each branch. Nothing may rely on plain `http`: the iPhone refuses it, and the sign-in screen says "The address must start with https" for an `http` link on iPhone.
+- Every eyeball task for a screen is filed twice, once per platform, with the platform named in its title.
 - The app never sends keystrokes on a terminal socket except the `Run` (Enter) of a handed shell command and the keys that shell needs.
 - The token, the device id and the shell unlock are never logged, never put in a URL shown on screen, never passed into a web view. Token and device id live in `expo-secure-store`; the shell unlock lives in memory only.
 - HTML from a handed file is shown with JavaScript off and no file or network access; ticket and proposal text is shown as text or markdown, never as HTML.
@@ -23,7 +25,7 @@
 - Never launch a real `claude`; never restart the owner's servers; never run `eas build` or anything that uploads the project (the owner builds).
 - Never read, edit, add or commit `config/models.yaml`, `team-ai-ticket-server-local-services.md`, `frontend/public/assets/gestures/pose_landmarker_full.task`. `git add` by path only. The repository is private and stays private; never push.
 - In code, tests and docs use only the addresses `127.0.0.1`, `100.64.0.1`, `192.168.1.10`, `203.0.113.5`, and no real host or person names.
-- The app names itself with the `User-Agent` `TeamAI-App/<version> (Android)` on every request and socket, so Settings → Devices shows which device is the app. It is a label only: anything can send that header, so no rule on either side may depend on it.
+- The app names itself with the `User-Agent` `TeamAI-App/<version> (<Android|iOS>)` on every request and socket, so Settings → Devices shows which device is the app. It is a label only: anything can send that header, so no rule on either side may depend on it.
 - User-visible changes add a line under `## [Unreleased]` in `CHANGELOG.md`; new files get their `FILETREE.md` line (at most 25 words) in the same commit. `mobile/node_modules`, `mobile/android`, `mobile/ios`, `mobile/dist`, `mobile/.expo` are git-ignored and never indexed.
 - Commit message trailer: `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
 
@@ -38,7 +40,7 @@ loadSession(): Promise<Session | null>; saveSession(s: Session): Promise<void>; 
 class ApiError extends Error { status: number; code: string | null }   // code: detail.error when present
 api<T>(path: string, init?: { method?: string; json?: unknown; body?: FormData; unlock?: boolean }): Promise<T>
 socketUrl(path: string, opts?: { unlock?: boolean }): { url: string; headers: Record<string, string> }
-// every request: User-Agent: TeamAI-App/<version> (Android); Authorization: Bearer <token>;
+// every request: User-Agent: TeamAI-App/<version> (<Android|iOS>); Authorization: Bearer <token>;
 // Cookie: harness_device=<device> when set;
 // X-Shell-Unlock (HTTP) or ?unlock= (socket) when opts.unlock and an unlock is held
 
@@ -68,7 +70,7 @@ Server shapes are not retyped in this plan: copy each type from the web app's mo
 **Interfaces:**
 - Produces: `scripts/test-mobile.sh [jest args]`, modelled line for line on `scripts/test-web.sh` (`cd mobile && npx jest --maxWorkers=4 "$@"`, `TMPDIR=$HARNESS_TEST_TMP/mobile`).
 - Produces: `src/theme.ts` exporting `colors` (dark, taken from the web app's CSS variables in `frontend/src/`) including `superGreen`, `superAmber`, `superRed`.
-- App name `TeamAI`, Android package `dev.teamai.app`, path alias `@/` → `src/`, `eas.json` with one `preview` profile producing an APK (as Eyeball's).
+- App name `TeamAI`, Android package and iPhone bundle identifier `dev.teamai.app`, path alias `@/` → `src/`, `eas.json` with one `preview` profile: an APK for Android, an internal-distribution build for iPhone.
 
 - [ ] **Step 1:** Create the project files with the pinned versions; `npm install` inside `mobile/` (with `TMPDIR` on `/media/storage`).
 - [ ] **Step 2:** Write `theme.test.ts` (`colors.superGreen`, `superAmber`, `superRed` are three different strings) and the script; run `scripts/test-mobile.sh`. Expected: 1 passed.
@@ -97,7 +99,7 @@ it("refuses other paths, other schemes and missing tokens", ...)   // /api/x, ft
 it("drops a trailing slash and any path from the base", ...)
 // api.test.ts (fetch mocked)
 it("sends the bearer token and the device cookie", ...)
-it("sends the app's User-Agent, TeamAI-App/<version from app.json> (Android)", ...)
+it("sends the app's User-Agent, TeamAI-App/<version from app.json> (Android or iOS, from Platform.OS)", ...)
 it("sends no cookie when there is no device", ...)
 it("adds X-Shell-Unlock only when asked and held", ...)
 it("turns a 403 {detail:{error}} into ApiError with that code", ...)
@@ -107,7 +109,7 @@ it("builds a wss URL with token, and unlock only when asked", ...)   // https ba
 ```
 
 - [ ] **Step 2: Run** `scripts/test-mobile.sh src/connectLink.test.ts src/api.test.ts src/gate.test.ts src/session.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement the modules.** React Native on Android keeps its own cookie jar: make sure the explicit `Cookie` header is the one sent (see how `/media/dev/eyeball_tracker/mobile/src/api.ts` handles credentials) and say in the report what you found.
+- [ ] **Step 3: Implement the modules.** React Native keeps a native cookie jar on both platforms: make sure the explicit `Cookie` header is the one sent (see how `/media/dev/eyeball_tracker/mobile/src/api.ts` handles credentials) and say in the report what you found.
 - [ ] **Step 4: Screens.** `sign-in`: a QR scanner (`expo-camera`) and a `Paste link` field; a wrong link says "This is not a TeamAI connect link". `waiting`: "Waiting for the owner" with the device's state.
 - [ ] **Step 5: Run** the tests and `npx tsc --noEmit`. Expected: PASS.
 - [ ] **Step 6: Commit** `feat: the app signs in with the Connect phone link`. File eyeball tasks: scanning the QR signs in; a pending device shows the waiting screen and enters by itself after Allow.
@@ -272,10 +274,10 @@ it("builds a wss URL with token, and unlock only when asked", ...)   // https ba
 
 **Interfaces:**
 - Settings sections: **Server** (address, device state, `Sign out` → `clearSession()` and back to sign-in); **Transcription** (the switch `On this phone` / `On my machine`; the language picker only for `On this phone`; a line when the phone has no recogniser); **Shell** (`Locked` / `Unlocked`, `Lock now`); **About** (version from `app.json`, the attribution).
-- `mobile/README.md`: how to run tests, build the terminal page, and the two commands the owner runs to build and install (`eas build -p android --profile preview`, or a local `npx expo run:android`), marked as the owner's.
+- `mobile/README.md`: how to run tests, build the terminal page, and the two commands the owner runs to build and install (`eas build -p android --profile preview` and `eas build -p ios --profile preview`, or a local `npx expo run:android`), marked as the owner's, with a note that the iPhone build needs an Apple developer account and the phone registered for internal distribution.
 - `docs/guide/mobile-app.md`: what the app does, sign-in, the two transcription modes, what needs the shell password, what stays on the desktop.
 
 - [ ] **Step 1:** Build the screen; write the docs.
 - [ ] **Step 2:** Run the whole suite once: `scripts/test-mobile.sh > /media/storage/team-ai-tests/mobile-run.txt 2>&1`, read the file; `cd mobile && npx tsc --noEmit`. Expected: all pass, no type errors.
-- [ ] **Step 3: Commit** `feat: the app's settings and its guide` with the CHANGELOG line under Added ("A phone app (Android, in `mobile/`): the Operator by voice, the super-operator, proposals, tickets, handed files and shell commands."). Eyeball tasks: the transcription switch changes where a clip is transcribed; `Lock now` makes the next shell action ask again; `Sign out` returns to the sign-in screen.
+- [ ] **Step 3: Commit** `feat: the app's settings and its guide` with the CHANGELOG line under Added ("A phone app for Android and iPhone (in `mobile/`): the Operator by voice, the super-operator, proposals, tickets, handed files and shell commands."). Eyeball tasks: the transcription switch changes where a clip is transcribed; `Lock now` makes the next shell action ask again; `Sign out` returns to the sign-in screen.
 - [ ] **Step 4:** Report to the controller that the build and install on the phone are the owner's, with the command from the README.
