@@ -7,7 +7,7 @@ in `backend/`, React + React Flow in `frontend/`, workflows as JSON in
 ## Rules for every session
 
 - Run tests **only** through `scripts/test.sh` (backend) and
-  `scripts/test-web.sh` (frontend). They cap memory at 3 GB and workers at 4.
+  `scripts/test-web.sh` (frontend) and `scripts/test-mobile.sh` (the app). They cap memory at 3 GB and workers at 4.
   Never run `pytest` or `vitest` bare.
 - Ports: backend 7440, Vite 7441. Port 8000 is taken on the owner's machine.
 - Commit after every plan task with the message the task gives.

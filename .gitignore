@@ -16,3 +16,8 @@ frontend/public/assets/gestures/hand_landmarker.task
 frontend/public/assets/gestures/.hand_landmarker.task.*.tmp
 # test temp files when /media/storage is absent (scripts/test.sh)
 .test-tmp/
+mobile/node_modules/
+mobile/android/
+mobile/ios/
+mobile/dist/
+mobile/.expo/

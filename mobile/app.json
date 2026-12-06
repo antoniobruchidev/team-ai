@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "TeamAI",
+    "slug": "teamai",
+    "scheme": "teamai",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "dev.teamai.app"
+    },
+    "android": {
+      "package": "dev.teamai.app"
+    },
+    "plugins": ["expo-router"]
+  }
+}

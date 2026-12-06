@@ -5,10 +5,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## (root)/
 
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:936cc27c-->
-- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:a6ae10fc-->
+- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:de849428-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
 - `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:2831fe55-->
-- `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:2fca3e94-->
+- `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:f65cbd3d-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
 - `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:23c6e123-->
@@ -1237,6 +1237,24 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `proxy-reached.json` — Test fixture: sample output of the sandbox host proxy's list of reached hosts. <!--hash:e366f547-->
 
+## mobile/
+
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:231f79c0-->
+- `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
+- `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:782f616a-->
+- `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
+
+## mobile/app/
+
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:67f50fd7-->
+- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:962942de-->
+
+## mobile/src/
+
+- `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
+- `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
+
 ## scripts/
 
 - `clone-operator-repo.sh` — Clones or pulls one of the Operator's repos into the owner's dev folder through a restricted sudo git upload rule. <!--hash:28327605-->
@@ -1247,6 +1265,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:edbf9eac-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->
+- `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers. <!--hash:7e92c751-->
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
 - `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
 
