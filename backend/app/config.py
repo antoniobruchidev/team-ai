@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     voice_expect_language: str = "it"
     voice_fallback_language: str = "en"
     voice_timeout_s: float = 60.0
+    # A separate transcribe service replaces the local worker when its URL is set.
+    voice_service_url: str = ""
+    voice_service_token: str = ""
     # Extra allowance for the first call after a worker start (the model loads then).
     voice_load_timeout_s: float = 180.0
     # The one slice every sandboxed run shares, with its overall cap (no swap).

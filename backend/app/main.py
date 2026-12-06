@@ -82,6 +82,7 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.voice.service_client import ServiceTranscriber
 from app.voice.transcriber import Transcriber
 
 log = logging.getLogger(__name__)
@@ -240,7 +241,8 @@ async def lifespan(app: FastAPI):
         manager.on_agent_step_waiting = on_agent_step_waiting
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
-        app.state.transcriber = Transcriber(settings)
+        app.state.transcriber = (ServiceTranscriber(settings) if settings.voice_service_url
+                                 else Transcriber(settings))
         app.state.github = GitHubService(settings)
         app.state.routine = RoutineService(settings)
         app.state.claude_token = ClaudeTokenStore(settings)

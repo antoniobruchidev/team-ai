@@ -4,7 +4,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## (root)/
 
-- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:fc59fb55-->
+- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:936cc27c-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:a6ae10fc-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
 - `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:7e77af79-->
@@ -152,10 +152,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
-- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:df28b546-->
+- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:7b2758cc-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:c7ce3376-->
+- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:3a4af3e0-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -462,6 +462,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/voice/
 
 - `__init__.py` — Empty package marker for the voice module that transcribes spoken commands. <!--hash:e69de29b-->
+- `service_client.py` — ServiceTranscriber: sends voice clips to the separate transcribe service over HTTP, same interface and errors as Transcriber. <!--hash:ae2c2783-->
 - `transcriber.py` — Keeps one faster-whisper transcription worker loaded and sends it audio clips one at a time. <!--hash:c8fd057b-->
 - `worker.py` — Transcription worker process that reads audio requests from stdin and writes text or errors to stdout. <!--hash:c5436ab7-->
 
@@ -828,6 +829,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/voice/
 
 - `fake_worker.py` — Stand-in transcription worker that answers by file name, used to test the voice transcriber without a model. <!--hash:b15fdeb9-->
+- `test_service_client.py` — Tests for ServiceTranscriber with a mock transport, and for which transcriber the app picks. <!--hash:44986028-->
 - `test_transcriber.py` — Tests the transcriber client: returned text, worker reuse, timeouts and error handling against the fake worker. <!--hash:ed18978d-->
 
 ## config/
