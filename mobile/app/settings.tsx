@@ -13,6 +13,7 @@ import {
   deviceLine,
   hostOf,
   shellLine,
+  showLanguagePicker,
   transcriptionChoices,
   transcriptionNote,
   versionLine,
@@ -115,7 +116,7 @@ export default function SettingsScreen() {
             onPick={(v) => void set({ transcribeOn: v })}
           />
           <Text style={styles.muted}>{transcriptionNote(transcribeOn, available)}</Text>
-          {transcribeOn === 'phone' && available !== false && (
+          {showLanguagePicker(transcribeOn, available) && (
             <>
               <Text style={styles.label}>Language</Text>
               <Segments choices={LANGUAGES} value={phoneLanguage} onPick={(v) => void set({ phoneLanguage: v })} />
@@ -144,7 +145,7 @@ export default function SettingsScreen() {
           <Pressable
             accessibilityRole="link"
             accessibilityLabel={ATTRIBUTION_TEXT}
-            onPress={() => void Linking.openURL(ATTRIBUTION_URL)}
+            onPress={() => Linking.openURL(ATTRIBUTION_URL).catch(() => undefined)}
             style={styles.linkBox}
           >
             <Text style={styles.link}>{ATTRIBUTION_TEXT}</Text>

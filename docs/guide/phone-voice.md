@@ -16,7 +16,7 @@ If the Operator is stopped, a `Start operator` button takes the terminal's place
 
 Tap the button to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing leaves the phone before `Send`.
 
-The clip is transcribed on the machine that runs TeamAI, never by a third-party service, and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
+The clip is transcribed on the machine that runs TeamAI, never by a third-party service (this page is about the web page; the phone app can instead use the phone's own speech service, see [The phone app](mobile-app.md)), and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
 
 Speak Italian, English or a mix of the two. The Operator always answers in English: the rule is in its system prompt as well as in its skill.
 

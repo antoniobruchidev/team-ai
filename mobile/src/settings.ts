@@ -51,3 +51,6 @@ export const LANGUAGES: { value: PhoneLanguage; label: string }[] = [
 export const shellLine = (held: boolean): 'Unlocked' | 'Locked' => (held ? 'Unlocked' : 'Locked');
 
 export const versionLine = (version: string | undefined): string => (version ? `Version ${version}` : 'Version unknown');
+
+/** The language picker belongs to On this phone, and only where the phone has a recogniser (null: not known yet). */
+export const showLanguagePicker = (mode: Mode, available: boolean | null): boolean => mode === 'phone' && available !== false;

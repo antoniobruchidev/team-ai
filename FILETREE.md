@@ -846,13 +846,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, and what stays on the desktop. <!--hash:4bed257f-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, and what stays on the desktop. <!--hash:9b80606e-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:b87e1529-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:01cf9daf-->
 - `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:2f86f998-->
-- `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:99868626-->
+- `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:375055e4-->
 - `routine-prompt.md` — Saved prompt text for the scheduled build routine that TeamAI fires, with notes on why it is worded that way. <!--hash:95a600fd-->
 - `runpod.md` — User guide for renting RunPod GPU pods from nodes: provider and service setup, price ceilings and the node functions. <!--hash:16e35087-->
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
@@ -1240,7 +1240,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/
 
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:bd47d2d3-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:39151716-->
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, camera, microphone and speech permissions, router, camera, audio and speech plugins. <!--hash:adb051fe-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
@@ -1253,7 +1253,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:6d298251-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
 - `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:9cc19a40-->
-- `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:e9dd6d7d-->
+- `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:a8eecc75-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:64e1c172-->
 - `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:0572a25d-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
@@ -1308,8 +1308,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:e13f2c67-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
-- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:6aa7a48a-->
-- `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, attribution. <!--hash:80dfc68a-->
+- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:833411e0-->
+- `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, attribution. <!--hash:6503c96c-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `superPane.test.ts` — Tests for the super pane decisions. <!--hash:8b37959e-->

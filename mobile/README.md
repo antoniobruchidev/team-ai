@@ -22,7 +22,7 @@ Run them only through this script: it caps memory at 3 GB and workers at 4, and 
 
 ## The terminal page
 
-The Super pane and the shell screen show a terminal in a web view. Its page is a single generated file, `src/terminalHtml.ts`, built from `terminal-web/terminal.ts`, `src/theme.ts`, `src/terminalSize.ts` and the installed `@xterm/xterm` version:
+The Super pane and the shell screen show a terminal in a web view. Its page is a single generated file, `src/terminalHtml.ts`, built from `scripts/build-terminal-html.mjs`, `terminal-web/terminal.ts`, `src/theme.ts`, `src/terminalSize.ts` and the installed `@xterm/xterm` version:
 
 ```bash
 cd mobile && npm run build:terminal

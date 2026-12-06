@@ -6,6 +6,7 @@ import {
   SIGN_OUT_QUESTION,
   deviceLine,
   hostOf,
+  showLanguagePicker,
   shellLine,
   transcriptionChoices,
   transcriptionNote,
@@ -55,6 +56,18 @@ describe('transcription', () => {
   });
   it('lists Italian then English', () => {
     expect(LANGUAGES.map((l) => l.value)).toEqual(['it-IT', 'en-US']);
+  });
+});
+
+describe('showLanguagePicker', () => {
+  it('shows only for On this phone with a recogniser', () => {
+    expect(showLanguagePicker('phone', true)).toBe(true);
+    expect(showLanguagePicker('phone', null)).toBe(true);
+  });
+  it('hides for On my machine and without a recogniser', () => {
+    expect(showLanguagePicker('machine', true)).toBe(false);
+    expect(showLanguagePicker('phone', false)).toBe(false);
+    expect(showLanguagePicker('machine', false)).toBe(false);
   });
 });
 
