@@ -1,4 +1,5 @@
 import { api, ApiError } from '@/api';
+import { ensureUnlock, lapsed } from '@/unlock';
 import { followSuperStatus, useSuperStatus, SUPER_POLL_MS } from './superStatus';
 
 jest.mock('@/api', () => {
@@ -14,12 +15,18 @@ jest.mock('@/api', () => {
   return { api: jest.fn(), ApiError };
 });
 
+jest.mock('@/unlock', () => ({ ensureUnlock: jest.fn(), lapsed: jest.fn() }));
+
 const mockApi = api as jest.Mock;
+const mockEnsure = ensureUnlock as jest.Mock;
+const mockLapsed = lapsed as jest.Mock;
 const status = (over: object = {}) => ({ state: 'idle', dogs: false, dogs_blocked: null, ...over });
 
 beforeEach(() => {
   jest.useFakeTimers();
   mockApi.mockReset();
+  mockEnsure.mockReset().mockResolvedValue(true);
+  mockLapsed.mockReset();
   useSuperStatus.setState({ running: false, dogs: false, dogsBlocked: null, error: null, loaded: false });
 });
 afterEach(() => jest.useRealTimers());
@@ -90,10 +97,45 @@ it('start sends the shell unlock and stores the answer, dropping an older poll',
   stop();
 });
 
-it('keeps a locked shell as error "locked"', async () => {
-  mockApi.mockRejectedValueOnce(new ApiError(403, 'shell_locked', 'shell_locked'));
+it('keeps a locked shell as error "locked" after one retry', async () => {
+  mockApi.mockRejectedValue(new ApiError(403, 'shell_locked', 'shell_locked'));
   await useSuperStatus.getState().start();
   expect(useSuperStatus.getState().error).toBe('locked');
+  expect(mockApi).toHaveBeenCalledTimes(2);
+});
+
+it('start and setDogs(true) ask for the unlock first; cancelled does nothing and leaves no error', async () => {
+  mockEnsure.mockResolvedValue(false);
+  await useSuperStatus.getState().start();
+  await useSuperStatus.getState().setDogs(true);
+  expect(mockEnsure).toHaveBeenCalledTimes(2);
+  expect(mockApi).not.toHaveBeenCalled();
+  expect(useSuperStatus.getState().error).toBeNull();
+});
+
+it('stop and setDogs(false) never ask', async () => {
+  mockApi.mockResolvedValue(status());
+  await useSuperStatus.getState().stop();
+  await useSuperStatus.getState().setDogs(false);
+  expect(mockEnsure).not.toHaveBeenCalled();
+});
+
+it('a lapsed unlock (shell_locked) drops it, asks again and retries once', async () => {
+  mockApi.mockRejectedValueOnce(new ApiError(403, 'shell_locked', 'shell_locked'));
+  mockApi.mockResolvedValueOnce(status({ state: 'idle' }));
+  await useSuperStatus.getState().start();
+  expect(mockLapsed).toHaveBeenCalledTimes(1);
+  expect(mockEnsure).toHaveBeenCalledTimes(2);
+  expect(mockApi).toHaveBeenCalledTimes(2);
+  expect(useSuperStatus.getState()).toMatchObject({ running: true, error: null });
+});
+
+it('cancelling the second prompt after a lapse stops quietly', async () => {
+  mockEnsure.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  mockApi.mockRejectedValueOnce(new ApiError(403, 'shell_locked', 'shell_locked'));
+  await useSuperStatus.getState().start();
+  expect(mockApi).toHaveBeenCalledTimes(1);
+  expect(useSuperStatus.getState().error).toBeNull();
 });
 
 it('keeps another failure as its message, and a later success clears it', async () => {

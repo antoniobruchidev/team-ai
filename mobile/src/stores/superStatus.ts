@@ -3,6 +3,7 @@ import { api, ApiError } from '@/api';
 import { latest } from '@/latest';
 import { reportFailure } from '@/authSignal';
 import { startPolling } from '@/polling';
+import { ensureUnlock, lapsed } from '@/unlock';
 
 export const SUPER_POLL_MS = 5_000;
 
@@ -42,12 +43,22 @@ const fromAnswer = (a: SuperAnswer) => ({
 const failure = (e: unknown) => (e instanceof ApiError && e.code === 'shell_locked' ? 'locked' : e instanceof Error ? e.message : String(e));
 
 /** The super-operator's state, shared by the Super chip and its pane: it is polled once for the
- * whole app however many follow it. Starting it and letting the dogs out send the shell unlock
- * (Task 7 asks for the password first). */
+ * whole app however many follow it. Starting it and letting the dogs out need the shell unlock:
+ * they ask for the password first, and when the server says it lapsed they ask once more and retry once. */
 export const useSuperStatus = create<SuperState>((set) => {
   const act = async (path: string, init: { json?: unknown; unlock?: boolean } = {}) => {
+    const send = () => api<SuperAnswer>(path, { method: 'POST', ...init });
     try {
-      const answer = await api<SuperAnswer>(path, { method: 'POST', ...init });
+      if (init.unlock && !(await ensureUnlock())) return; // cancelled: nothing happens, no error
+      let answer: SuperAnswer;
+      try {
+        answer = await send();
+      } catch (e) {
+        if (!(init.unlock && e instanceof ApiError && e.code === 'shell_locked')) throw e;
+        lapsed();
+        if (!(await ensureUnlock())) return;
+        answer = await send();
+      }
       ticket(); // polls sent before this answer are now stale
       set({ ...fromAnswer(answer), error: null });
     } catch (e) {

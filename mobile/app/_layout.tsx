@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api';
 import { gateOf, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
+import { UnlockSheet } from '@/UnlockSheet';
 import { resetStores } from '@/stores/reset';
 import { loadSession, onSessionChange, type Session } from '@/session';
 
@@ -58,6 +59,7 @@ export default function RootLayout() {
           </Stack.Protected>
         </Stack>
       )}
+      {route === 'app' && <UnlockSheet />}
     </>
   );
 }

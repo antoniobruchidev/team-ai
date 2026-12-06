@@ -1247,7 +1247,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/
 
-- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:18220e79-->
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:b1ff341c-->
 - `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
 - `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:319efff5-->
 - `proposals.tsx` — Placeholder Proposals screen. <!--hash:2f586f52-->
@@ -1267,6 +1267,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
+- `UnlockSheet.tsx` — Modal asking for the shell password with Unlock and Cancel, mounted once in the signed-in layout. <!--hash:0dc29939-->
 - `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
 - `authSignal.test.ts` — Tests which failures send the app back through the gate. <!--hash:7ccfcb59-->
@@ -1299,8 +1300,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminalSize.ts` — Checks a terminal size is whole columns and rows from 1 to 1000; shared by the feed and the terminal page. <!--hash:296b92bd-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
+- `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:ecc71499-->
+- `unlock.ts` — Holds the shell unlock: ensure, submit password, cancel, lapsed, lock, refusal sentences; zustand store useUnlock. <!--hash:5a5591e5-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
-- `unlockToken.ts` — In-memory holder of the shell unlock token; never stored. <!--hash:14d1bf56-->
+- `unlockToken.ts` — In-memory holder of the shell unlock token; never stored. <!--hash:a01843eb-->
 - `webNavigation.test.ts` — Tests the terminal web view refuses every URL but its inline page. <!--hash:f050d122-->
 - `webNavigation.ts` — The terminal web view's navigation check: only its own inline page may load. <!--hash:aa7c75e1-->
 
@@ -1311,9 +1314,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:e617b6e2-->
 - `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:bca0e2bd-->
 - `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:fd414ecb-->
-- `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:4c8c90a9-->
+- `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:aee70882-->
 - `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:3cb8951d-->
-- `superStatus.ts` — Shared super-operator status poller with start, stop and dogs-out actions, keeping a locked shell as an error. <!--hash:070c66a5-->
+- `superStatus.ts` — Shared super-operator status poller with start, stop and dogs-out actions, keeping a locked shell as an error. <!--hash:2a29a3cf-->
 - `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
 - `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:18a23f7a-->
 - `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:e42796cb-->

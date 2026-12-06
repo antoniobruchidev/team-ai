@@ -6,6 +6,8 @@ import { followSuperStatus, useSuperStatus } from './superStatus';
 import { useUi } from './ui';
 import { useWorkflows } from './workflows';
 import { api } from '@/api';
+import { setUnlock, getUnlock } from '@/unlockToken';
+import { ensureUnlock, useUnlock } from '@/unlock';
 
 jest.mock('@/api', () => ({ ...jest.requireActual('@/api'), api: jest.fn() }));
 jest.mock('expo-secure-store', () => {
@@ -50,6 +52,18 @@ it('stops every poller, empties every store and forgets the remembered keys', as
   unsubs.forEach((u) => u()); // late unsubscribes must be harmless
   jest.advanceTimersByTime(60_000);
   expect(mockApi).not.toHaveBeenCalled();
+});
+
+it('sign-out drops the shell unlock and closes a waiting sheet', async () => {
+  setUnlock('t1');
+  expect(useUnlock.getState().held).toBe(true);
+  await resetStores();
+  expect(getUnlock()).toBeNull();
+  expect(useUnlock.getState().held).toBe(false);
+  const waiting = ensureUnlock();
+  await resetStores();
+  await expect(waiting).resolves.toBe(false);
+  expect(useUnlock.getState().prompting).toBe(false);
 });
 
 it('followers that start after a reset still poll and stop cleanly', async () => {
