@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@expo/metro-runtime": "~57.0.17",
+    "@expo/vector-icons": "^15.0.2",
     "expo": "~57.0.29",
     "expo-camera": "~57.0.6",
     "expo-constants": "~57.0.20",

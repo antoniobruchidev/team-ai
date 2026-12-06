@@ -1,0 +1,117 @@
+import { useEffect } from 'react';
+import { create } from 'zustand';
+import { api } from '@/api';
+import { latest } from '@/latest';
+import { startPolling } from '@/polling';
+
+export const OPERATOR_POLL_MS = 5_000;
+
+// The part of the web app's OperatorStatus (frontend/src/types.ts) that the app reads.
+interface OperatorAnswer {
+  agent: 'claude_code' | 'opencode' | 'codex';
+  state: 'stopped' | 'starting' | 'idle' | 'busy' | 'disconnected';
+  /** Present on current backends (the Operator's agent raises permission menus or not). */
+  has_menus?: boolean;
+}
+
+/** The backend sends `has_menus`; an older one does not, and then only Claude Code has menus
+ * (see `has_menus` in backend/app/operator/agents/). */
+export function hasMenusFor(a: { agent: string; has_menus?: boolean }): boolean {
+  return typeof a.has_menus === 'boolean' ? a.has_menus : a.agent === 'claude_code';
+}
+
+interface OperatorState {
+  /** The workflow this state belongs to; null while nobody follows. */
+  slug: string | null;
+  running: boolean;
+  agent: OperatorAnswer['agent'] | null;
+  hasMenus: boolean;
+  error: string | null;
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+}
+
+const idle = { running: false, agent: null, hasMenus: false, error: null } as const;
+const fromAnswer = (a: OperatorAnswer) => ({ running: a.state !== 'stopped', agent: a.agent, hasMenus: hasMenusFor(a) });
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Every poll takes a ticket; so does an action's answer and every change of the followed slug.
+ * An answer whose ticket is no longer the newest is dropped. */
+const ticket = latest();
+
+export const useOperatorStatus = create<OperatorState>((set, get) => {
+  const act = async (verb: 'start' | 'stop') => {
+    const slug = get().slug;
+    if (!slug) return;
+    try {
+      const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator/${verb}`, { method: 'POST' });
+      if (get().slug !== slug) return;
+      ticket();
+      set({ ...fromAnswer(answer), error: null });
+    } catch (e) {
+      if (get().slug === slug) set({ error: message(e) });
+    }
+  };
+  return { slug: null, ...idle, start: () => act('start'), stop: () => act('stop') };
+});
+
+let followers = 0;
+let followed: string | null = null;
+let stopTimer: (() => void) | null = null;
+
+async function load(slug: string): Promise<void> {
+  const current = ticket();
+  try {
+    const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator`);
+    if (current() && followed === slug) useOperatorStatus.setState({ ...fromAnswer(answer), error: null });
+  } catch {
+    // keep the last state; the next poll tries again
+  }
+}
+
+function begin(slug: string): void {
+  followed = slug;
+  ticket();
+  useOperatorStatus.setState({ slug, ...idle });
+  stopTimer = startPolling(() => void load(slug), OPERATOR_POLL_MS);
+}
+
+function end(): void {
+  stopTimer?.();
+  stopTimer = null;
+  followed = null;
+  ticket();
+  useOperatorStatus.setState({ slug: null, ...idle });
+}
+
+/** Polls the Operator of one workflow (only the chosen one) while followed. The app follows one
+ * slug at a time; following another slug moves the poll there. */
+export function followOperator(slug: string): () => void {
+  followers += 1;
+  if (followed !== slug) {
+    stopTimer?.();
+    begin(slug);
+  }
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    followers -= 1;
+    if (followers === 0) end();
+  };
+}
+
+/** The chosen workflow's Operator: `{ running, agent, hasMenus, start(), stop() }`. */
+export function useOperator(slug: string | null) {
+  useEffect(() => (slug ? followOperator(slug) : undefined), [slug]);
+  const s = useOperatorStatus();
+  const mine = s.slug === slug;
+  return {
+    running: mine && s.running,
+    agent: mine ? s.agent : null,
+    hasMenus: mine && s.hasMenus,
+    error: mine ? s.error : null,
+    start: s.start,
+    stop: s.stop,
+  };
+}

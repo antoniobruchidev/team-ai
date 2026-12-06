@@ -1,0 +1,174 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { superColor } from '@/superColor';
+import { badgeText, followCounts, useCounts } from '@/stores/counts';
+import { followSuperStatus, useSuperStatus } from '@/stores/superStatus';
+import { useUi } from '@/stores/ui';
+import { useWorkflows } from '@/stores/workflows';
+import { colors } from '@/theme';
+
+type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+
+function Chip(props: {
+  label: string;
+  icon: IconName;
+  onPress: () => void;
+  background?: string;
+  color?: string;
+  badge?: string;
+  dot?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      style={[styles.chip, { backgroundColor: props.background ?? colors.panel2 }]}
+    >
+      <MaterialCommunityIcons name={props.icon} size={22} color={props.color ?? colors.text} />
+      {!!props.badge && (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{props.badge}</Text>
+        </View>
+      )}
+      {props.dot && <View style={styles.dot} />}
+    </Pressable>
+  );
+}
+
+export function TopBar() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const [listOpen, setListOpen] = useState(false);
+  const { list, slug, load, pick } = useWorkflows();
+  const { proposals, tickets, filesNew } = useCounts();
+  const superState = useSuperStatus();
+  const { superOpen, toggleSuper } = useUi();
+
+  useEffect(() => {
+    void load();
+    const stopSuper = followSuperStatus();
+    const stopCounts = followCounts();
+    return () => {
+      stopSuper();
+      stopCounts();
+    };
+  }, [load]);
+
+  const current = list.find((w) => w.slug === slug);
+  const color = superColor(superState, superOpen);
+  const superLabel = !superState.running ? 'Super-operator, stopped' : superState.dogs ? 'Super-operator, dogs out' : 'Super-operator, running';
+
+  return (
+    <View style={[styles.bar, { paddingTop: insets.top + 6 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Workflow: ${current?.name ?? 'none'}. Change workflow`}
+        onPress={() => {
+          void load();
+          setListOpen(true);
+        }}
+        style={styles.picker}
+      >
+        <Text style={styles.pickerText} numberOfLines={1} ellipsizeMode="tail">
+          {current?.name ?? 'No workflow'}
+        </Text>
+        <MaterialCommunityIcons name="chevron-down" size={20} color={colors.muted} />
+      </Pressable>
+      <View style={styles.chips}>
+        <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} />
+        <Chip
+          label={`Proposals, ${proposals} waiting`}
+          icon="lightbulb-on-outline"
+          badge={badgeText(proposals)}
+          onPress={() => router.push('/proposals')}
+        />
+        <Chip
+          label={`Tickets, ${tickets} open`}
+          icon="ticket-outline"
+          badge={badgeText(tickets)}
+          onPress={() => router.push('/tickets')}
+        />
+        <Chip
+          label={filesNew ? 'Files, something new' : 'Files'}
+          icon="file-document-outline"
+          dot={filesNew}
+          onPress={() => router.push('/files')}
+        />
+        <Chip label="Settings" icon="cog-outline" onPress={() => router.push('/settings')} />
+      </View>
+      <Modal transparent animationType="fade" visible={listOpen} onRequestClose={() => setListOpen(false)}>
+        <Pressable style={styles.backdrop} accessibilityLabel="Close the workflow list" onPress={() => setListOpen(false)}>
+          <View style={[styles.sheet, { marginTop: insets.top + 56 }]}>
+            <FlatList
+              data={list}
+              keyExtractor={(w) => w.slug}
+              ListEmptyComponent={<Text style={styles.empty}>No workflows</Text>}
+              renderItem={({ item }) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: item.slug === slug }}
+                  onPress={() => {
+                    void pick(item.slug);
+                    setListOpen(false);
+                  }}
+                  style={styles.row}
+                >
+                  <Text style={[styles.rowText, item.slug === slug && { color: colors.accent }]} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                </Pressable>
+              )}
+            />
+          </View>
+        </Pressable>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingBottom: 6,
+    backgroundColor: colors.panel,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  picker: { flex: 1, minWidth: 0, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 2 },
+  pickerText: { flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: '600' },
+  chips: { flexDirection: 'row', gap: 4 },
+  chip: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 3,
+    borderRadius: 8,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { color: colors.bg, fontSize: 10, fontWeight: '700' },
+  dot: { position: 'absolute', top: 4, right: 4, width: 9, height: 9, borderRadius: 5, backgroundColor: colors.accent },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' },
+  sheet: {
+    marginHorizontal: 10,
+    maxHeight: '60%',
+    backgroundColor: colors.panel,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  row: { minHeight: 48, paddingHorizontal: 16, justifyContent: 'center' },
+  rowText: { color: colors.text, fontSize: 16 },
+  empty: { color: colors.muted, padding: 16 },
+});

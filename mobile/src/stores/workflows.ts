@@ -1,0 +1,62 @@
+import * as SecureStore from 'expo-secure-store';
+import { create } from 'zustand';
+import { api } from '@/api';
+
+const KEY = 'teamai.workflow';
+
+// Copied from the web app's WorkflowListItem (frontend/src/types.ts).
+export interface WorkflowListItem {
+  slug: string;
+  name: string;
+  updated_at: string;
+  operator: boolean;
+  run: 'running' | 'waiting' | 'paused' | null;
+  source: 'user' | 'example';
+  has_example: boolean;
+}
+
+interface WorkflowsState {
+  list: WorkflowListItem[];
+  slug: string | null;
+  load: () => Promise<void>;
+  pick: (slug: string) => Promise<void>;
+}
+
+async function remembered(): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Which workflow the app shows. The choice is remembered across launches; one that no longer
+ * exists gives way to the first workflow. */
+export const useWorkflows = create<WorkflowsState>((set, get) => ({
+  list: [],
+  slug: null,
+  load: async () => {
+    let list: WorkflowListItem[];
+    try {
+      list = await api<WorkflowListItem[]>('/api/workflows');
+    } catch {
+      return; // keep what is shown; the next load tries again
+    }
+    const has = (s: string | null): s is string => !!s && list.some((w) => w.slug === s);
+    let slug = get().slug;
+    if (!has(slug)) {
+      const saved = await remembered();
+      slug = has(saved) ? saved : (list[0]?.slug ?? null);
+    }
+    set({ list, slug });
+  },
+  pick: async (slug) => {
+    if (!get().list.some((w) => w.slug === slug)) return;
+    set({ slug });
+    try {
+      await SecureStore.setItemAsync(KEY, slug);
+    } catch {
+      // not remembered this time; the pick still holds for this launch
+    }
+  },
+}));

@@ -1242,18 +1242,24 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:a35b52d3-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:1367cae5-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:3624558c-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
 
 ## mobile/app/
 
-- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:13d6d287-->
-- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:962942de-->
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:8c4f5ad5-->
+- `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
+- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:0a43336b-->
+- `proposals.tsx` — Placeholder Proposals screen. <!--hash:2f586f52-->
+- `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
+- `tickets.tsx` — Placeholder Tickets screen. <!--hash:b2e165b4-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
 
 ## mobile/src/
 
+- `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
+- `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
 - `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
 - `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:a0b27b8e-->
@@ -1262,12 +1268,28 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
 - `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
+- `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
+- `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
+- `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
+- `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — In-memory holder of the shell unlock token; never stored. <!--hash:14d1bf56-->
+
+## mobile/src/stores/
+
+- `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e85f7e86-->
+- `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:baae5b19-->
+- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:404afd59-->
+- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:bd236e93-->
+- `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:3cb8951d-->
+- `superStatus.ts` — Shared super-operator status poller with start, stop and dogs-out actions, keeping a locked shell as an error. <!--hash:2e07fd5b-->
+- `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
+- `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:18a23f7a-->
+- `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:a6971594-->
 
 ## scripts/
 

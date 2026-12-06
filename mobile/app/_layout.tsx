@@ -45,6 +45,10 @@ export default function RootLayout() {
           </Stack.Protected>
           <Stack.Protected guard={route === 'app'}>
             <Stack.Screen name="index" />
+            <Stack.Screen name="proposals" />
+            <Stack.Screen name="tickets" />
+            <Stack.Screen name="files" />
+            <Stack.Screen name="settings" />
           </Stack.Protected>
         </Stack>
       )}
