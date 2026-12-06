@@ -6,8 +6,9 @@ import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import { latest } from '@/latest';
 import { Markdown } from '@/Markdown';
+import { clip } from '@/markdown';
 import { startPolling } from '@/polling';
-import { actions, detail, refusalText, rows, sameData, type Proposal, type Review, type Row } from '@/proposals';
+import { actions, detail, refusalText, rows, sameData, type Limits, type Proposal, type Review, type Row } from '@/proposals';
 import { loadCounts } from '@/stores/counts';
 import { colors } from '@/theme';
 
@@ -122,24 +123,53 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
   const [error, setError] = useState('');
   const [notApplied, setNotApplied] = useState('');
   const [busy, setBusy] = useState(false);
+  const [limits, setLimits] = useState<Limits | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const inFlight = useRef(false);
   const ticket = useRef(latest()).current;
   // What an open confirmation checks again when it is answered.
   const latestRow = useRef(row);
   const latestProposal = useRef(proposal);
+  const latestLimits = useRef(limits);
   latestRow.current = row;
   latestProposal.current = proposal;
+  latestLimits.current = limits;
 
-  const fetchOne = useCallback(async () => {
-    const current = ticket();
+  /** `quiet`: a failure here must not hide the message of the failure that asked for it. */
+  const fetchOne = useCallback(
+    async (quiet = false) => {
+      const current = ticket();
+      try {
+        const p = await api<Proposal>(`/api/proposals/${id}`);
+        if (!current()) return;
+        setProposal(p);
+        setError((e) => (quiet ? e : ''));
+        // A limits proposal is shown beside the limits now, and cannot be approved without them.
+        if (p.kind === 'limits' && p.status === 'pending') {
+          try {
+            const now = await api<Limits>(`/api/workflows/${encodeURIComponent(p.workflow_slug)}/limits`);
+            if (current()) setLimits({ budget_usd: now.budget_usd ?? null, ceiling_usd: now.ceiling_usd ?? null });
+          } catch (e) {
+            reportFailure(e);
+            if (current()) setLimits(null);
+          }
+        }
+      } catch (e) {
+        reportFailure(e);
+        if (current() && !quiet) setError(refusalText(e));
+      }
+    },
+    [id, ticket],
+  );
+
+  const pull = async () => {
+    setRefreshing(true);
     try {
-      const p = await api<Proposal>(`/api/proposals/${id}`);
-      if (current()) setProposal(p);
-    } catch (e) {
-      reportFailure(e);
-      if (current()) setError(refusalText(e));
+      await Promise.all([fetchOne(), reload()]);
+    } finally {
+      setRefreshing(false);
     }
-  }, [id, ticket]);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -166,7 +196,7 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
       reportFailure(e);
       setError(refusalText(e));
       // It may have been decided elsewhere (409): look again at it and at the list.
-      await Promise.all([fetchOne(), reload()]);
+      await Promise.all([fetchOne(true), reload()]);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -183,7 +213,7 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
         style: verb === 'reject' ? 'destructive' : 'default',
         onPress: () => {
           // Answered later than asked: what is allowed may have changed meanwhile.
-          if (!actions(latestRow.current, latestProposal.current)[verb]) {
+          if (!actions(latestRow.current, latestProposal.current, { limits: latestLimits.current })[verb]) {
             setError('This one changed: look again');
             return;
           }
@@ -193,11 +223,14 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
     ]);
   };
 
-  const d = proposal ? detail(proposal) : null;
-  const can = actions(row, proposal);
+  const d = proposal ? detail(proposal, { limits }) : null;
+  const can = actions(row, proposal, { limits });
 
   return (
-    <ScrollView contentContainerStyle={styles.detail}>
+    <ScrollView
+      contentContainerStyle={styles.detail}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void pull()} tintColor={colors.accent} />}
+    >
       {!!error && <Text style={styles.error}>{error}</Text>}
       {!!notApplied && <Text style={styles.error}>{notApplied}</Text>}
       {!!can.note && <Text style={styles.heldText}>{can.note}</Text>}
@@ -209,7 +242,7 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
             <View key={label}>
               <Text style={styles.label}>{label}</Text>
               <Text selectable style={styles.text}>
-                {value}
+                {clip(value)}
               </Text>
             </View>
           ))}
@@ -221,7 +254,7 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
               <Text style={styles.label}>{c.label}</Text>
               <ScrollView horizontal style={styles.codeBox}>
                 <Text selectable style={styles.code}>
-                  {c.text}
+                  {clip(c.text)}
                 </Text>
               </ScrollView>
             </View>

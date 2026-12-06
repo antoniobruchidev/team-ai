@@ -1,5 +1,6 @@
 import { ApiError } from './api';
-import { actions, detail, facts, refusalText, rows, sameData, type Proposal, type Review } from './proposals';
+import { CUT_LINE, MAX_TEXT } from './markdown';
+import { actions, detail, facts, testDetail, refusalText, rows, sameData, type Proposal, type Review } from './proposals';
 
 const prop = (id: number, over: Partial<Proposal> = {}): Proposal => ({
   id,
@@ -151,15 +152,19 @@ const nodeProp = (over: Partial<Proposal> = {}, body: Partial<Proposal['body']> 
       replaces: null,
       ...body,
     },
+    test: { id: 4, status: 'passed' },
     ...over,
   });
 
 const rowOf = (p: Proposal, rs: Review[] | null = []) => rows([p], rs)[0];
 
+const LIMITS = { budget_usd: 2, ceiling_usd: null };
+
 describe('actions', () => {
   it('allows both for a node the owner can see in full', () => {
     const p = nodeProp();
     expect(actions(rowOf(p), p)).toEqual({ approve: true, reject: true, note: null });
+    expect(actions(rowOf(prop(1)), prop(1), { limits: LIMITS })).toEqual({ approve: true, reject: true, note: null });
   });
 
   it.each(['deploy', 'update', 'settings_push', 'remove', 'master', 'brand_new'])(
@@ -260,7 +265,7 @@ describe('facts', () => {
   });
 
   it('shows the test of a node and says when there is none', () => {
-    expect(asMap(nodeProp({ test: { id: 4, status: 'passed' } })).Test).toBe('#4: passed');
+    expect(asMap(nodeProp({ test: { id: 4, status: 'passed' } })).Test).toBe('#4: Passed: 0/0 outputs as expected');
     expect(asMap(nodeProp({ test: null })).Test).toBe('No test: proposed before tests were required');
     expect(asMap(nodeProp({ test: { id: 4, status: 'missing' } })).Test).toBe('#4 is no longer kept');
   });
@@ -339,5 +344,118 @@ describe('sameData', () => {
     expect(sameData([prop(1)], [prop(1)])).toBe(true);
     expect(sameData([prop(1)], [prop(1, { error: 'x' })])).toBe(false);
     expect(sameData([prop(1)], [])).toBe(false);
+  });
+});
+
+describe('fix round 2', () => {
+  const asMap = (p: Proposal, ctx?: Parameters<typeof facts>[1]) =>
+    Object.fromEntries(facts(p, ctx).map((f) => [f.label, f.value]));
+  const conflict = (existing: object, over: object = {}) => ({
+    id: 's',
+    title: 'S',
+    state: 'conflict' as const,
+    provider: 'runpod',
+    provider_kind: 'runpod' as const,
+    existing,
+    ...over,
+  });
+
+  it('leaves a conflicting service whose existing entry uses a provider to the desktop', () => {
+    const p = nodeProp({ services: [conflict({ provider: 'acme', price: 1, charge: 'hour' })] });
+    expect(actions(rowOf(p), p)).toMatchObject({ approve: false, reject: true, note: 'Decide this one on the desktop' });
+  });
+
+  it('allows a conflicting service whose existing entry has no provider', () => {
+    const p = nodeProp({ services: [conflict({ price: 1, charge: 'hour', key: 'K' }, { provider: null, provider_kind: null })] });
+    expect(actions(rowOf(p), p).approve).toBe(true);
+    expect(asMap(p).Secrets).toContain('K (service s)');
+  });
+
+  it('shows limits as now → proposed', () => {
+    expect(asMap(prop(1), { limits: { budget_usd: 2, ceiling_usd: null } })).toMatchObject({
+      Budget: '$2.00 → $5.00',
+      Ceiling: 'none → $10.00',
+    });
+    expect(asMap(prop(1))).toMatchObject({ Budget: '$5.00' });
+  });
+
+  it('withholds Approve on limits until the current limits are read', () => {
+    const p = prop(1);
+    const note = 'Could not read the current limits: pull to try again';
+    expect(actions(rowOf(p), p)).toEqual({ approve: false, reject: true, note });
+    expect(actions(rowOf(p), p, { limits: null })).toEqual({ approve: false, reject: true, note });
+    expect(actions(rowOf(p), p, { limits: LIMITS }).approve).toBe(true);
+  });
+
+  const full = {
+    id: 9,
+    status: 'passed',
+    inputs: { q: 'hi' },
+    expected: { out: { equals: 1 }, txt: { contains: 'a' }, '(sites)': { present: true } },
+    checks: [
+      { output: 'out', expected: { equals: 1 }, actual: 1, ok: true },
+      { output: 'txt', expected: { contains: 'a' }, actual: 'zzz', ok: false, note: 'no a' },
+      { output: '(sites)', expected: {}, actual: ['evil.example'], ok: false },
+    ],
+    reached: [{ host: 'api.example', connections: 2, bytes_up: 9, bytes_down: 2048, refused: 1 }, { host: 'evil.example', refused: 3 }],
+    granted: null,
+    written: { out: [{ name: 'a.txt', size: 10 }, { more: 4 }] },
+    log: 'line one',
+    cost: 0.25,
+  };
+
+  it('shows what the test did', () => {
+    const p = nodeProp({ test: full as never });
+    const m = asMap(p);
+    expect(m.Test).toBe('#9: Passed: 1/2 outputs as expected');
+    expect(m['Test checks']).toBe('out: equals 1: matched\ntxt: contains "a": did not match (no a)');
+    expect(m['Test reached']).toBe(
+      'api.example 2 connections, up 9 B, down 2.0 KB (refused 1 time)\nevil.example refused 3 times ✗ unexpected',
+    );
+    expect(m['Test wrote']).toBe('out: a.txt 10 B, and 4 more');
+    expect(m['Test cost']).toBe('$0.25');
+    const d = detail(p);
+    expect(d.code.map((c) => c.label)).toEqual(expect.arrayContaining(['Test inputs', 'Test outputs', 'Test log']));
+    expect(d.code.find((c) => c.label === 'Test inputs')?.text).toBe(JSON.stringify({ q: 'hi' }, null, 2));
+    expect(d.code.find((c) => c.label === 'Test outputs')?.text).toContain('out: 1');
+    expect(d.code.find((c) => c.label === 'Test log')?.text).toBe('line one');
+  });
+
+  it('says sites were not recorded', () => {
+    expect(asMap(nodeProp({ test: { id: 1, status: 'passed', reached: null } as never }))['Test reached']).toBe(
+      'not recorded: approved network',
+    );
+    expect(asMap(nodeProp({ test: { id: 1, status: 'passed', reached: [] } as never }))['Test reached']).toBe('no sites reached');
+  });
+
+  it('shows the error of a test that did not finish', () => {
+    expect(asMap(nodeProp({ test: { id: 1, status: 'error', error: 'boom' } as never })).Test).toBe('#1: Error: boom');
+  });
+
+  it('withholds Approve on a node whose test was not read', () => {
+    const p = nodeProp({ test: undefined });
+    expect(actions(rowOf(p), p)).toEqual({
+      approve: false,
+      reject: true,
+      note: 'Could not read the test: pull to try again',
+    });
+  });
+
+  it('testDetail is empty when the proposal carries no test field', () => {
+    expect(testDetail(nodeProp({ test: undefined }))).toEqual({ facts: [], code: [] });
+  });
+
+  it('leaves a proposal with a too long reason to the desktop', () => {
+    const p = nodeProp({}, { why: 'w'.repeat(MAX_TEXT + 1) });
+    expect(actions(rowOf(p), p)).toMatchObject({ approve: false, reject: true });
+  });
+
+  it('leaves a proposal with a too long fact or test text to the desktop', () => {
+    const big = 'x'.repeat(MAX_TEXT + 1);
+    const a = nodeProp({ test: { id: 1, status: 'passed', log: big } as never });
+    expect(actions(rowOf(a), a).approve).toBe(false);
+    const g = prop(1, { kind: 'group', body: { nodes: [big], title: 'T' } });
+    expect(actions(rowOf(g), g).approve).toBe(false);
+    expect(CUT_LINE).toContain('cut here');
   });
 });

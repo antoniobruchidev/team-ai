@@ -1,6 +1,17 @@
 import { ApiError } from './api';
 import { isCut } from './markdown';
 
+export interface Limits {
+  budget_usd: number | null;
+  ceiling_usd: number | null;
+}
+
+/** What a proposal's facts and actions may depend on besides the proposal itself. */
+export interface Context {
+  /** The workflow's limits now (a limits proposal): undefined while loading, null when they could not be read. */
+  limits?: Limits | null;
+}
+
 // Shapes copied from the web app's `Proposal` and `Review` (frontend/src/types.ts), reduced to the
 // fields this screen reads.
 export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'failed';
@@ -49,7 +60,47 @@ export interface Proposal {
   registry_name?: string;
   not_applied?: string;
   services?: ProposalService[];
-  test?: { id: number; status: string } | null;
+  test?: ProposalTest | null;
+}
+
+export interface TestRule {
+  equals?: unknown;
+  contains?: string;
+  matches?: string;
+  present?: boolean;
+  schema?: Record<string, unknown>;
+}
+
+export interface TestCheck {
+  output: string;
+  expected: TestRule;
+  actual?: unknown;
+  ok: boolean;
+  note?: string;
+}
+
+export interface TestReached {
+  host: string;
+  connections?: number;
+  bytes_up?: number;
+  bytes_down?: number;
+  refused?: number;
+}
+
+/** The test a node proposal carries (copied from the web's `ProposalTest`). */
+export interface ProposalTest {
+  id: number;
+  status: string;
+  inputs?: Record<string, unknown>;
+  expected?: Record<string, TestRule>;
+  checks?: TestCheck[] | null;
+  outputs?: Record<string, unknown> | null;
+  reached?: TestReached[] | null;
+  granted?: { lan: boolean; host_ports: number[] } | null;
+  written?: Record<string, ({ name: string; size: number } | { more: number })[]>;
+  log?: string | null;
+  cost?: number | null;
+  error?: string | null;
 }
 
 export interface ServiceFields {
@@ -276,7 +327,7 @@ export interface Fact {
 }
 
 /** What the detail view shows of one proposal, as plain data: the web's labels and wording. */
-export function facts(p: Proposal): Fact[] {
+export function facts(p: Proposal, ctx: Context = {}): Fact[] {
   const b = p.body ?? {};
   const out: Fact[] = [
     { label: 'Workflow', value: p.workflow_slug },
@@ -285,8 +336,8 @@ export function facts(p: Proposal): Fact[] {
   const add = (label: string, value: string) => out.push({ label, value });
   switch (p.kind) {
     case 'limits':
-      add('Budget', money(b.budget_usd));
-      add('Ceiling', money(b.ceiling_usd));
+      add('Budget', `${ctx.limits ? `${money(ctx.limits.budget_usd)} → ` : ''}${money(b.budget_usd)}`);
+      add('Ceiling', `${ctx.limits ? `${money(ctx.limits.ceiling_usd)} → ` : ''}${money(b.ceiling_usd)}`);
       break;
     case 'registry': {
       const assign = Object.entries(b.assign ?? {});
@@ -352,10 +403,7 @@ export function facts(p: Proposal): Fact[] {
       const net = spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkOfTexts(p.code);
       if (net.length) add('Network', net.join('\n'));
       if (services.length) add('Services', services.map(serviceLine).join('\n'));
-      if (p.kind === 'node' && p.test !== undefined) {
-        const t = p.test;
-        add('Test', t === null ? 'No test: proposed before tests were required' : t.status === 'missing' ? `#${t.id} is no longer kept` : `#${t.id}: ${t.status}`);
-      }
+      if (p.kind === 'node') out.push(...testDetail(p).facts);
       if (b.replaces != null) add('Diff', 'The full diff is on the desktop');
       break;
     }
@@ -363,6 +411,104 @@ export function facts(p: Proposal): Fact[] {
       break;
   }
   if (p.error) add('Error', p.error);
+  return out;
+}
+
+const json = (v: unknown) => JSON.stringify(v, null, 2) ?? 'undefined';
+const oneLine = (v: unknown) => JSON.stringify(v) ?? 'undefined';
+
+function ruleText(r: TestRule): string {
+  if ('equals' in r) return `equals ${oneLine(r.equals)}`;
+  if (r.contains !== undefined) return `contains ${oneLine(r.contains)}`;
+  if (r.matches !== undefined) return `matches ${r.matches}`;
+  if (r.schema !== undefined) return `schema ${oneLine(r.schema)}`;
+  return r.present === false ? 'absent' : 'present';
+}
+
+const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+const times = (n: number) => `refused ${n} ${n === 1 ? 'time' : 'times'}`;
+
+function siteText(r: TestReached): string {
+  const refused = r.refused ?? 0;
+  if (!r.connections) return refused ? times(refused) : 'no connections';
+  const used = `${r.connections} connections, up ${bytes(r.bytes_up ?? 0)}, down ${bytes(r.bytes_down ?? 0)}`;
+  return refused ? `${used} (${times(refused)})` : used;
+}
+
+/** What the web's `TestResults` shows of a node proposal's test: status, checks, sites reached,
+ * what it wrote, cost; inputs, outputs and log as code. */
+export function testDetail(p: Proposal): { facts: Fact[]; code: { label: string; text: string }[] } {
+  const t = p.test;
+  const out: { facts: Fact[]; code: { label: string; text: string }[] } = { facts: [], code: [] };
+  if (p.kind !== 'node' || t === undefined) return out;
+  const add = (label: string, value: string) => out.facts.push({ label, value });
+  if (t === null) {
+    add('Test', 'No test: proposed before tests were required');
+    return out;
+  }
+  if (t.status === 'missing') {
+    add('Test', `#${t.id} is no longer kept`);
+    return out;
+  }
+  const checks = t.checks ?? [];
+  const byOutput = new Map(checks.map((c) => [c.output, c]));
+  const outputs = Object.entries(t.expected ?? {}).filter(([name]) => name !== '(sites)');
+  const matched = outputs.filter(([name]) => byOutput.get(name)?.ok).length;
+  const unexpected = new Set(
+    ((byOutput.get('(sites)')?.actual as unknown[] | undefined) ?? []).filter((h): h is string => typeof h === 'string'),
+  );
+  const line =
+    t.status === 'passed'
+      ? `Passed: ${matched}/${outputs.length} outputs as expected`
+      : t.status === 'failed'
+        ? `Failed: ${matched}/${outputs.length}`
+        : t.status === 'error'
+          ? `Error: ${t.error ?? 'the test did not finish'}`
+          : `${t.status.charAt(0).toUpperCase()}${t.status.slice(1)}`;
+  add('Test', `#${t.id}: ${line}`);
+  if (outputs.length) {
+    add(
+      'Test checks',
+      outputs
+        .map(([name, rule]) => {
+          const c = byOutput.get(name);
+          return `${name}: ${ruleText(rule)}: ${c ? (c.ok ? 'matched' : 'did not match') : 'not checked'}${c?.note ? ` (${c.note})` : ''}`;
+        })
+        .join('\n'),
+    );
+  }
+  if (t.status === 'passed' || t.status === 'failed') {
+    const reached = t.reached;
+    add(
+      'Test reached',
+      reached == null
+        ? t.granted
+          ? "not recorded: home network or this machine's ports granted"
+          : 'not recorded: approved network'
+        : reached.length === 0
+          ? 'no sites reached'
+          : reached.map((r) => `${r.host} ${siteText(r)}${unexpected.has(r.host) ? ' ✗ unexpected' : ''}`).join('\n'),
+    );
+  }
+  const written = Object.entries(t.written ?? {});
+  if (written.length) {
+    add(
+      'Test wrote',
+      written
+        .map(([port, files]) =>
+          `${port}: ${files.length ? files.map((f) => ('more' in f ? `and ${f.more} more` : `${f.name} ${bytes(f.size)}`)).join(', ') : 'nothing written'}`,
+        )
+        .join('\n'),
+    );
+  }
+  if (t.cost != null) add('Test cost', dollars(t.cost));
+  if (t.inputs !== undefined) out.code.push({ label: 'Test inputs', text: json(t.inputs) });
+  const actual = outputs.flatMap(([name]) => {
+    const c = byOutput.get(name);
+    return c ? [`${name}: ${typeof c.actual === 'string' ? c.actual : oneLine(c.actual)}`] : [];
+  });
+  if (actual.length) out.code.push({ label: 'Test outputs', text: actual.join('\n') });
+  if (t.log) out.code.push({ label: 'Test log', text: t.log });
   return out;
 }
 
@@ -375,7 +521,7 @@ export interface Detail {
 }
 
 /** What the detail view shows of one proposal. */
-export function detail(p: Proposal): Detail {
+export function detail(p: Proposal, ctx: Context = {}): Detail {
   const b = p.body ?? {};
   const markdown: string[] = [];
   const code: Detail['code'] = [];
@@ -387,26 +533,31 @@ export function detail(p: Proposal): Detail {
   }
   if (b.spec?.code) code.push({ label: 'Code', text: b.spec.code });
   (p.code ?? []).forEach((text, i, all) => code.push({ label: all.length > 1 ? `Code ${i + 1}` : 'Code', text }));
-  return { facts: facts(p), markdown, code };
+  code.push(...testDetail(p).code);
+  return { facts: facts(p, ctx), markdown, code };
 }
 
 export const DESKTOP_NOTE = 'Decide this one on the desktop';
 export const UNCHECKED_NOTE = 'Could not check the reviewer: pull to try again';
 const SHOWN_IN_FULL = new Set(['code', 'node', 'limits', 'registry', 'sites', 'group', 'service_stop', 'box_agent', 'profile']);
 
+/** A service whose key names the phone cannot read. A conflicting service runs on the existing
+ * entry, whose provider kind is Settings' to say, so any provider there counts. */
+const needsCatalogue = (s: ProposalService): boolean => {
+  if (s.state === 'conflict') return !!(s.existing ?? s).provider;
+  return !!s.provider && s.provider_kind !== 'runpod';
+};
+
 /** Whether the phone shows everything the owner needs to decide this proposal. */
 function shownInFull(p: Proposal): boolean {
+  if (p.kind === 'node' && p.test === undefined) return false;
   if (!SHOWN_IN_FULL.has(p.kind)) return false;
   const b = p.body ?? {};
   if (b.new_providers && Object.keys(b.new_providers).length) return false;
   // A provider's key names come from Settings, which the phone does not read: RunPod's key is TeamAI's own.
-  const needsCatalogue = (p.services ?? []).some((s) => {
-    const f = s.state === 'conflict' ? (s.existing ?? s) : s;
-    return !!f.provider && s.provider_kind !== 'runpod';
-  });
-  if (needsCatalogue) return false;
+  if ((p.services ?? []).some(needsCatalogue)) return false;
   const d = detail(p);
-  return !d.markdown.some(isCut) && !d.code.some((c) => isCut(c.text));
+  return !d.markdown.some(isCut) && !d.code.some((c) => isCut(c.text)) && !d.facts.some((f) => isCut(f.value));
 }
 
 export interface Actions {
@@ -417,12 +568,16 @@ export interface Actions {
 
 /** What the owner may do with a proposal from the phone. Nothing is decided blind: not while the
  * reviewer may hold it, and Approve only for what the detail shows in full. */
-export function actions(row: Row | null, proposal: Proposal | null): Actions {
+export function actions(row: Row | null, proposal: Proposal | null, ctx: Context = {}): Actions {
   const none = (note: string | null): Actions => ({ approve: false, reject: false, note });
   if (!row || !proposal) return none(null);
   if (!row.checked) return none(UNCHECKED_NOTE);
   if (row.state === 'held') return none(row.heldText);
   if (proposal.status !== 'pending') return none(null);
+  if (proposal.kind === 'node' && proposal.test === undefined) return { approve: false, reject: true, note: 'Could not read the test: pull to try again' };
+  if (proposal.kind === 'limits' && !ctx.limits) {
+    return { approve: false, reject: true, note: 'Could not read the current limits: pull to try again' };
+  }
   if (!shownInFull(proposal)) return { approve: false, reject: true, note: DESKTOP_NOTE };
   return { approve: true, reject: true, note: null };
 }

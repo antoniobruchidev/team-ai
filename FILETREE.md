@@ -1250,7 +1250,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:b1ff341c-->
 - `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
-- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:f3d0cfa6-->
+- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:9cc19a40-->
 - `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
 - `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:edb3466f-->
@@ -1284,16 +1284,16 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
 - `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
-- `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:213d229e-->
-- `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:3c809b1b-->
+- `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:4d72e74d-->
+- `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
 - `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
 - `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
 - `operatorPane.test.ts` — Tests the pane state and the answered-menu hiding rule. <!--hash:c9f85046-->
 - `operatorPane.ts` — Pure decisions for the Operator screen: which state the pane is in and which menu to offer. <!--hash:6a466f4c-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
-- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:33921d2d-->
-- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:0fe1928b-->
+- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:849fb05e-->
+- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:e13f2c67-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->

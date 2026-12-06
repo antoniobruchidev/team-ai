@@ -1,4 +1,4 @@
-import { blocks, blocksOf, isCut, type Block, type Span } from './markdown';
+import { blocks, blocksOf, clip, isCut, type Block, type Span } from './markdown';
 
 const spansText = (s: Span[]) => s.map((x) => x.text).join('');
 
@@ -129,6 +129,19 @@ describe('the input cap', () => {
   it('reports whether text would be cut', () => {
     expect(isCut('x'.repeat(20_000))).toBe(false);
     expect(isCut('x'.repeat(20_001))).toBe(true);
+  });
+
+  it('clips a value to what is drawn, with the cut line', () => {
+    expect(clip('short')).toBe('short');
+    const out = clip('y'.repeat(30_000));
+    expect(out.startsWith('y'.repeat(20_000))).toBe(true);
+    expect(out.endsWith('… cut here; the rest is on the desktop')).toBe(true);
+    expect(out.length).toBeLessThan(20_100);
+  });
+
+  it('does not keep a huge text in the memo', () => {
+    const big = 'z'.repeat(1_000_000) + 'q';
+    expect(blocksOf(big)).toBe(blocksOf('z'.repeat(1_000_000) + 'r'));
   });
 
   it('keeps the same blocks for the same text', () => {

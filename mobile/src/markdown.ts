@@ -170,15 +170,20 @@ export function blocks(text: string): Block[] {
   return out;
 }
 
+/** A value as it is drawn: its first `MAX_TEXT` characters, then the cut line. */
+export const clip = (text: string): string => (isCut(text) ? `${text.slice(0, MAX_TEXT)}\n${CUT_LINE}` : text);
+
 const memo = new Map<string, Block[]>();
 const MEMO_MAX = 50;
 
 /** `blocks`, remembered for the same text so a re-render does not parse it again. */
 export function blocksOf(text: string): Block[] {
-  const hit = memo.get(text);
+  // Keyed on what is parsed, so a huge text is not held in memory.
+  const key = isCut(text) ? text.slice(0, MAX_TEXT) : text;
+  const hit = memo.get(key);
   if (hit) return hit;
   const out = blocks(text);
   if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value as string);
-  memo.set(text, out);
+  memo.set(key, out);
   return out;
 }
