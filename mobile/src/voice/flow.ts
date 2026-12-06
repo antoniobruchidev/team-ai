@@ -126,8 +126,10 @@ export function voiceMessage(e: unknown, stage: Stage): string {
   const status = statusOf(e);
   const own = e instanceof Error && e.message ? sentence(e.message) : null;
   if (status === null) {
-    if (e instanceof TypeError) return MESSAGES.cannotReach; // fetch's "Network request failed"
-    return own ?? (stage === 'record' ? MESSAGES.nothingRecorded : MESSAGES.couldNotTranscribe);
+    // No status after the recording stage means the request never got an answer. The phone's own
+    // failures are VoiceErrors, and the fetch in use throws its own error class, not a TypeError.
+    if (stage !== 'record' || e instanceof TypeError) return MESSAGES.cannotReach;
+    return own ?? MESSAGES.nothingRecorded;
   }
   if (stage === 'transcribe' || stage === 'record') {
     if (status === 409) return MESSAGES.stillWorking;

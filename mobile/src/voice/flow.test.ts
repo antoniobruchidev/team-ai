@@ -584,3 +584,14 @@ describe('the error line', () => {
     expect(flow.get().kind).toBe('recording');
   });
 });
+
+describe('voiceMessage without an answer', () => {
+  class FetchError extends Error {}
+  it.each(['transcribe', 'operator', 'super'] as const)('says TeamAI cannot be reached at the %s stage, whatever the error class', (stage) => {
+    expect(voiceMessage(new FetchError('fetch failed: Network request failed'), stage)).toBe('Cannot reach TeamAI');
+    expect(voiceMessage(new TypeError('Network request failed'), stage)).toBe('Cannot reach TeamAI');
+  });
+  it('keeps a recording failure as its own sentence', () => {
+    expect(voiceMessage(new Error('the recorder stopped'), 'record')).toBe('The recorder stopped');
+  });
+});

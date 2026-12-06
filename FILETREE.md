@@ -1359,8 +1359,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:6d335b34-->
 - `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:1b140de6-->
-- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:18a5a65c-->
-- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:f64cb5e5-->
+- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:21213c5a-->
+- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:d560ddbd-->
 - `recordTap.test.ts` — Tests for the record tap and review target decisions. <!--hash:5c343fd9-->
 - `recordTap.ts` — Record-button tap decision (a tap during recording always stops) and which target the review sheet shows. <!--hash:1d3c6216-->
 - `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:71d09a71-->
