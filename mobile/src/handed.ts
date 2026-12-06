@@ -208,7 +208,7 @@ function withoutTags(html: string): string {
 
 /** A doctype at the very start of the page: after at most one byte-order mark and HTML whitespace only
  * (not JavaScript's wider `\s`, which takes characters the parser treats as text). */
-const LEADING_DOCTYPE = /^﻿?[\t\n\f\r ]*<!doctype[^>]*>/i;
+const LEADING_DOCTYPE = /^\uFEFF?[\t\n\f\r ]*<!doctype[^>]*>/i;
 
 /** The page behind our own doctype and head: policy, dns-prefetch off, charset, viewport. Nothing of the
  * page ever comes before them, so the parser always puts our policy in the head; only a doctype at the

@@ -1291,7 +1291,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
 - `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:e0cdc5b7-->
-- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:24d2f803-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:004764d5-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
