@@ -22,7 +22,7 @@ from app.config import REPO, Settings
 from app.nodes.builtin.operator import SUPER
 from app.operator import files
 from app.operator.agents import server_proc
-from app.operator.agents.claude_code import UMASK, _asks_channel_confirmation
+from app.operator.agents.claude_code import UMASK, _asks_channel_confirmation, paste_bytes
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
 from app.superop.key import KEY
@@ -122,6 +122,7 @@ class SuperService:
         self.inbox_bus = Bus()
         self._session: _Session | None = None
         self._lock = asyncio.Lock()
+        self._say_lock = asyncio.Lock()  # one text at a time: a paste, its pause and its Enter
         # Awaited once whenever a session ends: the owner's stop, shutdown, or the process dying.
         self.on_stopped: Callable[[], Awaitable[None]] | None = None
 
@@ -258,6 +259,20 @@ class SuperService:
             s.stopping = True
             await s.proc.terminate(STOP_GRACE_S)
             await self._reap()
+
+    async def say(self, text: str) -> None:
+        """The owner's text typed into the live session as Claude Code's paste, then Enter. A second
+        text waits for the first's Enter. RuntimeError when no session is live, or it ended mid-text."""
+        async with self._say_lock:
+            s = self._live()
+            if s is None:
+                raise RuntimeError("the super-operator is not running")
+            s.proc.write(paste_bytes(text))
+            # Claude Code can read an Enter in the same chunk as a paste as part of the paste.
+            await asyncio.sleep(0.15)
+            if self._live() is not s:
+                raise RuntimeError("the super-operator is not running")
+            s.proc.write(b"\r")
 
     async def shutdown(self) -> None:
         await self.stop()

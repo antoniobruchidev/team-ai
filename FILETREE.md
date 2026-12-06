@@ -201,7 +201,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:ab2c1c0a-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
 - `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:248a5cc9-->
-- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:27a2d3dd-->
+- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:fc79506c-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
@@ -457,7 +457,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reviewer.py` — Launches a fresh headless Claude Code session as the reviewer on the owner's subscription and reads its verdict. <!--hash:45614b57-->
 - `reviews.py` — The dogs-out switch: holds approval requests of edit workflows, applies the money rule and the reviewer's verdict. <!--hash:96a0be11-->
 - `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
-- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:ee117df1-->
+- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:77d78e9c-->
 
 ## backend/app/voice/
 
@@ -538,6 +538,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:34f1e079-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
+- `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs and text, and the output-only terminal. <!--hash:284a50cb-->
 - `test_telegram_api.py` — Tests the Telegram settings API: saving and removing the bot token and refusing operator access. <!--hash:bc3ee4bd-->
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
