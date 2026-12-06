@@ -1247,14 +1247,22 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/
 
-- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:b1ff341c-->
-- `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:65f345e7-->
+- `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:44f4fd98-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
 - `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:9cc19a40-->
 - `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
 - `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:0572a25d-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
+
+## mobile/app/file/[slug]/
+
+- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off and no navigation. <!--hash:20332611-->
+
+## mobile/app/shell/
+
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:3fbf984d-->
 
 ## mobile/scripts/
 
@@ -1270,8 +1278,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
 - `UnlockSheet.tsx` — Modal asking for the shell password with Unlock and Cancel, mounted once in the signed-in layout. <!--hash:f9c47f21-->
-- `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:2316f9a4-->
-- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:e77048e2-->
+- `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:cd0717b2-->
+- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, and raw bodies for handed files. <!--hash:d762703c-->
 - `authSignal.test.ts` — Tests which failures send the app back through the gate. <!--hash:7ccfcb59-->
 - `authSignal.ts` — Tells the root layout to re-check the session when a poll fails with 401 or a device pending/denied 403. <!--hash:dab2aadf-->
 - `base64.test.ts` — Tests base64 against the standard encoding and round trips arbitrary bytes. <!--hash:11ef848a-->
@@ -1280,6 +1288,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
+- `handed.test.ts` — Tests the merged list, command text keeping, key bytes, UTF-8, viewer choice, size limit, HTML policy and shell screen states. <!--hash:935fe6d2-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, key bytes, viewer kind, HTML policy and what the shell screen shows. <!--hash:a412b731-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->

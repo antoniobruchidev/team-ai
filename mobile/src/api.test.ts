@@ -1,4 +1,4 @@
-import { ApiError, api, socketUrl, userAgent } from './api';
+import { ApiError, api, apiRaw, socketUrl, userAgent } from './api';
 import { clearSession, saveSession } from './session';
 import { setUnlock } from './unlockToken';
 
@@ -140,4 +140,41 @@ describe('socketUrl', () => {
 it('joins the problems of a refusal into its message', async () => {
   reply(422, { detail: { problems: ['no key', 'no server'] } });
   await expect(api('/api/x')).rejects.toMatchObject({ status: 422, message: 'no key; no server', code: null });
+});
+
+describe('apiRaw', () => {
+  it('sends the same headers as api, with the unlock when asked and held, and returns the response', async () => {
+    setUnlock('u1');
+    const res = { ok: true, status: 200, headers: { get: () => 'image/png' }, text: async () => 'x' };
+    global.fetch = jest.fn().mockResolvedValue(res) as never;
+    expect(await apiRaw('/api/workflows/wf/files/1', { unlock: true })).toBe(res);
+    expect(lastUrl()).toBe('https://100.64.0.1:7443/api/workflows/wf/files/1');
+    expect(lastInit().method).toBe('GET');
+    expect(lastInit().credentials).toBe('omit');
+    expect(lastInit().headers).toEqual({
+      'User-Agent': 'TeamAI-App/1.2.3 (Android)',
+      Authorization: 'Bearer tok',
+      Cookie: 'harness_device=dev1',
+      'X-Shell-Unlock': 'u1',
+    });
+  });
+
+  it('sends no unlock unless asked', async () => {
+    setUnlock('u1');
+    reply(200);
+    await apiRaw('/x');
+    expect(lastInit().headers).not.toHaveProperty('X-Shell-Unlock');
+  });
+
+  it('turns a refusal into ApiError like api', async () => {
+    reply(404, { detail: 'file not found' });
+    await expect(apiRaw('/x')).rejects.toMatchObject({ status: 404, message: 'file not found' });
+  });
+
+  it('fails as signed out when there is no session', async () => {
+    await clearSession();
+    reply(200);
+    await expect(apiRaw('/x')).rejects.toMatchObject({ status: 401 });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 });

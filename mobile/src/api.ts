@@ -93,3 +93,20 @@ export function socketUrl(
     headers: { 'User-Agent': userAgent(), ...deviceCookie(session.device) },
   };
 }
+
+/** A GET whose body is not JSON (a handed file's text or bytes): the same headers and refusals as `api`,
+ * and the response itself, so the caller reads `text()` or `arrayBuffer()` and the Content-Type. */
+export async function apiRaw(path: string, init: { unlock?: boolean } = {}): Promise<Response> {
+  const session = await loadSession();
+  if (!session) throw new ApiError(401, null, 'Not signed in');
+  const headers: Record<string, string> = {
+    'User-Agent': userAgent(),
+    Authorization: `Bearer ${session.token}`,
+    ...deviceCookie(session.device),
+  };
+  const unlock = getUnlock();
+  if (init.unlock && unlock) headers['X-Shell-Unlock'] = unlock;
+  const res = await fetch(`${session.base}${path}`, { method: 'GET', headers, credentials: 'omit' });
+  if (!res.ok) throw await errorFrom(res);
+  return res;
+}

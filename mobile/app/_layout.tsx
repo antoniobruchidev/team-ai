@@ -55,6 +55,8 @@ export default function RootLayout() {
             <Stack.Screen name="proposals" />
             <Stack.Screen name="tickets" />
             <Stack.Screen name="files" />
+            <Stack.Screen name="file/[slug]/[id]" />
+            <Stack.Screen name="shell/[id]" />
             <Stack.Screen name="settings" />
           </Stack.Protected>
         </Stack>

@@ -1,0 +1,194 @@
+// What an agent handed the owner: files to look at and shell commands to run. Pure decisions only;
+// the screens are app/files.tsx, app/file/[slug]/[id].tsx and app/shell/[id].tsx.
+
+/** Copied from the web app's HandedFile (frontend/src/store/handed.ts). */
+export interface HandedFile {
+  id: string;
+  title: string;
+  path: string;
+  kind: 'md' | 'text' | 'html' | 'image';
+  size: number;
+  handed_at: number;
+}
+
+/** Copied from the web app's shell store (frontend/src/store/shell.ts). */
+export type HandoffState = 'waiting' | 'running' | 'exited' | 'cancelled' | 'closed' | 'expired';
+
+/** A command an agent handed over. A device without the unlock gets `command`, `reason`, `cwd` and
+ * `tail` as null, and `locked: true`. */
+export interface Handoff {
+  id: string;
+  slug: string;
+  command: string | null;
+  reason: string | null;
+  cwd: string | null;
+  state: HandoffState;
+  exit: number | null;
+  created_at: number;
+  tail?: string | null;
+  locked?: boolean;
+}
+
+export type Item = {
+  kind: 'file' | 'command';
+  from: 'operator' | 'super';
+  id: string;
+  title: string;
+  /** Seconds since the epoch: when it was handed. */
+  at: number;
+  /** A command's state; files have none. */
+  state?: HandoffState;
+};
+
+export const LOCKED_TITLE = 'A command (unlock to see it)';
+
+const isFile = (f: unknown): f is HandedFile =>
+  !!f && typeof f === 'object' && typeof (f as HandedFile).id === 'string' && typeof (f as HandedFile).handed_at === 'number';
+
+const isHandoff = (h: unknown): h is Handoff =>
+  !!h && typeof h === 'object' && typeof (h as Handoff).id === 'string' && typeof (h as Handoff).created_at === 'number';
+
+const list = <T>(v: unknown, ok: (x: unknown) => x is T): T[] => (Array.isArray(v) ? v.filter(ok) : []);
+
+const fileItem = (from: Item['from']) => (f: HandedFile): Item => ({
+  kind: 'file',
+  from,
+  id: f.id,
+  title: typeof f.title === 'string' && f.title ? f.title : f.path,
+  at: f.handed_at,
+});
+
+const commandItem = (from: Item['from']) => (h: Handoff): Item => ({
+  kind: 'command',
+  from,
+  id: h.id,
+  title: typeof h.command === 'string' && h.command ? h.command : LOCKED_TITLE,
+  at: h.created_at,
+  state: h.state,
+});
+
+/** The chosen workflow's and the super-operator's files and commands, newest first. */
+export function merged(files: HandedFile[], commands: Handoff[], superFiles: HandedFile[], superCommands: Handoff[]): Item[] {
+  return [
+    ...list(files, isFile).map(fileItem('operator')),
+    ...list(commands, isHandoff).map(commandItem('operator')),
+    ...list(superFiles, isFile).map(fileItem('super')),
+    ...list(superCommands, isHandoff).map(commandItem('super')),
+  ].sort((a, b) => b.at - a.at);
+}
+
+const stripped = (h: Handoff): Handoff => ({ ...h, command: null, reason: null, cwd: null, tail: null, locked: true });
+
+/** The commands as they may be shown: without their text once no unlock is held. */
+export function visible(commands: Handoff[], held: boolean): Handoff[] {
+  return held ? commands : commands.map(stripped);
+}
+
+/** A list read without the unlock (a timer tick, which must not keep the unlock alive) keeps the text an
+ * earlier read with the unlock learnt, while an unlock is still held; the state is always the new one. */
+export function keepKnown(next: Handoff[], prev: Handoff[], held: boolean): Handoff[] {
+  if (!held) return next;
+  return next.map((h) => {
+    if (h.command !== null) return h;
+    const known = prev.find((p) => p.id === h.id && p.command !== null);
+    if (!known) return h;
+    const { locked: _locked, ...rest } = h;
+    return { ...rest, command: known.command, reason: known.reason, cwd: known.cwd, tail: h.tail ?? known.tail ?? null };
+  });
+}
+
+export type KeyName = 'Enter' | 'Ctrl-C' | 'Tab' | 'Up' | 'Down' | 'Left' | 'Right';
+
+/** The bytes for each key of the key row: what xterm (the web's terminal) sends in its normal mode. */
+const KEYS: Record<KeyName, number[]> = {
+  Enter: [13],
+  'Ctrl-C': [3],
+  Tab: [9],
+  Up: [27, 91, 65],
+  Down: [27, 91, 66],
+  Right: [27, 91, 67],
+  Left: [27, 91, 68],
+};
+
+export const KEY_ROW: KeyName[] = ['Enter', 'Ctrl-C', 'Tab', 'Up', 'Down', 'Left', 'Right'];
+
+export const keyBytes = (name: KeyName): Uint8Array => Uint8Array.from(KEYS[name]);
+
+/** UTF-8 bytes of typed text. */
+export function utf8(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return Uint8Array.from(out);
+}
+
+export type Viewer = 'markdown' | 'text' | 'html' | 'image' | 'none';
+
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
+/** How a file is shown: by its kind, and an image only with a raster type the server names. */
+export function viewerFor(kind: HandedFile['kind'], mime: string | null): Viewer {
+  switch (kind) {
+    case 'md':
+      return 'markdown';
+    case 'text':
+      return 'text';
+    case 'html':
+      return 'html';
+    case 'image': {
+      const type = (mime ?? '').split(';')[0].trim().toLowerCase();
+      return IMAGE_TYPES.includes(type) ? 'image' : 'none';
+    }
+    default:
+      return 'none';
+  }
+}
+
+export const TEXT_MAX = 2 * 1024 * 1024;
+
+/** Text kinds over 2 MB are not drawn on the phone. */
+export const tooLarge = (kind: HandedFile['kind'], size: number): boolean => kind !== 'image' && size > TEXT_MAX;
+
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ` +
+  `img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`;
+
+/** The page with a policy meta as the first thing the parser sees: nothing from the network, no script.
+ * Only a leading doctype stays before it. A second policy in the page can only narrow this one. The
+ * web view's JavaScript switch is the real control; this stops images, styles and fonts loading. */
+export function withCsp(html: string): string {
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  const at = doctype ? doctype[0].length : 0;
+  return html.slice(0, at) + CSP + html.slice(at);
+}
+
+export type ShellBody = 'locked' | 'lapsed' | 'gone' | 'denied' | 'loading' | 'terminal';
+
+/** What the shell screen shows, and whether Run and the keys are offered. `state` is null until the
+ * command is read; `closedCode` is the terminal's final close code (4404 also when the read says it is gone);
+ * `ran` is whether Run was pressed here. Nothing but Run's one Enter can reach a waiting command. */
+export function shellView(a: {
+  held: boolean;
+  state: HandoffState | null;
+  closedCode: number | null;
+  ran: boolean;
+}): { body: ShellBody; run: boolean; keys: boolean } {
+  const only = (body: ShellBody) => ({ body, run: false, keys: false });
+  if (a.closedCode === 4404) return only('gone');
+  if (a.closedCode === 4403) return only('denied');
+  if (!a.held) return only(a.closedCode === 4423 ? 'lapsed' : 'locked');
+  if (a.state === null) return only('loading');
+  const waiting = a.state === 'waiting';
+  return { body: 'terminal', run: waiting && !a.ran, keys: a.state === 'running' || (waiting && a.ran) };
+}
