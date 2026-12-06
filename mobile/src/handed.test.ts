@@ -12,6 +12,7 @@ import {
   keyBytes,
   merged,
   shellView,
+  keyRowShown,
   sizeText,
   tooLarge,
   utf8,
@@ -334,6 +335,16 @@ describe('keepFailed', () => {
   });
   it('treats an answer that is not a list as failed', () => {
     expect(keepFailed(ok({} as unknown as number[]), [1], true)).toEqual([1]);
+  });
+});
+
+describe('keyRowShown', () => {
+  it('shows the key row while the command waits or runs', () => {
+    expect(keyRowShown('waiting')).toBe(true);
+    expect(keyRowShown('running')).toBe(true);
+  });
+  it('hides it once the command has ended, and before it is read', () => {
+    for (const state of ['exited', 'cancelled', 'closed', 'expired', null] as const) expect(keyRowShown(state)).toBe(false);
   });
 });
 

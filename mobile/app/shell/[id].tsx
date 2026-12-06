@@ -4,15 +4,15 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, ApiError } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { KEY_ROW, keyBytes, newestRead, safeParam, shellView, utf8, type Handoff, type KeyName, type StateRead } from '@/handed';
+import { KEY_ROW, keyBytes, keyRowShown, newestRead, safeParam, shellView, utf8, type Handoff, type KeyName, type StateRead } from '@/handed';
 import { keyboardBehavior } from '@/keyboardBehavior';
 import { latest } from '@/latest';
 import { startPolling } from '@/polling';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 import { TerminalView, type TerminalViewHandle } from '@/TerminalView';
 import { useUnlock } from '@/unlock';
 
-const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const STATE_POLL_MS = 3_000;
 /** The backend ignores an Enter that comes too soon after a viewer attached: Run waits this long after
  * the terminal first shows something. */
@@ -355,7 +355,7 @@ function ShellBody({ id, slug }: { id: string | null; slug: string | null }) {
             >
               <Text style={styles.buttonText}>{view.runEnabled ? 'Run' : 'Run (waiting for the terminal)'}</Text>
             </Pressable>
-          ) : (
+          ) : keyRowShown(detail.state) ? (
             <View style={styles.inputs}>
               <View style={styles.keys}>
                 {KEY_ROW.map((k) => (
@@ -394,7 +394,7 @@ function ShellBody({ id, slug }: { id: string | null; slug: string | null }) {
                 </Pressable>
               </View>
             </View>
-          )}
+          ) : null}
         </>
       )}
     </KeyboardAvoidingView>

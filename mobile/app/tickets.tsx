@@ -120,6 +120,8 @@ export default function TicketsScreen() {
 function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | null; onDone: () => void; reload: () => Promise<void> }) {
   const [full, setFull] = useState<Ticket | null>(null);
   const [error, setError] = useState('');
+  // The Return sheet's own send error: no other failure shows in it.
+  const [sheetError, setSheetError] = useState('');
   const [busy, setBusy] = useState(false);
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState('');
@@ -151,14 +153,17 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
+    // A return's failure shows in its sheet, which stays open; a dismiss's on the ticket.
+    const shown = path === 'return' ? setSheetError : setError;
     setError('');
+    setSheetError('');
     try {
       await api<Ticket>(`/api/tickets/${id}/${path}`, { method: 'POST', json });
       onDone();
       return true;
     } catch (e) {
       reportFailure(e);
-      setError(refusalText(e, 'decision'));
+      shown(refusalText(e, 'decision'));
       // It may have been dealt with elsewhere (409): look again at it and at the list.
       await Promise.all([fetchOne(), reload()]);
       return false;
@@ -230,7 +235,10 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
               accessibilityRole="button"
               accessibilityLabel="Return"
               disabled={busy}
-              onPress={() => setReturning(true)}
+              onPress={() => {
+                setSheetError('');
+                setReturning(true);
+              }}
               style={[styles.button, styles.primary, busy && styles.busy]}
             >
               <Text style={[styles.buttonText, { color: colors.bg }]}>Return</Text>
@@ -239,12 +247,12 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
         </View>
       )}
       <Text style={styles.muted}>More on the desktop</Text>
-      <Modal transparent animationType="fade" visible={returning} onRequestClose={() => setReturning(false)}>
+      <Modal transparent animationType="fade" visible={returning} onRequestClose={() => !busy && setReturning(false)}>
         <KeyboardAvoidingView style={styles.backdrop} behavior={keyboardBehavior(Platform.OS)}>
           <View style={styles.card}>
             <Text style={styles.itemTitle}>Return to the Operator</Text>
             <Text style={styles.muted}>Say what it should do about this.</Text>
-            {!!error && <Text style={styles.error}>{error}</Text>}
+            {!!sheetError && <Text style={styles.error}>{sheetError}</Text>}
             <TextInput
               style={styles.input}
               value={note}
@@ -258,7 +266,14 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
               textAlignVertical="top"
             />
             <View style={styles.row}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => setReturning(false)} style={styles.sheetButton}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                accessibilityState={{ disabled: busy }}
+                disabled={busy}
+                onPress={() => setReturning(false)}
+                style={[styles.sheetButton, busy && styles.busy]}
+              >
                 <Text style={styles.buttonText}>Cancel</Text>
               </Pressable>
               <Pressable

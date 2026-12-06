@@ -30,6 +30,13 @@
         }
       ],
       [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true,
+          "faceIDPermission": false
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "TeamAI uses the camera to scan the Connect phone code.",

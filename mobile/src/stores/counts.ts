@@ -74,8 +74,9 @@ export async function loadCounts(): Promise<void> {
     const [proposals, tickets, ...items] = await Promise.allSettled([
       api<unknown>('/api/proposals?status=pending'),
       api<unknown>('/api/tickets'),
-      ...slugs.map((s) => api<unknown>(`/api/workflows/${s}/files`)),
-      ...slugs.map((s) => api<unknown>(`/api/workflows/${s}/shell`)),
+      // The slugs are the server's own list's (or `super`); encoded all the same, like every path the app builds.
+      ...slugs.map((s) => api<unknown>(`/api/workflows/${encodeURIComponent(s)}/files`)),
+      ...slugs.map((s) => api<unknown>(`/api/workflows/${encodeURIComponent(s)}/shell`)),
     ]);
     const failed = [proposals, tickets, ...items].find((r) => r.status === 'rejected');
     if (failed) reportFailure((failed as PromiseRejectedResult).reason);

@@ -5,7 +5,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## (root)/
 
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:936cc27c-->
-- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:de849428-->
+- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:35d904f6-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
 - `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:953b0ec8-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
@@ -846,7 +846,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, and what stays on the desktop. <!--hash:f9f194b6-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, and what stays on the desktop. <!--hash:6e6c2f40-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:b87e1529-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -1240,32 +1240,32 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/
 
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:39151716-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, camera, microphone and speech permissions, router without sitemap, camera, audio and speech plugins. <!--hash:d4295937-->
-- `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:7084b6e1-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins. <!--hash:676a91ce-->
+- `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:2c2e6156-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:10aefc8c-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
 
 ## mobile/app/
 
 - `+native-intent.ts` — expo-router's hook for links from outside the app: a launching link opens the home screen, a link while running is dropped. <!--hash:fd76f68d-->
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:46f12b8a-->
-- `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:6d298251-->
-- `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
-- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:1a19e2ee-->
+- `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:0878adeb-->
+- `index.tsx` — Main screen: top bar, the chosen workflow's Operator and Super panes while shown, the voice review sheet and the red record button. <!--hash:e1c03415-->
+- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:e114653c-->
 - `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:a56d0bb1-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link, asking Connect to <host>? before pairing. <!--hash:31a05c07-->
-- `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:c498329f-->
+- `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:c78bbc35-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: looks every 3 s while pending, stays through network failures, Check again, Sign out. <!--hash:20afd55a-->
 
 ## mobile/app/file/[slug]/
 
-- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off, no navigation, reset if it navigates. <!--hash:da0ede06-->
+- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off, no navigation, reset if it navigates. <!--hash:6e358005-->
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:1eec0fe0-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:98323fbe-->
 
 ## mobile/scripts/
 
@@ -1274,12 +1274,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/
 
 - `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc, woken shortly after the menu appears; a tap posts the key once. <!--hash:773a6d57-->
-- `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:d1e66e15-->
+- `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
-- `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:b747f8cf-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:bb105054-->
-- `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:f02b75eb-->
+- `TopBar.tsx` — The app's top bar: workflow dropdown, Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:b7c42c61-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
 - `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:8be398fe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, per-request deadlines, reachability, size-capped raw bodies. <!--hash:62a1444e-->
@@ -1291,28 +1290,30 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `connectLink.ts` — Parses and checks the Connect phone link (http refused), words the connect question, and redeems its one-use pair code once. <!--hash:4525ece0-->
 - `gate.test.ts` — Tests gateOf, routeFor, gateAfter keeping the gate through network failures, waitingStep and waitingText. <!--hash:e417f659-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied, keeps the gate through network failures, picks the screen group and the waiting screen's step. <!--hash:a2bd4e32-->
-- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:fb058b85-->
-- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:ff5171db-->
+- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:b8dfd3a8-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:f156679f-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
 - `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
 - `linkIntent.test.ts` — Tests that an outside link opens only the home screen on launch and is dropped while the app runs. <!--hash:b51c6f63-->
 - `linkIntent.ts` — Pure rule for links from outside the app: home screen on a cold start, ignored while running, so no link opens a screen. <!--hash:691fbfc2-->
-- `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:4d72e74d-->
+- `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:fbffd526-->
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
 - `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
 - `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
+- `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
+- `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison and reconnect detection. <!--hash:8aaa5306-->
 - `operatorPane.ts` — Pure decisions for the Operator screen: pane state, which menu to offer (none while unreachable), menu signatures, reconnect detection. <!--hash:c4e6381e-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
-- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:4527805c-->
-- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:7eec12b9-->
+- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:b2f2baf5-->
+- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:10f740f0-->
 - `reach.ts` — Store saying whether TeamAI answered the last request: set by the API client on network failures and timeouts, cleared by any answer. <!--hash:9ba22121-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
-- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:0ccff2af-->
+- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:a6e3838a-->
 - `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:21ccb555-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
@@ -1340,10 +1341,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/stores/
 
 - `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e3bd062b-->
-- `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:27b07d55-->
+- `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:5d2bb6a7-->
 - `generation.ts` — Signed-in session counter bumped by the sign-out reset, so store actions drop answers that arrive from the old server. <!--hash:1526f2e6-->
 - `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:ada84d10-->
-- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:8ec0582a-->
+- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:1c1222cb-->
 - `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:6e644262-->
 - `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, and the phone's recognition language. <!--hash:587f49c8-->
 - `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:5182665d-->
@@ -1382,7 +1383,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:edbf9eac-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->
-- `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers. <!--hash:7e92c751-->
+- `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers, temporary files kept off /tmp. <!--hash:f8d314c8-->
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
 - `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
 

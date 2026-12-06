@@ -1,9 +1,9 @@
 import { memo } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { blocksOf, type Block, type Span } from '@/markdown';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 
-const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** Text an agent wrote, as native text. It is untrusted: nothing here loads from the network or can
  * be tapped (see `blocks`); the text can be selected and copied. */

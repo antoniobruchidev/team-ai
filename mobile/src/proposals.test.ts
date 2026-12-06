@@ -388,7 +388,9 @@ describe('fix round 2', () => {
   it('withholds Approve on limits until the current limits are read', () => {
     const p = prop(1);
     const note = 'Could not read the current limits: pull to try again';
-    expect(actions(rowOf(p), p)).toEqual({ approve: false, reject: true, note });
+    // still loading: no failure is claimed
+    expect(actions(rowOf(p), p)).toEqual({ approve: false, reject: true, note: 'Reading the current limits…' });
+    expect(actions(rowOf(p), p, { limits: undefined }).note).toBe('Reading the current limits…');
     expect(actions(rowOf(p), p, { limits: null })).toEqual({ approve: false, reject: true, note });
     expect(actions(rowOf(p), p, { limits: LIMITS }).approve).toBe(true);
   });

@@ -246,6 +246,10 @@ export function keepFailed<T>(r: PromiseSettledResult<T[]>, before: T[], same: b
   return same ? before : [];
 }
 
+/** The key row and the typing field belong to a command that waits or runs: once it has ended (or before
+ * it is read) they are not shown at all, rather than greyed. */
+export const keyRowShown = (state: HandoffState | null): boolean => state === 'waiting' || state === 'running';
+
 export type ShellBody = 'locked' | 'lapsed' | 'gone' | 'denied' | 'loading' | 'terminal';
 
 /** A read made this long after Run that still says `waiting` means the Enter was not taken. */

@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
@@ -9,12 +9,12 @@ import { latest } from '@/latest';
 import { startPolling } from '@/polling';
 import { markFilesSeen, useCounts } from '@/stores/counts';
 import { useWorkflows } from '@/stores/workflows';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 import { useUnlock } from '@/unlock';
 
 const POLL_MS = 15_000;
 const SUPER = 'super';
-const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 type Lists = { slug: string | null; files: HandedFile[]; commands: Handoff[]; superFiles: HandedFile[]; superCommands: Handoff[] };
 

@@ -21,3 +21,4 @@ mobile/android/
 mobile/ios/
 mobile/dist/
 mobile/.expo/
+mobile/expo-env.d.ts

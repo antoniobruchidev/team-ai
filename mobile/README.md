@@ -22,7 +22,7 @@ Run them only through this script: it caps memory at 3 GB and workers at 4, and 
 
 ## The terminal page
 
-The Super pane and the shell screen show a terminal in a web view. Its page is a single generated file, `src/terminalHtml.ts`, built from `scripts/build-terminal-html.mjs`, `terminal-web/terminal.ts`, `src/theme.ts`, `src/terminalSize.ts` and the installed `@xterm/xterm` version:
+The Operator pane, the Super pane and the shell screen show a terminal in a web view. Its page is a single generated file, `src/terminalHtml.ts`, built from `scripts/build-terminal-html.mjs`, `terminal-web/terminal.ts`, `src/theme.ts`, `src/terminalSize.ts` and the installed `@xterm/xterm` version:
 
 ```bash
 cd mobile && npm run build:terminal
@@ -34,7 +34,7 @@ Run it after you change any of those, or upgrade `@xterm/xterm`, and commit the 
 
 Nothing below has been run by an agent. The builds upload the project to Expo's servers or need your signing keys, so they are yours to run.
 
-The app carries no Expo project id. Run `eas init` once, in `mobile/`, before the first EAS build; it adds the id to `app.json`.
+`eas.json` sets `"appVersionSource": "local"`: the version and build numbers come from `app.json`. The app carries no Expo project id. Run `eas init` once, in `mobile/`, before the first EAS build; it adds the id to `app.json`.
 
 Android and iPhone builds, each an installable "preview" build (`eas.json`: internal distribution, an APK on Android):
 

@@ -575,6 +575,7 @@ export function actions(row: Row | null, proposal: Proposal | null, ctx: Context
   if (row.state === 'held') return none(row.heldText);
   if (proposal.status !== 'pending') return none(null);
   if (proposal.kind === 'node' && proposal.test === undefined) return { approve: false, reject: true, note: 'Could not read the test: pull to try again' };
+  if (proposal.kind === 'limits' && ctx.limits === undefined) return { approve: false, reject: true, note: 'Reading the current limits…' };
   if (proposal.kind === 'limits' && !ctx.limits) {
     return { approve: false, reject: true, note: 'Could not read the current limits: pull to try again' };
   }

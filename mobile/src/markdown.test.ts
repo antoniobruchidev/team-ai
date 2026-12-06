@@ -68,9 +68,9 @@ describe('blocks', () => {
   });
 
   it('shows a link as its text and its address, never as something to tap', () => {
-    const out = blocks('see [the docs](https://example.com/x) now');
+    const out = blocks('see [the docs](https://203.0.113.5/x) now');
     const [p] = out as Extract<Block, { type: 'paragraph' }>[];
-    expect(spansText(p.spans)).toBe('see the docs (https://example.com/x) now');
+    expect(spansText(p.spans)).toBe('see the docs (https://203.0.113.5/x) now');
     expect(everything(out)).not.toMatch(/href|onPress|url/i);
   });
 
@@ -97,8 +97,8 @@ describe('blocks', () => {
   });
 
   it('does not link a bare address', () => {
-    const [p] = blocks('go to https://example.com now') as Extract<Block, { type: 'paragraph' }>[];
-    expect(p.spans).toEqual([{ text: 'go to https://example.com now' }]);
+    const [p] = blocks('go to https://203.0.113.5 now') as Extract<Block, { type: 'paragraph' }>[];
+    expect(p.spans).toEqual([{ text: 'go to https://203.0.113.5 now' }]);
   });
 
   it('does not throw on 200 kB, on deep nesting or on nonsense', () => {

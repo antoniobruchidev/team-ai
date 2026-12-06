@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReach } from '@/reach';
@@ -50,15 +50,18 @@ export function TopBar() {
   const { superOpen, toggleSuper } = useUi();
   const unreachable = useReach((s) => s.unreachable);
 
-  useEffect(() => {
-    void load();
-    const stopSuper = followSuperStatus();
-    const stopCounts = followCounts();
-    return () => {
-      stopSuper();
-      stopCounts();
-    };
-  }, [load]);
+  // Only while the home screen is shown: under Proposals, Tickets, Files or a command it polls nothing.
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+      const stopSuper = followSuperStatus();
+      const stopCounts = followCounts();
+      return () => {
+        stopSuper();
+        stopCounts();
+      };
+    }, [load]),
+  );
 
   const current = list.find((w) => w.slug === slug);
   const color = superColor(superState, superOpen);

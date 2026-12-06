@@ -1,3 +1,4 @@
+import { useIsFocused } from 'expo-router';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OperatorPane } from '@/OperatorPane';
@@ -16,12 +17,15 @@ export default function Index() {
   const superOpen = useUi((s) => s.superOpen);
   const superRunning = useSuperStatus((s) => s.running);
   const insets = useSafeAreaInsets();
+  // The panes' terminals and the Operator's poll run only while this screen is shown. The review sheet
+  // stays: a heard text waiting for Send survives a visit to another screen.
+  const focused = useIsFocused();
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg, paddingBottom: insets.bottom }}>
       <TopBar />
       <View style={{ flex: 85 }}>
-        <OperatorPane key={slug ?? ''} slug={slug} />
-        <SuperPane />
+        {focused && <OperatorPane key={slug ?? ''} slug={slug} />}
+        {focused && <SuperPane />}
         <ReviewSheet />
       </View>
       <View style={{ flex: 15, alignItems: 'center', justifyContent: 'center' }}>

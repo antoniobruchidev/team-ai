@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { api, ApiError, apiRaw } from '@/api';
@@ -9,10 +9,10 @@ import { toBase64 } from '@/base64';
 import { SAFE_HTML_LINE, byteLimit, safeParam, sizeText, tooLarge, viewerFor, withCsp, type HandedFile, type Viewer } from '@/handed';
 import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 import { allowsNavigation, mustReset } from '@/webNavigation';
 
-const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 type Shown =
   | { status: 'loading' }

@@ -52,7 +52,7 @@ export const useOperatorStatus = create<OperatorState>((set, get) => {
     const mine = {};
     acting = mine;
     try {
-      const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator/${verb}`, { method: 'POST' });
+      const answer = await api<OperatorAnswer>(`/api/workflows/${encodeURIComponent(slug)}/operator/${verb}`, { method: 'POST' });
       if (get().slug !== slug) return;
       ticket();
       set({ ...fromAnswer(answer), error: null });
@@ -81,7 +81,7 @@ async function load(slug: string): Promise<void> {
   looking = mine;
   const current = ticket();
   try {
-    const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator`);
+    const answer = await api<OperatorAnswer>(`/api/workflows/${encodeURIComponent(slug)}/operator`);
     if (current() && followed === slug) useOperatorStatus.setState({ ...fromAnswer(answer), error: null });
   } catch (e) {
     reportFailure(e); // else keep the last state; the next poll tries again

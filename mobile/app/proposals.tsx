@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { Alert, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
@@ -10,10 +10,10 @@ import { clip } from '@/markdown';
 import { startPolling } from '@/polling';
 import { actions, detail, refusalText, rows, sameData, type Limits, type Proposal, type Review, type Row } from '@/proposals';
 import { loadCounts } from '@/stores/counts';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 
 const POLL_MS = 15_000;
-const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 type Verb = 'approve' | 'reject';
 
@@ -123,7 +123,8 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
   const [error, setError] = useState('');
   const [notApplied, setNotApplied] = useState('');
   const [busy, setBusy] = useState(false);
-  const [limits, setLimits] = useState<Limits | null>(null);
+  // undefined while still being read, null when they could not be read.
+  const [limits, setLimits] = useState<Limits | null | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const inFlight = useRef(false);
   const ticket = useRef(latest()).current;

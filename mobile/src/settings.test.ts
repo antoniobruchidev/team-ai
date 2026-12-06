@@ -17,7 +17,7 @@ import {
 describe('hostOf', () => {
   it('keeps the host and port, nothing else', () => {
     expect(hostOf('https://100.64.0.1:7443')).toBe('100.64.0.1:7443');
-    expect(hostOf('https://example.ts.net')).toBe('example.ts.net');
+    expect(hostOf('https://100.64.0.1')).toBe('100.64.0.1');
     expect(hostOf('https://[fd7a::1]:7443')).toBe('[fd7a::1]:7443');
   });
   it('never returns a token, a path or a query', () => {
