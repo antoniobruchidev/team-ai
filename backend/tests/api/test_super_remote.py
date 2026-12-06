@@ -19,7 +19,9 @@ from app.shell.lock import IDLE_S, ShellLock
 from conftest import OperatorClient, RemoteClient
 
 PW = "correct horse"
-LOCKED = {"error": "shell_locked"}
+LOCKED = {"error": "shell_locked",
+          "message": "Unlock the shell on this device first. A browser on another device cannot do this yet: "
+                     "use this machine."}
 
 
 class FakeProc:
@@ -182,6 +184,47 @@ def test_remote_locked_cannot_start(app):
     assert not app.app.state.superop.is_running()
 
 
+def test_the_locked_refusal_names_the_error_first_and_says_what_to_do(app):
+    r = _phone(app).post("/api/super/start")
+    assert r.status_code == 403
+    detail = r.json()["detail"]
+    assert list(detail) == ["error", "message"]  # the web's isShellLocked reads `error`, apiMessage `message`
+    assert detail["error"] == "shell_locked"
+    assert detail["message"] == ("Unlock the shell on this device first. A browser on another device cannot do "
+                                 "this yet: use this machine.")
+
+
+def _pending(client):
+    phone = RemoteClient(client)
+    assert phone.get("/api/super").json()["detail"] == {"error": "device_pending"}  # now it has an id
+    assert phone.device
+    return phone
+
+
+def _denied(client):
+    phone = _phone(client)
+    client.app.state.devices.deny(phone.device)
+    return phone
+
+
+@pytest.mark.parametrize("make, refusal", [(_pending, "device_pending"), (_denied, "device_denied")])
+def test_a_pending_or_denied_device_is_refused_the_super_operator(app, make, refusal):
+    phone = make(app)
+    refused = {"error": refusal}
+    r = phone.post("/api/super/start")
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert not app.app.state.superop.is_running()
+    proc = _start_here(app)
+    r = phone.post("/api/super/dogs", json={"on": True})
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert app.app.state.reviews.on is False
+    r = phone.post("/api/super/text", json={"text": "hi"})
+    assert r.status_code == 403 and r.json()["detail"] == refused
+    assert proc.writes == []
+    with phone.websocket_connect("/ws/super/terminal") as ws:
+        assert _close_code(ws) == 4409
+
+
 def test_remote_unlocked_starts(app):
     phone = _phone(app)
     r = phone.post("/api/super/start", headers={"X-Shell-Unlock": _unlock(phone)})
@@ -334,6 +377,9 @@ def test_super_text_length_and_blank(app):
     r = app.post("/api/super/text", json={"text": " " * (TEXT_MAX + 1)})
     assert r.status_code == 413  # the length check first, even for a blank text
     assert app.post("/api/super/text", json={"text": " \n\t "}).status_code == 422
+    # Only control characters: the paste would carry nothing, so it is blank too (no bare Enter).
+    assert app.post("/api/super/text", json={"text": "\x1b"}).status_code == 422
+    assert app.post("/api/super/text", json={"text": "\x1b\x03 \x7f\x9b"}).status_code == 422
     assert app.post("/api/super/text", json={"text": "x" * TEXT_MAX}).status_code == 204
     assert proc.writes == [paste_bytes("x" * TEXT_MAX), b"\r"]
 
@@ -356,10 +402,10 @@ def test_super_text_refuses_operator_and_super_tokens(app):
 
     human_workflow(app, name="flow")
     op = OperatorClient(app, "flow")
-    assert op.post("/api/super/text", json={"text": "hi"}).status_code in (401, 403)
+    assert op.post("/api/super/text", json={"text": "hi"}).status_code == 403
     token = (app.app.state.settings.tokens_dir / "super" / "token").read_text()
     r = app.post("/api/super/text", json={"text": "hi"}, headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code in (401, 403)
+    assert r.status_code == 401
     assert proc.writes == []
 
 

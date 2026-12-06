@@ -19,7 +19,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
 - A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
 - Applying a workflow change to a live run with a budget is refused while something it adds has no price.
-- A paired device that has unlocked the shell can start the super-operator, let the dogs out, watch its terminal and send it text. Before, only this machine could.
+- The backend now lets a paired device that has unlocked the shell start the super-operator, let the dogs out, watch its terminal and send it text. This is for the phone app, which is not released yet: a browser on another device is still refused these for now.
 
 ### Security
 

@@ -12,7 +12,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.canvas_gestures import GestureRefused, parse_gesture_command
 from app.api.identity import require_owner
-from app.operator.agents.claude_code import paste_bytes  # noqa: F401  (Claude Code's paste, re-exported)
+from app.operator.agents.claude_code import paste_bytes, paste_text  # noqa: F401  (paste_bytes re-exported)
 from app.operator.agents.codex_client import CodexError
 from app.operator.agents.opencode_client import OpenCodeError
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
@@ -131,7 +131,8 @@ async def _clip_text(request: Request, key: str) -> str:
 @router.post("/voice/transcribe", dependencies=[Depends(require_owner)])
 async def transcribe_clip(request: Request) -> dict:
     """Clip in, text out: nothing is sent to any session."""
-    return {"text": await _clip_text(request, "transcribe")}
+    # "/transcribe": no workflow slug contains a slash, so this slot is never a workflow's.
+    return {"text": await _clip_text(request, "/transcribe")}
 
 
 @router.post("/workflows/{slug}/operator/voice", dependencies=[Depends(require_owner)])
@@ -150,13 +151,19 @@ class TextRequest(BaseModel):
     text: str
 
 
+def check_text(text: str) -> None:
+    """413 past TEXT_MAX characters (checked first); 422 when nothing would be typed: blank once the
+    paste's cleaning has removed escapes and other control characters."""
+    if len(text) > TEXT_MAX:
+        raise HTTPException(413, f"the text is longer than {TEXT_MAX} characters")
+    if not paste_text(text).strip():
+        raise HTTPException(422, "the text is empty")
+
+
 @router.post("/workflows/{slug}/operator/text", dependencies=[Depends(require_owner)])
 async def send_text(slug: str, body: TextRequest, request: Request) -> dict:
     """Text the owner has already read (the phone's transcript, possibly edited), sent as typed."""
-    if len(body.text) > TEXT_MAX:
-        raise HTTPException(413, f"the text is longer than {TEXT_MAX} characters")
-    if not body.text.strip():
-        raise HTTPException(422, "the text is empty")
+    check_text(body.text)
     # The session this request arrived for; `_Guarded` re-checks it at every write.
     proc = request.app.state.operator.process(slug)
     session = request.app.state.operator.session_for(slug) if proc is not None else None

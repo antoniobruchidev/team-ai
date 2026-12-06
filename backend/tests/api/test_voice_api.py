@@ -777,6 +777,23 @@ def test_transcribe_refuses_a_second_clip_while_one_runs(client):
     assert first["r"].status_code == 200
 
 
+def test_transcribe_slot_is_not_a_workflow_named_transcribe(client):
+    gate, entered = threading.Event(), threading.Event()
+    client.app.state.transcriber = FakeTranscriber("ok", gate=gate, entered=entered)
+    client.app.state.voice_busy.add("transcribe")  # a clip for the workflow "transcribe" is running
+    first = {}
+    t = threading.Thread(target=lambda: first.update(r=client.post("/api/voice/transcribe", files=_clip())))
+    t.start()
+    try:
+        assert entered.wait(10)
+        assert client.app.state.voice_busy == {"transcribe", "/transcribe"}
+    finally:
+        gate.set()
+        t.join(10)
+    assert first["r"].status_code == 200
+    assert client.app.state.voice_busy == {"transcribe"}
+
+
 def test_transcribe_keeps_the_limits(client):
     client.app.state.transcriber = FakeTranscriber()
     assert client.post("/api/voice/transcribe", files=_clip(size=10 * 1024 * 1024 + 1)).status_code == 413
@@ -817,7 +834,7 @@ def test_text_strips_escapes_and_control_characters(client, proc):
     assert b"\x1b" not in inner and b"\x03" not in inner
 
 
-@pytest.mark.parametrize("text", ["", " ", "\n\t  \n"])
+@pytest.mark.parametrize("text", ["", " ", "\n\t  \n", "\x1b", "\x1b\x03 \x7f\x9b"])
 def test_text_empty_or_blank_is_422(client, proc, text):
     assert _text(client, text).status_code == 422
     assert proc.writes == []

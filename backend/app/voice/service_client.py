@@ -18,8 +18,9 @@ class ServiceTranscriber:
         # The token lives only in the client's headers: never logged, never in an error.
         headers = {"Authorization": f"Bearer {settings.voice_service_token}"} \
             if settings.voice_service_token else {}
+        # trust_env=False: a proxy in the backend's environment never carries a clip off the machine.
         self._client = httpx.AsyncClient(
-            timeout=settings.voice_timeout_s, headers=headers, transport=transport)
+            timeout=settings.voice_timeout_s, headers=headers, transport=transport, trust_env=False)
 
     async def transcribe(self, path: Path) -> str:
         try:
@@ -38,7 +39,9 @@ class ServiceTranscriber:
             text = resp.json()["text"]
         except (ValueError, KeyError, TypeError):
             raise TranscribeError("transcribe service sent a malformed reply") from None
-        return str(text).strip()
+        if not isinstance(text, str):
+            raise TranscribeError("transcribe service sent a malformed reply")
+        return text.strip()
 
     async def aclose(self) -> None:
         await self._client.aclose()

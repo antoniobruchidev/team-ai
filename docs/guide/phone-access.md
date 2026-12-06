@@ -53,7 +53,7 @@ Press `Rotate phone token` in Settings → Devices (it asks first). The new toke
 
 ## The super-operator from an allowed device
 
-The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. An allowed device that has unlocked the shell with the shell password may now also:
+The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. TeamAI now accepts these from an allowed device that has unlocked the shell with the shell password. This is for the phone app, which is not released yet. A browser on another device is still refused for now: the web page does not send the shell unlock when it starts the super-operator, lets the dogs out or opens its terminal, so do these from this machine. A device running the app may:
 
 - start the super-operator and let the dogs out;
 - watch its terminal. The terminal is output only from another device: what the device sends to it is dropped;

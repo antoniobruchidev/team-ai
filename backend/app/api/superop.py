@@ -15,7 +15,7 @@ from app.api.handed import HandBody, store_file
 from app.api.operator import _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
-from app.api.voice import TEXT_MAX as SAY_MAX, TextRequest
+from app.api.voice import TextRequest, check_text
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
 from app.shell.lock import shell_allowed
@@ -108,10 +108,15 @@ def _desk_or_unlocked(conn: Request | WebSocket, p: Principal) -> bool:
     return conn.app.state.settings.shell_handoff and shell_allowed(conn, p, conn.app.state.shell_lock)
 
 
+LOCKED_MESSAGE = ("Unlock the shell on this device first. A browser on another device cannot do this yet: "
+                  "use this machine.")
+
+
 def _refuse(request: Request, off_message: str) -> HTTPException:
-    """With the shell on, a remote device is told to unlock; with it off, the this-machine message."""
+    """With the shell on, a remote device is told to unlock (`error` first, as the shell routes'
+    refusal; `message` for the web to show); with it off, the this-machine message."""
     if request.app.state.settings.shell_handoff:
-        return HTTPException(403, {"error": "shell_locked"})
+        return HTTPException(403, {"error": "shell_locked", "message": LOCKED_MESSAGE})
     return HTTPException(403, off_message)
 
 
@@ -138,10 +143,7 @@ async def say(body: TextRequest, request: Request, p: Principal = Depends(requir
     """Text the owner has read (a phone's transcript, possibly edited), typed into its terminal."""
     if not _desk_or_unlocked(request, p):
         raise _refuse(request, THIS_MACHINE)
-    if len(body.text) > SAY_MAX:
-        raise HTTPException(413, f"the text is longer than {SAY_MAX} characters")
-    if not body.text.strip():
-        raise HTTPException(422, "the text is empty")
+    check_text(body.text)
     try:
         await request.app.state.superop.say(body.text)
     except RuntimeError:

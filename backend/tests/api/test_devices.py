@@ -379,6 +379,37 @@ def test_a_used_code_leaves_a_new_device_pending(client):
     assert r.status_code == 200 and r.json()["state"] == "pending" and r.json()["device"]
 
 
+def _notices(client) -> list[dict]:
+    seen: list[dict] = []
+    client.app.state.devices.on_waiting = seen.append
+    return seen
+
+
+def test_pairing_with_a_used_code_tells_the_owner_a_device_is_waiting_once(client):
+    code = _code(client)
+    assert _pair(client, code).json()["state"] == "allowed"
+    notices = _notices(client)
+    r = _pair(client, code, headers={"User-Agent": "OtherPhone/2.0"})
+    assert r.json()["state"] == "pending"
+    device = r.json()["device"]
+    assert [n["id"] for n in notices] == [device]
+    _pair(client, code, device=device, headers={"User-Agent": "OtherPhone/2.0"})  # it tries again
+    assert [n["id"] for n in notices] == [device]
+
+
+def test_pairing_with_no_code_tells_the_owner_a_device_is_waiting(client):
+    notices = _notices(client)
+    r = _pair(client, "")
+    assert r.json()["state"] == "pending"
+    assert [n["id"] for n in notices] == [r.json()["device"]]
+
+
+def test_pairing_with_a_good_code_tells_the_owner_nothing(client):
+    notices = _notices(client)
+    assert _pair(client, _code(client)).json()["state"] == "allowed"
+    assert notices == []
+
+
 def test_no_code_reports_the_state_of_the_cookie_device(client, allowed_remote):
     r = _pair(client, "", device=allowed_remote.device)
     assert r.json() == {"device": allowed_remote.device, "state": "allowed"}

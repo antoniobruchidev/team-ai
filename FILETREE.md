@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:936cc27c-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:a6ae10fc-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:141024b3-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:2831fe55-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:2fca3e94-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -187,7 +187,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `identity.py` — Authentication core: principals, owner and device cookies, and access checks for routes and sockets. <!--hash:6bb4b926-->
 - `library.py` — Library API for node versions and proposals, showing each Operator only its own proposals. <!--hash:db2edca9-->
 - `limits.py` — Workflow spend limit API that validates budget and ceiling amounts and their order. <!--hash:771c6716-->
-- `login.py` — Sign-in and device cookie routes, which also mask tokens in logged URLs. <!--hash:52f454c4-->
+- `login.py` — Sign-in and device cookie routes, the app's Bearer pairing route (POST /api/login/pair), and masking tokens in logged URLs. <!--hash:61f9901d-->
 - `models.py` — Read-only API listing model providers and models with their media and prices. <!--hash:0c2dd5b9-->
 - `nodes.py` — API listing node types and computing a node's input and output ports from its config. <!--hash:7b53dee4-->
 - `operator.py` — Operator API for mode, wakes, Telegram pairing and live Operator streams. <!--hash:3820f0a2-->
@@ -201,12 +201,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:ab2c1c0a-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
 - `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:248a5cc9-->
-- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:fc79506c-->
+- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:c981fde3-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
-- `voice.py` — Routes that turn a voice clip into a command for a running Operator and send it key presses. <!--hash:08a221f9-->
+- `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
 - `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:3a30f417-->
 - `ws.py` — WebSocket that streams a run's events to a client, answers pings, and limits operators to their own runs. <!--hash:03597832-->
@@ -333,7 +333,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Selects the Operator agent (Claude Code, Codex or OpenCode) by the name stored for the workflow. <!--hash:cad4f16b-->
 - `base.py` — Interface every Operator agent implements: its launch context, launched process, and how wakes and text reach it. <!--hash:d1d4f32c-->
-- `claude_code.py` — Claude Code as the Operator: runs the CLI in a terminal, pulls wakes through its MCP channel and pastes text safely. <!--hash:c6cea6bc-->
+- `claude_code.py` — Claude Code as the Operator: runs the CLI in a terminal, pulls wakes through its MCP channel and pastes text safely. <!--hash:db968af6-->
 - `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:964abc0e-->
 - `codex_client.py` — JSON-RPC WebSocket client for the Codex app-server, classifying usage-limit and stale-turn errors. <!--hash:78e29d47-->
 - `codex_config.py` — Builds the Codex config overrides for each Operator mode and pins the supported Codex version. <!--hash:2bcf2e7a-->
@@ -462,7 +462,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/voice/
 
 - `__init__.py` — Empty package marker for the voice module that transcribes spoken commands. <!--hash:e69de29b-->
-- `service_client.py` — ServiceTranscriber: sends voice clips to the separate transcribe service over HTTP, same interface and errors as Transcriber. <!--hash:ae2c2783-->
+- `service_client.py` — ServiceTranscriber: sends voice clips to the separate transcribe service over HTTP, same interface and errors as Transcriber. <!--hash:360329d8-->
 - `transcriber.py` — Keeps one faster-whisper transcription worker loaded and sends it audio clips one at a time. <!--hash:c8fd057b-->
 - `worker.py` — Transcription worker process that reads audio requests from stdin and writes text or errors to stdout. <!--hash:c5436ab7-->
 
@@ -507,7 +507,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_code_gate_api.py` — Tests that code is approved only by the owner's save, and that operator edits are not auto-approved. <!--hash:f389e36f-->
 - `test_deployer_servers.py` — Tests the Deployer servers API: adding, preparing, host-key pinning and connecting, with fake host binaries. <!--hash:4705212c-->
 - `test_destinations_api.py` — Tests the destinations API: storing, listing and deleting destinations, keeping secrets out of reads. <!--hash:766d10f0-->
-- `test_devices.py` — Tests device approval, so an owner sign-in from a new device is pending until the owner allows it. <!--hash:af355832-->
+- `test_devices.py` — Tests device approval, so an owner sign-in from a new device is pending until the owner allows it. <!--hash:9b407ff4-->
 - `test_github_api.py` — Tests the GitHub token API: saving, validating, refusing bad tokens and keeping them away from operators. <!--hash:7292e236-->
 - `test_handed_api.py` — Tests the handed-file API, where an Operator hands a file to the owner with size, type and ownership checks. <!--hash:e99ce5d2-->
 - `test_hooks.py` — Tests that a signed POST to a webhook path starts the matching workflow with the posted body. <!--hash:bb12ba2b-->
@@ -538,13 +538,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:34f1e079-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
-- `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs and text, and the output-only terminal. <!--hash:284a50cb-->
+- `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs and text, and the output-only terminal. <!--hash:8e94da81-->
 - `test_telegram_api.py` — Tests the Telegram settings API: saving and removing the bot token and refusing operator access. <!--hash:bc3ee4bd-->
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
-- `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:c5cfdce0-->
+- `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:ef18ed6a-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
 - `test_workflow_revision.py` — Tests workflow revision numbering, where a stale save gets a conflict and legacy files read as revision zero. <!--hash:ea407bb3-->
 - `test_workflows_api.py` — Tests the workflows API: node type listing, port validation, create and delete, and models endpoint. <!--hash:aa50b7e6-->
@@ -830,7 +830,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/voice/
 
 - `fake_worker.py` — Stand-in transcription worker that answers by file name, used to test the voice transcriber without a model. <!--hash:b15fdeb9-->
-- `test_service_client.py` — Tests for ServiceTranscriber with a mock transport, and for which transcriber the app picks. <!--hash:44986028-->
+- `test_service_client.py` — Tests for ServiceTranscriber with a mock transport, and for which transcriber the app picks. <!--hash:f4c7e616-->
 - `test_transcriber.py` — Tests the transcriber client: returned text, worker reuse, timeouts and error handling against the fake worker. <!--hash:ed18978d-->
 
 ## config/
@@ -847,15 +847,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
-- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:d367d7e3-->
+- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:b87e1529-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:01cf9daf-->
-- `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:7b82be16-->
+- `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:ffa30a75-->
 - `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:f9228336-->
 - `routine-prompt.md` — Saved prompt text for the scheduled build routine that TeamAI fires, with notes on why it is worded that way. <!--hash:95a600fd-->
 - `runpod.md` — User guide for renting RunPod GPU pods from nodes: provider and service setup, price ceilings and the node functions. <!--hash:16e35087-->
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
-- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:8aa0f101-->
+- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:c7c5dcbd-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
 - `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:02a70bf3-->
 - `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:71f88882-->

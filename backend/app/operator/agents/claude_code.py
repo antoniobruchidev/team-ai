@@ -29,11 +29,15 @@ def _strip_ansi(data: bytes) -> bytes:
     return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b[=>]", b"", data)
 
 
+def paste_text(text: str) -> str:
+    """The text with escapes and other control characters removed (newline and tab stay): what a paste carries."""
+    return "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F))
+
+
 def paste_bytes(text: str) -> bytes:
     """The text as one bracketed paste (Enter is written separately). Escapes and other control characters are
     removed first, so nothing in a transcript can end the paste early or act as a keystroke."""
-    clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F))
-    return b"\x1b[200~" + clean.encode() + b"\x1b[201~"
+    return b"\x1b[200~" + paste_text(text).encode() + b"\x1b[201~"
 
 
 class ClaudeCodeAgent:

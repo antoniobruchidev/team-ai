@@ -66,8 +66,15 @@ async def login_pair(request: Request, body: PairBody) -> dict:
         raise HTTPException(status_code=403, detail="bad token")
     if not device_gated(request):
         return {"device": None, "state": "allowed"}
-    device, state = see_device(request, quiet=True)
-    if body.pair and state != "denied" and request.app.state.pair_codes.redeem(body.pair):
+    # The cookie's device is looked up without creating one: a new device is recorded only once
+    # we know whether the code redeemed, so a used, expired or missing code still tells the owner
+    # a device is waiting (as any other new device does).
+    cookie = request.cookies.get(DEVICE_COOKIE)
+    known = request.app.state.devices.get(cookie) if cookie else None
+    redeemed = bool(body.pair) and (known is None or known["status"] != "denied") \
+        and request.app.state.pair_codes.redeem(body.pair)
+    device, state = see_device(request, quiet=redeemed)
+    if redeemed:
         request.app.state.devices.allow(device, PAIRED_NAME)
         state = "allowed"
     return {"device": device, "state": state}

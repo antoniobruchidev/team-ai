@@ -82,6 +82,23 @@ async def test_a_json_body_without_text_is_a_transcribe_error(settings, clip):
     await t.aclose()
 
 
+@pytest.mark.parametrize("text", [None, 3, ["a"], {"a": 1}])
+async def test_a_text_that_is_not_a_string_is_a_transcribe_error(settings, clip, text):
+    t = _make(settings, lambda r: httpx.Response(200, json={"text": text}))
+    with pytest.raises(TranscribeError, match="malformed"):
+        await t.transcribe(clip)
+    await t.aclose()
+
+
+async def test_the_client_ignores_proxy_settings_in_the_environment(settings, monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://203.0.113.5:3128")
+    s = settings.model_copy(update={"voice_service_url": URL})
+    t = ServiceTranscriber(s)
+    assert t._client.trust_env is False
+    await t.aclose()
+
+
 async def test_a_timeout_is_a_transcribe_timeout(settings, clip):
     def handler(request):
         raise httpx.ReadTimeout("slow", request=request)
