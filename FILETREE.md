@@ -1264,7 +1264,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:be2b74bf-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:3a57d22f-->
 
 ## mobile/scripts/
 
@@ -1290,8 +1290,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
-- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML tag stripping, read order and shell screen states. <!--hash:94975e7a-->
-- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML tag stripping, read order, shell states. <!--hash:9ec71934-->
+- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:e0cdc5b7-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:24d2f803-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->

@@ -206,21 +206,29 @@ function withoutTags(html: string): string {
   return out.join('');
 }
 
-/** The page with our policy, charset and viewport first (after a leading doctype only), and every
- * `<link`, `<meta` and `<base` of the page itself removed: the policy does not govern preconnect or
- * dns-prefetch links, and a refresh meta is a navigation. Whatever opening is left (unterminated, or joined
- * by a removal) becomes text. Nothing then loads from the network and no script runs. The web view's
- * JavaScript switch is the real control for script. */
+/** A doctype at the very start of the page: after at most one byte-order mark and HTML whitespace only
+ * (not JavaScript's wider `\s`, which takes characters the parser treats as text). */
+const LEADING_DOCTYPE = /^﻿?[\t\n\f\r ]*<!doctype[^>]*>/i;
+
+/** The page behind our own doctype and head: policy, dns-prefetch off, charset, viewport. Nothing of the
+ * page ever comes before them, so the parser always puts our policy in the head; only a doctype at the
+ * very start is dropped (ours replaces it), anything else is kept where it is. Every `<link`, `<meta` and
+ * `<base` of the page is removed: the policy does not govern preconnect or dns-prefetch links, and a
+ * refresh meta is a navigation. Whatever opening is left (unterminated, or joined by a removal) becomes
+ * text. Nothing then loads from the network and no script runs; the web view's JavaScript switch is the
+ * real control for script. */
 export function withCsp(html: string): string {
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  const at = doctype ? doctype[0].length : 0;
-  const rest = withoutTags(html.slice(at)).replace(OPENING, '&lt;$1');
-  return html.slice(0, at) + CSP + rest;
+  const rest = html.replace(LEADING_DOCTYPE, '');
+  return '<!doctype html>' + CSP + withoutTags(rest).replace(OPENING, '&lt;$1');
 }
 
-/** Reads are numbered as they are made: an answer is applied only when its read was made after the one
- * applied last, so a slow older answer never overwrites a newer state. */
-export const isNewerRead = (seq: number, applied: number | null): boolean => applied === null || seq > applied;
+/** One read of a command's state: `seq` numbers it as made, `made` is when. */
+export type StateRead = { seq: number; made: number; state: HandoffState; exit: number | null };
+
+/** The read made last of the one kept and the one that just answered: the state to show, whenever the
+ * command itself arrives. */
+export const newestRead = (kept: StateRead | null, next: StateRead): StateRead => (kept && kept.seq > next.seq ? kept : next);
+
 
 /** A route parameter used in an API or socket path: only what the backend issues (workflow slugs are
  * lowercase letters, digits and hyphens; file and command ids are lowercase hex). Never `.`, `/`, `%`

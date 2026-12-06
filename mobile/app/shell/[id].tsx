@@ -4,7 +4,7 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, ApiError } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { KEY_ROW, isNewerRead, keyBytes, safeParam, shellView, utf8, type Handoff, type KeyName } from '@/handed';
+import { KEY_ROW, keyBytes, newestRead, safeParam, shellView, utf8, type Handoff, type KeyName, type StateRead } from '@/handed';
 import { keyboardBehavior } from '@/keyboardBehavior';
 import { latest } from '@/latest';
 import { startPolling } from '@/polling';
@@ -64,9 +64,10 @@ export default function ShellScreen() {
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const term = useRef<TerminalViewHandle>(null);
   const ticket = useRef(latest()).current;
-  // Reads of the command and its state are numbered as made; only an answer newer than the applied one counts.
+  // Reads of the command and its state are numbered as made; the state shown is the newest read's, kept
+  // here even while no command is shown, so a command read that answers late cannot bring back an older one.
   const readSeq = useRef(0);
-  const appliedSeq = useRef<number | null>(null);
+  const kept = useRef<StateRead | null>(null);
   const mounted = useRef(true);
 
   const view = shellView({ held, state: detail?.state ?? null, closedCode: bad ? 4404 : closed, ran, ready, sinceRun });
@@ -85,10 +86,11 @@ export default function ShellScreen() {
     if (held && !bad) setAsked(true);
   }, [held, bad]);
 
-  /** The state from read number `seq`, made at `made`, unless a newer read was applied already. */
+  /** The state from read number `seq`, made at `made`, unless a newer read is kept already. */
   const took = useCallback((h: Handoff, seq: number, made: number) => {
-    if (!isNewerRead(seq, appliedSeq.current)) return;
-    appliedSeq.current = seq;
+    const read: StateRead = { seq, made, state: h.state, exit: h.exit };
+    if (newestRead(kept.current, read) !== read) return;
+    kept.current = read;
     setDetail((d) => (d && d.id === h.id ? { ...d, state: h.state, exit: h.exit } : d));
     setSinceRun(ranAt.current === null ? null : made - ranAt.current);
   }, []);
@@ -126,11 +128,11 @@ export default function ShellScreen() {
           lapsed();
           return;
         }
-        // The text is always taken; the state only when no newer read was applied.
-        const newest = isNewerRead(seq, appliedSeq.current);
-        if (newest) appliedSeq.current = seq;
-        setDetail((d) => (newest || !d ? h : { ...h, state: d.state, exit: d.exit }));
-        if (newest) setSinceRun(ranAt.current === null ? null : made - ranAt.current);
+        // The text is always taken; the state is the newest read's, this one or a later state read.
+        const k = newestRead(kept.current, { seq, made, state: h.state, exit: h.exit });
+        kept.current = k;
+        setDetail({ ...h, state: k.state, exit: k.exit });
+        setSinceRun(ranAt.current === null ? null : k.made - ranAt.current);
         setError('');
       },
       (e) => {

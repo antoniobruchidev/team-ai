@@ -7,7 +7,8 @@ import {
   SAFE_HTML_LINE,
   HANDED_FILE_MAX,
   byteLimit,
-  isNewerRead,
+  newestRead,
+  type HandoffState,
   keyBytes,
   merged,
   shellView,
@@ -172,16 +173,37 @@ describe('withCsp', () => {
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +
     '<meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">';
-  const page = (html: string) => withCsp(html).replace(HEAD, '');
+  const START = '<!doctype html>' + HEAD;
+  const page = (html: string) => {
+    const out = withCsp(html);
+    expect(out.startsWith(START)).toBe(true);
+    return out.slice(START.length);
+  };
   const live = /<(link|meta|base)(?=[\s/>])/i;
 
   it('puts our policy, charset and viewport first, with no script and no network', () => {
     const out = withCsp('<p>hi</p>');
-    expect(out).toBe(HEAD + '<p>hi</p>');
+    expect(out).toBe(START + '<p>hi</p>');
     expect(out).not.toContain('script-src');
   });
-  it('keeps a leading doctype first', () => {
-    expect(withCsp('  <!DOCTYPE html><p>x</p>')).toBe('  <!DOCTYPE html>' + HEAD + '<p>x</p>');
+  it("always starts with our doctype and policy, dropping only a doctype at the very start", () => {
+    expect(withCsp('  <!DOCTYPE html><p>x</p>')).toBe(START + '<p>x</p>');
+    expect(withCsp('\uFEFF\t\n\f\r <!doctype html SYSTEM "x"><p>x</p>')).toBe(START + '<p>x</p>');
+  });
+  it('lets nothing of the page come before our policy', () => {
+    const lead = ['\u00A0', '\v', '\u2000', '\u3000', '\uFEFF\uFEFF', 'text '];
+    for (const l of lead) {
+      for (const rest of ['<!doctype html><img src=//203.0.113.5/x>', '<img src=//203.0.113.5/x>']) {
+        const out = withCsp(l + rest);
+        expect(out.startsWith(START)).toBe(true);
+        expect(out.slice(START.length)).toBe(l + rest);
+      }
+    }
+    for (const doc of ['plain text', '<html><head><title>t</title></head><body>b</body></html>', '<body>b</body>', '<!-- c --><p>x</p>', '']) {
+      expect(withCsp(doc)).toBe(START + doc);
+    }
+    expect(withCsp('\uFEFF<p>x</p>')).toBe(START + '\uFEFF<p>x</p>');
+    expect(withCsp('\uFEFF<!doctype html><p>x</p>')).toBe(START + '<p>x</p>');
   });
   it('removes every link, meta and base of the page, whatever their spelling', () => {
     const cases = [
@@ -210,6 +232,9 @@ describe('withCsp', () => {
   it('leaves no live tag when removing one joins the text around it', () => {
     const out = page('<<meta x>meta http-equiv=refresh content="0;url=https://203.0.113.5/">');
     expect(out).not.toMatch(live);
+    expect(out).not.toContain(' x>');
+    const plain = page('<p>a</p><meta name="gone-attr" content="gone-value"><p>b</p>');
+    expect(plain).toBe('<p>a</p><p>b</p>');
   });
   it('leaves an unterminated tag at the end as text, not live', () => {
     const out = page('<p>x</p><meta http-equiv=refresh content="0;url=https://203.0.113.5/"');
@@ -247,12 +272,16 @@ describe('byteLimit', () => {
   });
 });
 
-describe('isNewerRead', () => {
-  it('applies a read only when it was made after the one applied', () => {
-    expect(isNewerRead(1, null)).toBe(true);
-    expect(isNewerRead(3, 2)).toBe(true);
-    expect(isNewerRead(2, 3)).toBe(false);
-    expect(isNewerRead(3, 3)).toBe(false);
+describe('newestRead', () => {
+  const r = (seq: number, state: HandoffState) => ({ seq, made: seq * 10, state, exit: null });
+  it('keeps whichever read was made last', () => {
+    expect(newestRead(null, r(1, 'waiting'))).toEqual(r(1, 'waiting'));
+    expect(newestRead(r(2, 'running'), r(1, 'waiting'))).toEqual(r(2, 'running'));
+    expect(newestRead(r(1, 'waiting'), r(2, 'running'))).toEqual(r(2, 'running'));
+  });
+  it('lets a newer state read win over a command read that answers later', () => {
+    const kept = newestRead(null, r(2, 'running')); // the state read, while no command was shown yet
+    expect(newestRead(kept, r(1, 'waiting')).state).toBe('running'); // the command read, made first
   });
 });
 
