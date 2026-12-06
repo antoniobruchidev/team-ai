@@ -45,6 +45,10 @@ Allow that port to the machine in the tailnet's access controls. A connection th
 
 Press `Rotate phone token` in Settings → Devices (it asks first). The new token is shown once, and every remote device except the one you pressed it on is forgotten. Or run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active). Then sign in again. `Forget` on a single device cuts just that one off.
 
+## The phone app
+
+TeamAI also has a phone app for Android and iPhone, in `mobile/`. It signs in with the same `Connect phone` link and does more than the phone web page: see [The phone app](mobile-app.md). It has not been run on a phone yet.
+
 ## Phone-friendly features
 
 - The phone gets its own layout: the workflow picker, the Operator's terminal full screen, and a record button to talk to the Operator by voice. See the phone voice page.

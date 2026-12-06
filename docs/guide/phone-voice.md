@@ -1,6 +1,6 @@
 # Talking to the Operator from the phone
 
-TeamAI lets you talk to a workflow's Operator by voice from a phone. You record a message, it is transcribed on your own machine and typed into the Operator's session, and the reply comes back on screen and, on request, read aloud. This page covers the phone layout, recording, menus, replies and the transcription settings. To reach the UI from a phone first, see the phone access page. To control the desktop canvas with your hands, started and stopped by voice, see [Hand gestures on the canvas](gestures.md).
+TeamAI lets you talk to a workflow's Operator by voice from a phone. You record a message, it is transcribed on your own machine and typed into the Operator's session, and the reply comes back on screen and, on request, read aloud. This page covers the phone layout, recording, menus, replies and the transcription settings. To reach the UI from a phone first, see the phone access page. To control the desktop canvas with your hands, started and stopped by voice, see [Hand gestures on the canvas](gestures.md). The phone app, which can also transcribe on the phone itself, is described in [The phone app](mobile-app.md).
 
 ## The phone layout
 
