@@ -4,3 +4,11 @@
 export function allowsNavigation(url: string): boolean {
   return url === 'about:blank';
 }
+
+/** A web view whose page is somewhere other than the inline page must be stopped and mounted afresh.
+ * Android lets a navigation through when the app has not answered `onShouldStartLoadWithRequest` within
+ * 250 ms (SHOULD_OVERRIDE_URL_LOADING_TIMEOUT in react-native-webview's RNCWebViewClient.java), so the
+ * check above is not enough there. An empty URL is not a navigation: nothing has loaded yet. */
+export function mustReset(url: string): boolean {
+  return url !== '' && url !== 'about:blank';
+}

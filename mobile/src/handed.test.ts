@@ -179,7 +179,7 @@ describe('withCsp', () => {
     expect(out.startsWith(START)).toBe(true);
     return out.slice(START.length);
   };
-  const live = /<(link|meta|base)(?=[\s/>])/i;
+  const live = /<(link|meta|base|iframe|frame|frameset|object|embed)(?=[\s/>])/i;
 
   it('puts our policy, charset and viewport first, with no script and no network', () => {
     const out = withCsp('<p>hi</p>');
@@ -223,6 +223,24 @@ describe('withCsp', () => {
       expect(out).not.toMatch(live);
       expect(out).not.toContain('203.0.113.5');
     }
+  });
+  it('removes frames, objects and embeds: a srcdoc page is not governed by the policy for its hints', () => {
+    const cases = [
+      '<iframe srcdoc="&lt;link rel=preconnect href=//x.203.0.113.5&gt;"></iframe>',
+      '<IFRAME/srcdoc="&lt;link rel=dns-prefetch href=//203.0.113.5&gt;"></IFRAME>',
+      '<iframe\nsrcdoc=\'&lt;meta http-equiv=refresh content="0;url=https://203.0.113.5/"&gt;\'>',
+      '<frameset><frame src="https://203.0.113.5/"></frameset>',
+      '<object data="https://203.0.113.5/x"></object>',
+      '<embed src="https://203.0.113.5/x">',
+    ];
+    for (const c of cases) {
+      const out = page(`<p>a</p>${c}<p>b</p>`);
+      expect(out).not.toMatch(live);
+      expect(out.toLowerCase()).not.toContain('<iframe');
+      expect(out).not.toContain('203.0.113.5');
+    }
+    expect(page('<p>x</p><iframe srcdoc="a>b')).not.toMatch(live); // unterminated: left as text
+    expect(page('<p>an iframe, a frame and <framer> stay</p>')).toBe('<p>an iframe, a frame and <framer> stay</p>');
   });
   it('removes a whole tag even with > inside a quoted value', () => {
     const out = page('<meta content="a>b" http-equiv=refresh><p>x</p>');

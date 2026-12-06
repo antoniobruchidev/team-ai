@@ -176,9 +176,13 @@ const CSP =
 
 export const SAFE_HTML_LINE = 'Shown without scripts or network';
 
-const OPENING = /<(link|meta|base)(?=[\s/>])/gi;
+/** Tags removed from a handed page. link, meta and base: the policy does not govern preconnect or
+ * dns-prefetch links, and a refresh meta is a navigation. iframe, frame, frameset, object and embed: a
+ * nested document (an iframe's `srcdoc`, whose entities the parser decodes into markup) has its own hints
+ * that the inherited policy does not govern either. */
+const OPENING = /<(link|meta|base|iframe|frame|frameset|object|embed)(?=[\s/>])/gi;
 
-/** The page without its link, meta and base tags, each removed up to its closing `>` (a quoted value may
+/** The page without the tags in OPENING, each removed up to its closing `>` (a quoted value may
  * hold `>`; any quote is taken as opening one, which can only make a removal longer than the parser's tag).
  * One pass, linear in the page: an unterminated tag stops the removal and is left for `withCsp` to turn into
  * text, as is any new opening that a removal joined together. */
@@ -212,9 +216,8 @@ const LEADING_DOCTYPE = /^\uFEFF?[\t\n\f\r ]*<!doctype[^>]*>/i;
 
 /** The page behind our own doctype and head: policy, dns-prefetch off, charset, viewport. Nothing of the
  * page ever comes before them, so the parser always puts our policy in the head; only a doctype at the
- * very start is dropped (ours replaces it), anything else is kept where it is. Every `<link`, `<meta` and
- * `<base` of the page is removed: the policy does not govern preconnect or dns-prefetch links, and a
- * refresh meta is a navigation. Whatever opening is left (unterminated, or joined by a removal) becomes
+ * very start is dropped (ours replaces it), anything else is kept where it is. Every opening in OPENING
+ * (link, meta, base, and the frame, object and embed tags) is removed. Whatever opening is left (unterminated, or joined by a removal) becomes
  * text. Nothing then loads from the network and no script runs; the web view's JavaScript switch is the
  * real control for script. */
 export function withCsp(html: string): string {

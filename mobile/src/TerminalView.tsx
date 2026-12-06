@@ -5,7 +5,7 @@ import { createOutbox, parsePageMessage } from './terminalBridge';
 import { connect, type Feed } from './terminalFeed';
 import { TERMINAL_HTML } from './terminalHtml';
 import { colors } from './theme';
-import { allowsNavigation } from './webNavigation';
+import { allowsNavigation, mustReset } from './webNavigation';
 
 export type TerminalViewHandle = {
   /** Writes bytes to the session; does nothing unless the view has `input`. */
@@ -87,6 +87,12 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
       // to the system browser by react-native-webview instead of being refused.
       originWhitelist={['*']}
       onShouldStartLoadWithRequest={(req) => allowsNavigation(req.url)}
+      // A navigation that got through anyway (Android, a late answer above): stop it and start over.
+      onNavigationStateChange={(nav) => {
+        if (!mustReset(nav.url)) return;
+        web.current?.stopLoading();
+        restart();
+      }}
       onMessage={onMessage}
       onContentProcessDidTerminate={restart}
       onRenderProcessGone={restart}

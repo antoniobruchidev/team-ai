@@ -1241,7 +1241,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:39151716-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, camera, microphone and speech permissions, router, camera, audio and speech plugins. <!--hash:adb051fe-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, camera, microphone and speech permissions, router without sitemap, camera, audio and speech plugins. <!--hash:d4295937-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
 - `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:2c2e6156-->
@@ -1249,6 +1249,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/
 
+- `+native-intent.ts` — expo-router's hook for links from outside the app: a launching link opens the home screen, a link while running is dropped. <!--hash:fd76f68d-->
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:ed113c6b-->
 - `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:6d298251-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
@@ -1260,11 +1261,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/file/[slug]/
 
-- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off and no navigation. <!--hash:ef259848-->
+- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off, no navigation, reset if it navigates. <!--hash:da0ede06-->
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:3a57d22f-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:6bf2a8a8-->
 
 ## mobile/scripts/
 
@@ -1277,7 +1278,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:4801cd8d-->
-- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:bb105054-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:f02b75eb-->
 - `UnlockSheet.tsx` — Modal asking for the shell password with Unlock and Cancel, mounted once in the signed-in layout. <!--hash:f9c47f21-->
 - `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:8be398fe-->
@@ -1290,12 +1291,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:26e646a8-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
-- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:e0cdc5b7-->
-- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:004764d5-->
+- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:fb058b85-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML policy head, read order, shell states. <!--hash:ff5171db-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
 - `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
+- `linkIntent.test.ts` — Tests that an outside link opens only the home screen on launch and is dropped while the app runs. <!--hash:b51c6f63-->
+- `linkIntent.ts` — Pure rule for links from outside the app: home screen on a cold start, ignored while running, so no link opens a screen. <!--hash:691fbfc2-->
 - `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:4d72e74d-->
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
 - `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
@@ -1331,8 +1334,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlock.ts` — Holds the shell unlock: ensure, submit password, cancel, lapsed, lock, refusal sentences; zustand store useUnlock. <!--hash:172fd0bf-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
-- `webNavigation.test.ts` — Tests the terminal web view refuses every URL but its inline page. <!--hash:f050d122-->
-- `webNavigation.ts` — The terminal web view's navigation check: only its own inline page may load. <!--hash:aa7c75e1-->
+- `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:ba6e55dc-->
+- `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:e5d3ca39-->
 
 ## mobile/src/stores/
 

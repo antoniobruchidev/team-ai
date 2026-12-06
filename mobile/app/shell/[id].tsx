@@ -34,13 +34,19 @@ function endMarker(h: Handoff): string | null {
  * unlock: nothing is asked for before it is held. The command never runs by opening this screen: the
  * backend waits for a bare Enter, which only the Run button sends, once. */
 export default function ShellScreen() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id: string; slug: string }>();
   // Only what the backend issues: anything else (`..`, `/`, ...) could change the path asked for. A
   // parameter that fails shows "gone", and nothing is requested, opened or asked for.
   const id = safeParam(params.id);
   const slug = safeParam(params.slug);
+  // One body per command: Run's once-only guard, the state shown and the key row never carry over to
+  // another command if the parameters change under a mounted screen.
+  return <ShellBody key={`${slug}/${id}`} id={id} slug={slug} />;
+}
+
+function ShellBody({ id, slug }: { id: string | null; slug: string | null }) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const bad = !id || !slug;
   const path = bad ? '' : `/api/workflows/${slug}/shell/${id}`;
   const { held, ensure, lapsed } = useUnlock();

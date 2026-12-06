@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -10,7 +10,7 @@ import { SAFE_HTML_LINE, byteLimit, safeParam, sizeText, tooLarge, viewerFor, wi
 import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
 import { colors } from '@/theme';
-import { allowsNavigation } from '@/webNavigation';
+import { allowsNavigation, mustReset } from '@/webNavigation';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -23,12 +23,17 @@ type Shown =
 /** One handed file. Its text is untrusted: markdown and text are native text, HTML is drawn with
  * JavaScript off and nothing loaded from anywhere, an image is shown from memory. */
 export default function FileScreen() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ slug: string; id: string }>();
   // Only what the backend issues: anything else (`..`, `/`, ...) could change the path asked for.
   const slug = safeParam(params.slug);
   const id = safeParam(params.id);
+  // One body per file: nothing shown for one file survives a change of parameters.
+  return <FileBody key={`${slug}/${id}`} slug={slug} id={id} />;
+}
+
+function FileBody({ slug, id }: { slug: string | null; id: string | null }) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [file, setFile] = useState<HandedFile | null>(null);
   const [shown, setShown] = useState<Shown>({ status: 'loading' });
 
@@ -154,8 +159,13 @@ function Body({ shown, title }: { shown: Shown; title: string }) {
 
 /** A handed HTML page: no script, no network (the policy meta), no navigation, no files, no storage. */
 function HtmlView({ html }: { html: string }) {
+  const web = useRef<WebView>(null);
+  // A new key mounts a fresh web view showing the page again.
+  const [key, setKey] = useState(0);
   return (
     <WebView
+      key={key}
+      ref={web}
       style={styles.web}
       source={{ html: withCsp(html), baseUrl: 'about:blank' }}
       // The control: nothing in the page runs.
@@ -164,6 +174,12 @@ function HtmlView({ html }: { html: string }) {
       // failing the whitelist would be handed to the system by react-native-webview instead.
       originWhitelist={['*']}
       onShouldStartLoadWithRequest={(req) => allowsNavigation(req.url)}
+      // A navigation that got through anyway (Android, a late answer above): stop it and show the page again.
+      onNavigationStateChange={(nav) => {
+        if (!mustReset(nav.url)) return;
+        web.current?.stopLoading();
+        setKey((k) => k + 1);
+      }}
       allowFileAccess={false}
       allowFileAccessFromFileURLs={false}
       allowUniversalAccessFromFileURLs={false}
