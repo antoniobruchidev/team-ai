@@ -70,6 +70,9 @@ export function clipRecorder(rec: Recorderish): ClipRecorder {
     stop: async () => {
       try {
         await rec.stop();
+      } catch {
+        // The phone's own failure, not the network's: say so in the recorder's words.
+        throw new VoiceError(MESSAGES.nothingRecorded);
       } finally {
         void leaveRecordingMode();
       }

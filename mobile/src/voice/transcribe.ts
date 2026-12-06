@@ -1,3 +1,4 @@
+import { File } from 'expo-file-system';
 import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import { api, TRANSCRIBE_TIMEOUT_MS } from '@/api';
 import { MESSAGES, VoiceError, type PhoneLanguage, type PhoneRecognizer } from './flow';
@@ -5,8 +6,11 @@ import { MESSAGES, VoiceError, type PhoneLanguage, type PhoneRecognizer } from '
 /** On my machine: the clip goes to TeamAI's backend, which transcribes it and sends nothing on until Send. */
 export async function onMachine(uri: string): Promise<string> {
   const form = new FormData();
-  // React Native's FormData takes a file as { uri, name, type }; the backend accepts .m4a / audio/mp4.
-  form.append('audio', { uri, name: 'clip.m4a', type: 'audio/mp4' } as unknown as Blob);
+  // The fetch in Expo SDK 57 (expo/fetch) builds the multipart body itself and refuses React Native's
+  // { uri, name, type } file shape; it takes a part that has bytes(), and reads its name and type for the
+  // part's headers. The backend accepts .m4a / audio/mp4.
+  const clip = new File(uri);
+  form.append('audio', { bytes: () => clip.bytes(), name: 'clip.m4a', type: 'audio/mp4' } as unknown as Blob);
   const answer = await api<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: form, timeoutMs: TRANSCRIBE_TIMEOUT_MS });
   return answer.text ?? '';
 }

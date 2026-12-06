@@ -99,3 +99,11 @@ test('removeClip and clipSize tolerate a missing file', () => {
   expect(() => removeClip('file:///gone.m4a')).not.toThrow();
   expect(clipSize('file:///gone.m4a')).toBe(0);
 });
+
+test('a stop the phone refuses is the recorder\'s own failure, not a network one', async () => {
+  const { rec } = fakeRecorder();
+  const r = clipRecorder(rec);
+  await r.start();
+  rec.stop.mockRejectedValueOnce(new Error('native stop failed'));
+  await expect(r.stop()).rejects.toThrow(MESSAGES.nothingRecorded);
+});

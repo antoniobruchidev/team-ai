@@ -1359,14 +1359,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:6d335b34-->
 - `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:1b140de6-->
-- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:21213c5a-->
-- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:d560ddbd-->
+- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:0fd3487c-->
+- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:a1309dfd-->
 - `recordTap.test.ts` — Tests for the record tap and review target decisions. <!--hash:5c343fd9-->
 - `recordTap.ts` — Record-button tap decision (a tap during recording always stops) and which target the review sheet shows. <!--hash:1d3c6216-->
-- `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:71d09a71-->
-- `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:d6c3dda5-->
-- `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:4bc9c2dd-->
-- `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:40a6f818-->
+- `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:56599da6-->
+- `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:f8d6cb42-->
+- `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:e43f0469-->
+- `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:025c4983-->
 - `voice.ts` — The app's single voice flow wired to the recorder, transcribers, API and shell unlock, with its React hook. <!--hash:c2b452f9-->
 
 ## mobile/terminal-web/

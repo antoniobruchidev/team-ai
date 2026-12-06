@@ -128,7 +128,9 @@ export function voiceMessage(e: unknown, stage: Stage): string {
   if (status === null) {
     // No status after the recording stage means the request never got an answer. The phone's own
     // failures are VoiceErrors, and the fetch in use throws its own error class, not a TypeError.
-    if (stage !== 'record' || e instanceof TypeError) return MESSAGES.cannotReach;
+    // A text that was already on its way may have been typed into the session: say so, as for a timeout.
+    if (stage === 'operator' || stage === 'super') return MESSAGES.mayHaveArrived;
+    if (stage === 'transcribe' || e instanceof TypeError) return MESSAGES.cannotReach;
     return own ?? MESSAGES.nothingRecorded;
   }
   if (stage === 'transcribe' || stage === 'record') {

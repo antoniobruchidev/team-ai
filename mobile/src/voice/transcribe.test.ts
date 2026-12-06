@@ -25,6 +25,20 @@ jest.mock('expo-speech-recognition', () => ({
   },
 }));
 
+const mockBytesOf: string[] = [];
+jest.mock('expo-file-system', () => ({
+  File: class {
+    uri: string;
+    constructor(uri: string) {
+      this.uri = uri;
+    }
+    async bytes() {
+      mockBytesOf.push(this.uri);
+      return new Uint8Array([1, 2, 3]);
+    }
+  },
+}));
+
 const emit = (name: string, e: unknown = null) => mockHandlers.get(name)?.forEach((fn) => fn(e));
 const result = (transcript: string, isFinal: boolean) => emit('result', { isFinal, results: [{ transcript }] });
 const listeners = () => [...mockHandlers.values()].reduce((n, s) => n + s.size, 0);
@@ -47,7 +61,16 @@ test('onMachine uploads the clip as the multipart field audio and returns the te
   expect(init.method).toBe('POST');
   expect(init.body).toBeInstanceOf(FormData);
   expect(init.timeoutMs).toBe(270_000); // the machine transcribes before it answers
-  expect(append.mock.calls).toEqual([['audio', { uri: 'file:///cache/rec-1.m4a', name: 'clip.m4a', type: 'audio/mp4' }]]);
+  // The part carries the clip's bytes, a name and a type: the shape expo/fetch turns into a multipart
+  // body. It must not be React Native's { uri } shape, which that fetch refuses before sending anything.
+  expect(append.mock.calls).toHaveLength(1);
+  const [field, part] = append.mock.calls[0] as unknown as [string, { bytes: () => Promise<Uint8Array>; name: string; type: string; uri?: string }];
+  expect(field).toBe('audio');
+  expect(part.name).toBe('clip.m4a');
+  expect(part.type).toBe('audio/mp4');
+  expect(part.uri).toBeUndefined();
+  await expect(part.bytes()).resolves.toEqual(new Uint8Array([1, 2, 3]));
+  expect(mockBytesOf).toEqual(['file:///cache/rec-1.m4a']);
   append.mockRestore();
 });
 
