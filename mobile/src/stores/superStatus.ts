@@ -49,14 +49,14 @@ export const useSuperStatus = create<SuperState>((set) => {
   const act = async (path: string, init: { json?: unknown; unlock?: boolean } = {}) => {
     const send = () => api<SuperAnswer>(path, { method: 'POST', ...init });
     try {
-      if (init.unlock && !(await ensureUnlock())) return; // cancelled: nothing happens, no error
+      if (init.unlock && !(await ensureUnlock())) return set({ error: null }); // cancelled: nothing happens, no error
       let answer: SuperAnswer;
       try {
         answer = await send();
       } catch (e) {
         if (!(init.unlock && e instanceof ApiError && e.code === 'shell_locked')) throw e;
         lapsed();
-        if (!(await ensureUnlock())) return;
+        if (!(await ensureUnlock())) return set({ error: null });
         answer = await send();
       }
       ticket(); // polls sent before this answer are now stale

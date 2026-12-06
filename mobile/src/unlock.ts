@@ -42,8 +42,12 @@ interface UnlockState {
 }
 
 let waiters: Array<(ok: boolean) => void> = [];
+// Bumped whenever a prompt ends (settle) or is reset: an answer that was requested under an older
+// number belongs to a prompt, or a session, that is gone and is dropped.
+let generation = 0;
 
 function settle(ok: boolean): void {
+  generation += 1;
   const all = waiters;
   waiters = [];
   useUnlock.setState({ prompting: false, busy: false, error: null });
@@ -56,7 +60,8 @@ export function ensureUnlock(): Promise<boolean> {
   if (getUnlock()) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
     waiters.push(resolve);
-    useUnlock.setState({ prompting: true, error: null });
+    // A caller joining an open sheet leaves the refusal it shows alone.
+    if (!useUnlock.getState().prompting) useUnlock.setState({ prompting: true, error: null });
   });
 }
 
@@ -65,12 +70,14 @@ export async function submitPassword(password: string): Promise<void> {
   const s = useUnlock.getState();
   if (!s.prompting || s.busy) return;
   useUnlock.setState({ busy: true, error: null });
+  const mine = generation;
   try {
     const answer = await api<{ unlock: string }>('/api/shell/unlock', { method: 'POST', json: { password } });
+    if (mine !== generation) return; // cancelled or signed out meanwhile: the token just lapses
     setUnlock(answer.unlock);
     settle(true);
   } catch (e) {
-    if (useUnlock.getState().prompting) useUnlock.setState({ busy: false, error: refusalMessage(e) });
+    if (mine === generation) useUnlock.setState({ busy: false, error: refusalMessage(e) });
   }
 }
 

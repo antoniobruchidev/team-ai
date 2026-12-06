@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { keyboardBehavior } from '@/keyboardBehavior';
 import { cancelUnlock, submitPassword, useUnlock } from '@/unlock';
 import { colors } from '@/theme';
 
@@ -22,7 +23,7 @@ export function UnlockSheet() {
 
   return (
     <Modal transparent animationType="fade" visible={prompting} onRequestClose={cancelUnlock}>
-      <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.backdrop} behavior={keyboardBehavior(Platform.OS)}>
         <View style={styles.card}>
           <Text style={styles.title}>Unlock the shell</Text>
           <Text style={styles.hint}>Type the shell password for this machine.</Text>

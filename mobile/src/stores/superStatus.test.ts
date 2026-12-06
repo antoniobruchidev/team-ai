@@ -158,3 +158,10 @@ it('setDogs(true) sends the unlock, setDogs(false) does not', async () => {
   expect(mockApi).toHaveBeenLastCalledWith('/api/super/dogs', { method: 'POST', json: { on: false } });
   expect(useSuperStatus.getState().dogs).toBe(false);
 });
+
+it('a cancelled prompt clears an older error', async () => {
+  useSuperStatus.setState({ error: 'it is busy' });
+  mockEnsure.mockResolvedValue(false);
+  await useSuperStatus.getState().start();
+  expect(useSuperStatus.getState().error).toBeNull();
+});

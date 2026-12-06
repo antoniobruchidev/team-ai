@@ -135,3 +135,72 @@ describe('refusalMessage', () => {
     expect(refusalMessage('weird')).toBe('Could not unlock.');
   });
 });
+
+describe('a late answer', () => {
+  const pending = () => {
+    let ok!: (v: unknown) => void;
+    let fail!: (e: unknown) => void;
+    mockApi.mockImplementationOnce(() => new Promise((res, rej) => ((ok = res), (fail = rej))));
+    return { ok: (v: unknown) => ok(v), fail: (e: unknown) => fail(e) };
+  };
+
+  it('is dropped after sign-out: no token, not held, nothing resolves late', async () => {
+    const req = pending();
+    let done: boolean | null = null;
+    void ensureUnlock().then((v) => (done = v));
+    const sub = submitPassword('pw');
+    resetUnlock();
+    await Promise.resolve();
+    expect(done).toBe(false);
+    req.ok({ unlock: 'old' });
+    await sub;
+    expect(getUnlock()).toBeNull();
+    expect(useUnlock.getState().held).toBe(false);
+    expect(mockApi).toHaveBeenCalledTimes(1); // no lock call with the dropped token
+  });
+
+  it('is dropped after cancel', async () => {
+    const req = pending();
+    const p = ensureUnlock();
+    const sub = submitPassword('pw');
+    cancelUnlock();
+    await expect(p).resolves.toBe(false);
+    req.ok({ unlock: 'old' });
+    await sub;
+    expect(getUnlock()).toBeNull();
+    expect(useUnlock.getState()).toMatchObject({ held: false, prompting: false });
+  });
+
+  it('as a success does not resolve a new prompt', async () => {
+    const req = pending();
+    void ensureUnlock();
+    const sub = submitPassword('pw');
+    cancelUnlock();
+    let done: boolean | null = null;
+    void ensureUnlock().then((v) => (done = v));
+    req.ok({ unlock: 'old' });
+    await sub;
+    expect(done).toBeNull();
+    expect(getUnlock()).toBeNull();
+    expect(useUnlock.getState()).toMatchObject({ prompting: true, busy: false });
+  });
+
+  it('as a failure writes no refusal under a new prompt', async () => {
+    const req = pending();
+    void ensureUnlock();
+    const sub = submitPassword('pw');
+    cancelUnlock();
+    void ensureUnlock();
+    req.fail(new ApiError(403, 'shell_wrong', 'shell_wrong'));
+    await sub;
+    expect(useUnlock.getState()).toMatchObject({ prompting: true, error: null });
+  });
+});
+
+it('a caller joining the open sheet leaves its refusal showing', async () => {
+  mockApi.mockRejectedValueOnce(new ApiError(403, 'shell_wrong', 'shell_wrong'));
+  void ensureUnlock();
+  await submitPassword('bad');
+  void ensureUnlock();
+  expect(useUnlock.getState().error).toBe('Wrong password.');
+});
