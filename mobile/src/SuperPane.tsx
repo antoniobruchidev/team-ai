@@ -1,12 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { dogsLabel, dogsSwitch, errorLine, superView } from '@/superPane';
+import { dogsLabel, dogsSwitch, errorLine, paneBody, staleLock, superView } from '@/superPane';
 import { useSuperStatus } from '@/stores/superStatus';
 import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 import { TerminalView } from '@/TerminalView';
 import { useUnlock } from '@/unlock';
-import { ReviewSheet } from '@/voice/ReviewSheet';
 
 /** The super-operator's pane: laid over the Operator's pane (which stays mounted underneath) while
  * the Super chip is on. Its terminal is read-only. Mounted only while open, so closing it closes
@@ -26,6 +25,14 @@ function Open() {
   const view = superView({ open: true, state: running ? 'running' : 'stopped', held });
   const sw = dogsSwitch({ dogs, dogsBlocked });
   const line = errorLine(error);
+
+  // The unlock came back another way (Start): the 4423 is stale, so a fresh terminal replaces the button.
+  useEffect(() => {
+    if (!staleLock({ closed, held })) return;
+    setClosed(null);
+    setSession((n) => n + 1);
+  }, [closed, held]);
+  const body = paneBody({ view, loaded, closed });
 
   const onClosed = (code: number) => {
     setClosed(code);
@@ -63,13 +70,13 @@ function Open() {
       {!!sw.reason && <Text style={styles.note}>{sw.reason}</Text>}
       {!!line && <Text style={styles.error}>{line}</Text>}
       <View style={styles.body}>
-        {!loaded ? (
+        {body === 'loading' ? (
           <Centered text="Loading…" />
-        ) : view === 'stopped' ? (
+        ) : body === 'stopped' ? (
           <Centered text="The super-operator is stopped" />
-        ) : closed === 4403 ? (
+        ) : body === 'denied' ? (
           <Centered text="This device may not watch the super-operator" />
-        ) : view === 'locked' || closed === 4423 ? (
+        ) : body === 'unlock' ? (
           <View style={styles.center}>
             <Pressable accessibilityRole="button" accessibilityLabel="Unlock to watch" onPress={() => void watch()} style={styles.button}>
               <Text style={styles.buttonText}>Unlock to watch</Text>
@@ -79,7 +86,6 @@ function Open() {
           <TerminalView key={session} path="/ws/super/terminal" unlock onClosed={onClosed} />
         )}
       </View>
-      <ReviewSheet kind="super" />
     </View>
   );
 }

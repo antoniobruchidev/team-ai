@@ -1,8 +1,14 @@
 import type { Target, VoiceState } from './flow';
 
-/** The target a tap on the record button hands to the flow, or null when it must do nothing.
- * While recording a tap always stops, whatever the current target is: the flow stops the
- * recording it started, so it is handed that recording's own target. */
-export function tapTarget(state: VoiceState, current: Target | null): Target | null {
-  return state.kind === 'recording' ? state.target : current;
+/** A tap on the record button. While recording it always stops, whatever the current target is: the flow
+ * stops the recording it started, so it is handed that recording's own target. Else it starts for the
+ * current target, and does nothing without one. */
+export function pressRecord(state: VoiceState, current: Target | null, tap: (t: Target) => void): void {
+  const t = state.kind === 'recording' ? state.target : current;
+  if (t) tap(t);
+}
+
+/** The target of the text on the review sheet, or null while no sheet shows. */
+export function reviewTarget(state: VoiceState): Target | null {
+  return state.kind === 'review' || state.kind === 'sending' ? state.target : null;
 }

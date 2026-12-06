@@ -1,4 +1,4 @@
-import { dogsLabel, dogsSwitch, errorLine, superView, voiceTarget } from './superPane';
+import { dogsLabel, dogsSwitch, errorLine, paneBody, staleLock, superView, voiceTarget } from './superPane';
 
 describe('superView', () => {
   it('is closed when the pane is closed, whatever the state', () => {
@@ -41,13 +41,43 @@ describe('dogsSwitch', () => {
 });
 
 describe('voiceTarget', () => {
-  it('is the super-operator while the pane is open', () => {
-    expect(voiceTarget({ superOpen: true, slug: 'a' })).toEqual({ kind: 'super' });
-    expect(voiceTarget({ superOpen: true, slug: null })).toEqual({ kind: 'super' });
+  it('is the super-operator while the pane is open and it runs', () => {
+    expect(voiceTarget({ superOpen: true, running: true, slug: 'a' })).toEqual({ kind: 'super' });
+    expect(voiceTarget({ superOpen: true, running: true, slug: null })).toEqual({ kind: 'super' });
   });
-  it('is the chosen workflow otherwise, or none', () => {
-    expect(voiceTarget({ superOpen: false, slug: 'a' })).toEqual({ kind: 'operator', slug: 'a' });
-    expect(voiceTarget({ superOpen: false, slug: null })).toBeNull();
+  it('is none while the pane is open and the super-operator is stopped', () => {
+    expect(voiceTarget({ superOpen: true, running: false, slug: 'a' })).toBeNull();
+  });
+  it('is the chosen workflow otherwise, or none, whether or not the super-operator runs', () => {
+    expect(voiceTarget({ superOpen: false, running: false, slug: 'a' })).toEqual({ kind: 'operator', slug: 'a' });
+    expect(voiceTarget({ superOpen: false, running: true, slug: null })).toBeNull();
+  });
+});
+
+describe('paneBody', () => {
+  it('loads first, then follows the view', () => {
+    expect(paneBody({ view: 'terminal', loaded: false, closed: null })).toBe('loading');
+    expect(paneBody({ view: 'stopped', loaded: true, closed: null })).toBe('stopped');
+    expect(paneBody({ view: 'locked', loaded: true, closed: null })).toBe('unlock');
+    expect(paneBody({ view: 'terminal', loaded: true, closed: null })).toBe('terminal');
+  });
+  it('refuses a device that may not watch, and asks to unlock after a lapse', () => {
+    expect(paneBody({ view: 'terminal', loaded: true, closed: 4403 })).toBe('denied');
+    expect(paneBody({ view: 'terminal', loaded: true, closed: 4423 })).toBe('unlock');
+  });
+  it('a stopped super-operator shows stopped whatever closed says', () => {
+    expect(paneBody({ view: 'stopped', loaded: true, closed: 4403 })).toBe('stopped');
+  });
+});
+
+describe('staleLock', () => {
+  it('is true when an unlock came back after the lapse', () => {
+    expect(staleLock({ closed: 4423, held: true })).toBe(true);
+  });
+  it('is false while still locked or for another close', () => {
+    expect(staleLock({ closed: 4423, held: false })).toBe(false);
+    expect(staleLock({ closed: 4403, held: true })).toBe(false);
+    expect(staleLock({ closed: null, held: true })).toBe(false);
   });
 });
 

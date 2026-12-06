@@ -2,6 +2,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useWorkflows } from '@/stores/workflows';
 import { colors } from '@/theme';
 import type { Target } from './flow';
+import { reviewTarget } from './recordTap';
 import { useVoice, voice } from './voice';
 
 function useTargetName(target: Target | null): string {
@@ -11,13 +12,13 @@ function useTargetName(target: Target | null): string {
   return list.find((w) => w.slug === target.slug)?.name ?? target.slug;
 }
 
-/** The heard text, read-only, with Send and Cancel, over the lower part of a pane. Shown only for a text
- * whose captured target is of this pane's `kind`. */
-export function ReviewSheet({ kind }: { kind: Target['kind'] }) {
+/** The heard text, read-only, with Send and Cancel, over the lower part of the pane area, whichever pane
+ * shows. It names where the text goes (the flow's captured target). */
+export function ReviewSheet() {
   const state = useVoice();
-  const open = (state.kind === 'review' || state.kind === 'sending') && state.target.kind === kind;
-  const name = useTargetName(open ? state.target : null);
-  if (!open) return null;
+  const target = reviewTarget(state);
+  const name = useTargetName(target);
+  if (!target || (state.kind !== 'review' && state.kind !== 'sending')) return null;
   const sending = state.kind === 'sending';
 
   return (
