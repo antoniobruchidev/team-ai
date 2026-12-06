@@ -154,8 +154,31 @@ function walk(tokens: Token[], i: number): [Block[], number] {
   return [out, i];
 }
 
+/** Agent text is shown up to this many characters; the rest stays on the desktop. */
+export const MAX_TEXT = 20_000;
+export const CUT_LINE = '… cut here; the rest is on the desktop';
+
+/** True when `blocks` would cut `text`. */
+export const isCut = (text: string): boolean => text.length > MAX_TEXT;
+
 /** The tokens of `text` as native-friendly blocks. Untrusted text: pure, and it never produces an
- * address to load or a handler to run. */
+ * address to load or a handler to run. Text past `MAX_TEXT` is cut and a last line says so. */
 export function blocks(text: string): Block[] {
-  return walk(md.parse(text, {}), 0)[0];
+  const cut = isCut(text);
+  const out = walk(md.parse(cut ? text.slice(0, MAX_TEXT) : text, {}), 0)[0];
+  if (cut) out.push({ type: 'paragraph', spans: [{ text: CUT_LINE, italic: true }] });
+  return out;
+}
+
+const memo = new Map<string, Block[]>();
+const MEMO_MAX = 50;
+
+/** `blocks`, remembered for the same text so a re-render does not parse it again. */
+export function blocksOf(text: string): Block[] {
+  const hit = memo.get(text);
+  if (hit) return hit;
+  const out = blocks(text);
+  if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value as string);
+  memo.set(text, out);
+  return out;
 }

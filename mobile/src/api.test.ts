@@ -136,3 +136,8 @@ describe('socketUrl', () => {
     expect(socketUrl('/s', { unlock: true }).url).toBe('wss://100.64.0.1:7443/s?token=tok&unlock=u%201');
   });
 });
+
+it('joins the problems of a refusal into its message', async () => {
+  reply(422, { detail: { problems: ['no key', 'no server'] } });
+  await expect(api('/api/x')).rejects.toMatchObject({ status: 422, message: 'no key; no server', code: null });
+});

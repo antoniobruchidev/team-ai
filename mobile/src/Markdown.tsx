@@ -1,14 +1,15 @@
+import { memo } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { blocks, type Block, type Span } from '@/markdown';
+import { blocksOf, type Block, type Span } from '@/markdown';
 import { colors } from '@/theme';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** Text an agent wrote, as native text. It is untrusted: nothing here loads from the network or can
  * be tapped (see `blocks`); the text can be selected and copied. */
-export function Markdown({ text }: { text: string }) {
-  return <View style={styles.root}>{blocks(text).map((b, i) => renderBlock(b, i))}</View>;
-}
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return <View style={styles.root}>{blocksOf(text).map((b, i) => renderBlock(b, i))}</View>;
+});
 
 function Spans({ spans, style }: { spans: Span[]; style?: object }) {
   return (

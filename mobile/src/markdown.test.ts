@@ -1,4 +1,4 @@
-import { blocks, type Block, type Span } from './markdown';
+import { blocks, blocksOf, isCut, type Block, type Span } from './markdown';
 
 const spansText = (s: Span[]) => s.map((x) => x.text).join('');
 
@@ -93,7 +93,7 @@ describe('blocks', () => {
 
   it('keeps a javascript link as plain text', () => {
     const [p] = blocks('[x](javascript:alert(1))') as Extract<Block, { type: 'paragraph' }>[];
-    expect(p.spans.every((s) => !('href' in s))).toBe(true);
+    expect(spansText(p.spans)).toBe('[x](javascript:alert(1))');
   });
 
   it('does not link a bare address', () => {
@@ -108,5 +108,30 @@ describe('blocks', () => {
     expect(() => blocks('*'.repeat(100_000))).not.toThrow();
     expect(() => blocks('\u0000[](<>)![]()`')).not.toThrow();
     expect(blocks('')).toEqual([]);
+  });
+});
+
+describe('the input cap', () => {
+  it('cuts text past 20 000 characters and says where the rest is', () => {
+    const out = blocks('a'.repeat(30_000));
+    const text = out.map((b) => (b.type === 'paragraph' ? spansText(b.spans) : '')).join('\n');
+    expect(text.length).toBeLessThan(20_100);
+    expect(text).toContain('… cut here; the rest is on the desktop');
+    expect(text).not.toContain('a'.repeat(20_001));
+  });
+
+  it('leaves text of exactly 20 000 characters whole', () => {
+    const out = blocks('b'.repeat(20_000));
+    expect(out).toHaveLength(1);
+    expect(JSON.stringify(out)).not.toContain('cut here');
+  });
+
+  it('reports whether text would be cut', () => {
+    expect(isCut('x'.repeat(20_000))).toBe(false);
+    expect(isCut('x'.repeat(20_001))).toBe(true);
+  });
+
+  it('keeps the same blocks for the same text', () => {
+    expect(blocksOf('same *text*')).toBe(blocksOf('same *text*'));
   });
 });

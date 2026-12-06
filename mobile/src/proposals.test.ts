@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { detail, refusalText, rows, type Proposal, type Review } from './proposals';
+import { actions, detail, facts, refusalText, rows, sameData, type Proposal, type Review } from './proposals';
 
 const prop = (id: number, over: Partial<Proposal> = {}): Proposal => ({
   id,
@@ -110,10 +110,10 @@ describe('detail', () => {
     );
     expect(d.facts).toEqual(
       expect.arrayContaining([
-        ['Workflow', 'demo'],
-        ['Wants to', 'run new code in node n1'],
-        ['Reach', 'the web'],
-        ['Effect', 'write'],
+        { label: 'Workflow', value: 'demo' },
+        { label: 'Wants to', value: 'run new code in node n1' },
+        { label: 'Reach', value: 'the web' },
+        { label: 'Effect', value: 'write' },
       ]),
     );
     expect(d.markdown).toEqual(['it **needs** this']);
@@ -122,12 +122,12 @@ describe('detail', () => {
 
   it('shows a limits change', () => {
     const d = detail(prop(1));
-    expect(d.facts).toEqual(expect.arrayContaining([['Budget', '$5.00'], ['Ceiling', '$10.00']]));
+    expect(d.facts).toEqual(expect.arrayContaining([{ label: 'Budget', value: '$5.00' }, { label: 'Ceiling', value: '$10.00' }]));
     expect(d.markdown).toEqual(['more room']);
   });
 
   it('shows the failure of an install', () => {
-    expect(detail(prop(1, { error: 'pip failed' })).facts).toEqual(expect.arrayContaining([['Error', 'pip failed']]));
+    expect(detail(prop(1, { error: 'pip failed' })).facts).toEqual(expect.arrayContaining([{ label: 'Error', value: 'pip failed' }]));
   });
 });
 
@@ -139,5 +139,205 @@ describe('refusalText', () => {
   });
   it('words a network failure', () => {
     expect(refusalText(new TypeError('Network request failed'))).toBe('Cannot reach TeamAI');
+  });
+});
+
+const nodeProp = (over: Partial<Proposal> = {}, body: Partial<Proposal['body']> = {}): Proposal =>
+  prop(5, {
+    kind: 'node',
+    body: {
+      case: { why: 'because', reach: 'its own box', effect: 'read' },
+      spec: { title: 'Fetch', code: 'x = 1', secrets: ['API_KEY'], packages: ['requests'], network: true, lan: false } as never,
+      replaces: null,
+      ...body,
+    },
+    ...over,
+  });
+
+const rowOf = (p: Proposal, rs: Review[] | null = []) => rows([p], rs)[0];
+
+describe('actions', () => {
+  it('allows both for a node the owner can see in full', () => {
+    const p = nodeProp();
+    expect(actions(rowOf(p), p)).toEqual({ approve: true, reject: true, note: null });
+  });
+
+  it.each(['deploy', 'update', 'settings_push', 'remove', 'master', 'brand_new'])(
+    'leaves %s to the desktop, reject allowed',
+    (kind) => {
+      const p = prop(5, { kind: kind as never, body: {} });
+      expect(actions(rowOf(p), p)).toEqual({ approve: false, reject: true, note: 'Decide this one on the desktop' });
+    },
+  );
+
+  it('allows nothing on a held proposal', () => {
+    const p = nodeProp();
+    const row = rowOf(p, [review(1, 5, { state: 'reviewing' })]);
+    expect(actions(row, p)).toEqual({ approve: false, reject: false, note: 'With the reviewer' });
+  });
+
+  it('allows nothing when the reviewer could not be checked', () => {
+    const p = nodeProp();
+    const row = rowOf(p, null);
+    expect(actions(row, p)).toEqual({
+      approve: false,
+      reject: false,
+      note: 'Could not check the reviewer: pull to try again',
+    });
+  });
+
+  it('allows nothing when the row left the list or the proposal is decided', () => {
+    const p = nodeProp();
+    expect(actions(null, p).approve).toBe(false);
+    expect(actions(null, p).reject).toBe(false);
+    expect(actions(rowOf(p), { ...p, status: 'approved' })).toMatchObject({ approve: false, reject: false });
+  });
+
+  it('allows nothing while the proposal is still loading', () => {
+    const p = nodeProp();
+    expect(actions(rowOf(p), null)).toMatchObject({ approve: false, reject: false });
+  });
+
+  it('leaves a node with a provider service whose keys it cannot show to the desktop', () => {
+    const p = nodeProp({ services: [{ id: 's', state: 'new', provider: 'acme', provider_kind: 'plain', price: 1, charge: 'hour' }] });
+    expect(actions(rowOf(p), p)).toMatchObject({ approve: false, reject: true });
+  });
+
+  it('leaves a node with new providers to the desktop', () => {
+    const p = nodeProp({}, { new_providers: { acme: { title: 'Acme' } } });
+    expect(actions(rowOf(p), p)).toMatchObject({ approve: false, reject: true });
+  });
+
+  it('leaves a proposal whose text would be cut to the desktop', () => {
+    const p = nodeProp({ code: ['x'.repeat(20_001)], body: {} as never });
+    p.body = { case: { why: 'w', reach: 'r', effect: 'read' } };
+    expect(actions(rowOf(p), p)).toMatchObject({ approve: false, reject: true });
+  });
+});
+
+describe('facts', () => {
+  const asMap = (p: Proposal) => Object.fromEntries(facts(p).map((f) => [f.label, f.value]));
+
+  it('shows secrets, packages, network, reach and effect of a node', () => {
+    expect(asMap(nodeProp())).toMatchObject({
+      Workflow: 'demo',
+      'Wants to': 'add node Fetch',
+      Reach: 'its own box',
+      Effect: 'read',
+      Secrets: 'API_KEY',
+      Packages: 'requests',
+      Network: 'network: on',
+    });
+  });
+
+  it('says none for no secrets and no packages', () => {
+    const p = nodeProp({}, { spec: { title: 'T', code: '' } as never });
+    expect(asMap(p)).toMatchObject({ Secrets: 'none', Packages: 'none' });
+  });
+
+  it('shows the network lines of a code proposal from its texts', () => {
+    const p = prop(5, { kind: 'code', body: { node_id: 'n' }, code: ['a\nnetwork:on\nlan:on'] });
+    expect(asMap(p).Network).toBe('network: on\nhome network: on');
+  });
+
+  it('shows paid services with their prices, new ones marked', () => {
+    const p = nodeProp({
+      services: [
+        { id: 'img', title: 'Images', state: 'new', charge: 'unit', unit: 'image', price: 0.04 },
+        { id: 'gpu', title: 'GPU', state: 'existing', provider_kind: 'runpod', provider: 'runpod', provider_title: 'RunPod', gpu: { type: 'RTX', count: 1 }, price: 0.69 },
+        { id: 'loc', title: 'Local', state: 'existing', local: true, where: 'this machine' },
+      ],
+    });
+    const services = asMap(p).Services;
+    expect(services).toContain('Images, $0.04 per image (new service)');
+    expect(services).toContain('GPU: RunPod 1× RTX, $0.69/h, started and stopped by TeamAI');
+    expect(services).toContain('Local (local, this machine)');
+  });
+
+  it('shows the new family and the registry name', () => {
+    const p = nodeProp({ registry_name: 'fetch[a][v2]' }, { family: 'fetch', family_description: 'gets pages' });
+    expect(asMap(p)).toMatchObject({ Registry: 'fetch[a][v2]', 'New family': 'fetch: gets pages' });
+  });
+
+  it('shows the test of a node and says when there is none', () => {
+    expect(asMap(nodeProp({ test: { id: 4, status: 'passed' } })).Test).toBe('#4: passed');
+    expect(asMap(nodeProp({ test: null })).Test).toBe('No test: proposed before tests were required');
+    expect(asMap(nodeProp({ test: { id: 4, status: 'missing' } })).Test).toBe('#4 is no longer kept');
+  });
+
+  it('sends a replaced version to the desktop for the diff', () => {
+    expect(asMap(nodeProp({}, { replaces: 2 })).Diff).toBe('The full diff is on the desktop');
+    expect(asMap(nodeProp()).Diff).toBeUndefined();
+  });
+
+  it('lists the sites of a sites proposal, new and old', () => {
+    const p = prop(1, { kind: 'sites', body: { service: 'svc', sites: ['a.example', 'b.example'], was: ['c.example'] } });
+    expect(asMap(p)).toMatchObject({ 'New sites': 'a.example\nb.example', 'Old sites': 'c.example' });
+    expect(asMap(prop(1, { kind: 'sites', body: { service: 's', sites: [] } }))['New sites']).toBe('none');
+  });
+
+  it('lists assignments and families of a registry proposal', () => {
+    const p = prop(1, {
+      kind: 'registry',
+      body: {
+        assign: { fetch: { family: 'web', variant: 'a' } },
+        families: { web: 'web nodes', old: 'new text' },
+        families_was: { old: 'old text' },
+        was: { fetch: { family: 'net', variant: 'b' } },
+      },
+    });
+    const m = asMap(p);
+    expect(m.Assignments).toBe('fetch → web[a] (was net[b])');
+    expect(m['New families']).toBe('web: web nodes');
+    expect(m['Changed families']).toBe('old: "new text" (was "old text")');
+  });
+
+  it('lists the nodes of a group', () => {
+    const p = prop(1, { kind: 'group', body: { nodes: ['a', 'b'], title: 'Box' } });
+    expect(asMap(p)).toMatchObject({ Nodes: 'a\nb', Inside: 'Nothing inside changes: every node runs as before.' });
+  });
+
+  it('shows a box agent beside what it replaces', () => {
+    const p = prop(1, { kind: 'box_agent', body: { node: 'b', profile: 'fixer', was: { profile: 'old' } as never } });
+    expect(asMap(p)).toMatchObject({ Box: 'b', Profile: 'fixer (was: old)' });
+    const none = prop(1, { kind: 'box_agent', body: { node: 'b', profile: null, was: null } });
+    expect(asMap(none).Profile).toBe('no agent');
+    const dropped = prop(1, { kind: 'box_agent', body: { node: 'b', profile: null, was: { profile: 'old' } as never } });
+    expect(asMap(dropped).Profile).toBe('no agent (was: old)');
+    expect(asMap(prop(1, { kind: 'box_agent', body: { node: 'b', profile: 'x' } })).Profile).toBe('x');
+  });
+
+  it('shows a profile with the actions it may and had', () => {
+    const p = prop(1, { kind: 'profile', body: { name: 'p', actions: ['rerun_step'], was: ['restart_service', 'x_other'] as never } });
+    const m = asMap(p);
+    expect(m).toMatchObject({ Profile: 'p', May: 'Rerun a step', Had: 'Restart its service\nx_other' });
+    expect(asMap(prop(1, { kind: 'profile', body: { name: 'p', actions: [] } })).Had).toBe('a new profile');
+    expect(m.Reads).toBe("Every profile can read its box's runs, logs, inside and service logs.");
+  });
+
+  it('shows a service stop', () => {
+    const p = prop(1, { kind: 'service_stop', body: { node_id: 'n1', run_id: 'abcdef123', minutes: 5 } });
+    expect(asMap(p)).toMatchObject({ Service: 'n1', Run: '#abcdef', Stops: '5 min after you approve' });
+  });
+
+  it('shows limits as they are proposed', () => {
+    expect(asMap(prop(1))).toMatchObject({ Budget: '$5.00', Ceiling: '$10.00' });
+  });
+
+  it('shows the error of a failed install', () => {
+    expect(asMap(prop(1, { error: 'pip failed' })).Error).toBe('pip failed');
+  });
+
+  it('shows no keys to paste', () => {
+    const p = prop(1, { kind: 'settings_push', body: { server: 's', keys: ['K'] } });
+    expect(facts(p).map((f) => f.label)).not.toContain('Keys to paste');
+  });
+});
+
+describe('sameData', () => {
+  it('is true for equal lists and false for a changed one', () => {
+    expect(sameData([prop(1)], [prop(1)])).toBe(true);
+    expect(sameData([prop(1)], [prop(1, { error: 'x' })])).toBe(false);
+    expect(sameData([prop(1)], [])).toBe(false);
   });
 });

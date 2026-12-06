@@ -31,7 +31,9 @@ async function errorFrom(res: Response): Promise<ApiError> {
     const body = JSON.parse(await res.text());
     const detail = body?.detail;
     if (typeof detail === 'string') message = detail;
-    else if (detail && typeof detail.error === 'string') {
+    else if (Array.isArray(detail?.problems) && detail.problems.every((x: unknown) => typeof x === 'string')) {
+      message = detail.problems.join('; ') || message;
+    } else if (detail && typeof detail.error === 'string') {
       code = detail.error;
       message = detail.error;
     }

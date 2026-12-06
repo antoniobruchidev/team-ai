@@ -7,7 +7,7 @@ import { reportFailure } from '@/authSignal';
 import { latest } from '@/latest';
 import { Markdown } from '@/Markdown';
 import { startPolling } from '@/polling';
-import { detail, refusalText, rows, type Proposal, type Review, type Row } from '@/proposals';
+import { actions, detail, refusalText, rows, sameData, type Proposal, type Review, type Row } from '@/proposals';
 import { loadCounts } from '@/stores/counts';
 import { colors } from '@/theme';
 
@@ -20,9 +20,8 @@ export default function ProposalsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [proposals, setProposals] = useState<Proposal[]>([]);
-  const [reviews, setReviews] = useState<Review[]>([]);
+  const [reviews, setReviews] = useState<Review[] | null>([]);
   const [error, setError] = useState('');
-  const [unchecked, setUnchecked] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
@@ -37,15 +36,17 @@ export default function ProposalsScreen() {
     if (p.status === 'rejected') reportFailure(p.reason);
     if (r.status === 'rejected') reportFailure(r.reason);
     if (!current()) return;
+    // The same data again changes nothing, so an open detail is not redrawn at every poll.
     if (p.status === 'fulfilled') {
-      setProposals(Array.isArray(p.value) ? p.value : []);
+      const next = Array.isArray(p.value) ? p.value : [];
+      setProposals((was) => (sameData(was, next) ? was : next));
       setError('');
     } else {
       setError(refusalText(p.reason));
     }
-    // Without the reviews every proposal is the owner's; the backend still decides what may be decided.
-    setReviews(r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
-    setUnchecked(r.status === 'rejected');
+    // Without the reviews nothing can be decided: the reviewer may hold any of them.
+    const nextReviews = r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : null;
+    setReviews((was) => (sameData(was, nextReviews) ? was : nextReviews));
     setLoaded(true);
   }, [ticket]);
 
@@ -83,7 +84,7 @@ export default function ProposalsScreen() {
         <Text style={styles.title}>{selected !== null ? `Proposal #${selected}` : 'Proposals'}</Text>
       </View>
       {selected !== null ? (
-        <ProposalView key={selected} id={selected} row={open} onDecided={() => decided(selected)} />
+        <ProposalView key={selected} id={selected} row={open} onDecided={() => decided(selected)} reload={load} />
       ) : (
         <FlatList
           data={list}
@@ -93,7 +94,7 @@ export default function ProposalsScreen() {
           ListHeaderComponent={
             <>
               {!!error && <Text style={styles.error}>{error}</Text>}
-              {unchecked && <Text style={styles.muted}>Could not check the reviewer</Text>}
+              {reviews === null && <Text style={styles.muted}>Could not check the reviewer</Text>}
             </>
           }
           ListEmptyComponent={loaded && !error ? <Text style={styles.muted}>Nothing is waiting for you.</Text> : null}
@@ -116,13 +117,18 @@ function Item({ row, onPress }: { row: Row; onPress: () => void }) {
   );
 }
 
-function ProposalView({ id, row, onDecided }: { id: number; row: Row | null; onDecided: () => void }) {
+function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | null; onDecided: () => void; reload: () => Promise<void> }) {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [error, setError] = useState('');
   const [notApplied, setNotApplied] = useState('');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const ticket = useRef(latest()).current;
+  // What an open confirmation checks again when it is answered.
+  const latestRow = useRef(row);
+  const latestProposal = useRef(proposal);
+  latestRow.current = row;
+  latestProposal.current = proposal;
 
   const fetchOne = useCallback(async () => {
     const current = ticket();
@@ -159,6 +165,8 @@ function ProposalView({ id, row, onDecided }: { id: number; row: Row | null; onD
     } catch (e) {
       reportFailure(e);
       setError(refusalText(e));
+      // It may have been decided elsewhere (409): look again at it and at the list.
+      await Promise.all([fetchOne(), reload()]);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -170,25 +178,34 @@ function ProposalView({ id, row, onDecided }: { id: number; row: Row | null; onD
     const text = verb === 'approve' ? 'Approve this?' : 'Reject this?';
     Alert.alert(text, undefined, [
       { text: 'Cancel', style: 'cancel' },
-      { text: verb === 'approve' ? 'Approve' : 'Reject', style: verb === 'reject' ? 'destructive' : 'default', onPress: () => void send(verb) },
+      {
+        text: verb === 'approve' ? 'Approve' : 'Reject',
+        style: verb === 'reject' ? 'destructive' : 'default',
+        onPress: () => {
+          // Answered later than asked: what is allowed may have changed meanwhile.
+          if (!actions(latestRow.current, latestProposal.current)[verb]) {
+            setError('This one changed: look again');
+            return;
+          }
+          void send(verb);
+        },
+      },
     ]);
   };
 
   const d = proposal ? detail(proposal) : null;
-  const held = row?.state === 'held';
-  // A proposal that left the list (decided elsewhere) shows no buttons either.
-  const decidable = !!proposal && proposal.status === 'pending' && !held && row !== null;
+  const can = actions(row, proposal);
 
   return (
     <ScrollView contentContainerStyle={styles.detail}>
       {!!error && <Text style={styles.error}>{error}</Text>}
       {!!notApplied && <Text style={styles.error}>{notApplied}</Text>}
-      {held && <Text style={styles.heldText}>{row?.heldText}</Text>}
+      {!!can.note && <Text style={styles.heldText}>{can.note}</Text>}
       {row?.note && <Text style={styles.note}>{`Reviewer: ${row.note}`}</Text>}
       {!d && !error && <Text style={styles.muted}>Loading…</Text>}
       {d && (
         <>
-          {d.facts.map(([label, value]) => (
+          {d.facts.map(({ label, value }) => (
             <View key={label}>
               <Text style={styles.label}>{label}</Text>
               <Text selectable style={styles.text}>
@@ -211,18 +228,20 @@ function ProposalView({ id, row, onDecided }: { id: number; row: Row | null; onD
           ))}
         </>
       )}
-      {decidable && (
+      {(can.approve || can.reject) && (
         <View style={styles.actions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Reject"
-            disabled={busy}
-            onPress={() => ask('reject')}
-            style={[styles.button, busy && styles.busy]}
-          >
-            <Text style={[styles.buttonText, { color: colors.danger }]}>Reject</Text>
-          </Pressable>
-          <Pressable
+          {can.reject && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reject"
+              disabled={busy}
+              onPress={() => ask('reject')}
+              style={[styles.button, busy && styles.busy]}
+            >
+              <Text style={[styles.buttonText, { color: colors.danger }]}>Reject</Text>
+            </Pressable>
+          )}
+          {can.approve && <Pressable
             accessibilityRole="button"
             accessibilityLabel="Approve"
             disabled={busy}
@@ -230,7 +249,7 @@ function ProposalView({ id, row, onDecided }: { id: number; row: Row | null; onD
             style={[styles.button, styles.primary, busy && styles.busy]}
           >
             <Text style={[styles.buttonText, { color: colors.bg }]}>Approve</Text>
-          </Pressable>
+          </Pressable>}
         </View>
       )}
     </ScrollView>
