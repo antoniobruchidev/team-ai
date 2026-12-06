@@ -77,3 +77,29 @@ def test_apply_route_404_when_run_not_live(client):
     wait_status(client, run["id"], "stopped")
     assert client.post(f"/api/runs/{run['id']}/apply").status_code == 404
     assert client.post("/api/runs/nope/apply").status_code == 404
+
+
+def test_the_apply_event_is_recorded_before_the_run_changes(client, monkeypatch):
+    """A write asked by a node the apply changes always comes after the event: a review then
+    leaves it to the owner."""
+    wf = human_workflow(client, "flow")
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    for n in wf["nodes"]:
+        if n["id"] == "py":
+            n["config"]["code"] = "result = 'new:' + inputs['input']"
+    revision = client.put("/api/workflows/flow", json=wf).json()["workflow"]["revision"]
+    store, manager = client.app.state.run_store, client.app.state.run_manager
+    seen = []
+    real = store.append
+
+    async def append(event):
+        if event.type == "workflow_applied":
+            seen.append(manager.live_run(event.run_id).workflow.revision)
+        return await real(event)
+
+    monkeypatch.setattr(store, "append", append)
+    assert client.post(f"/api/runs/{run['id']}/apply").status_code == 202
+    assert seen and seen[0] != revision  # the live run still had its old graph
+    assert manager.live_run(run["id"]).workflow.revision == revision
+    client.post(f"/api/runs/{run['id']}/stop")

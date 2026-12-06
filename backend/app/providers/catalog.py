@@ -33,6 +33,7 @@ class ModelInfo(BaseModel):
     per_image: float | None = None
     per_input_image: float | None = None
     per_second: float | dict[str, float] | None = None
+    free: bool = False  # a hosted model that costs nothing: every price is 0, and it counts as priced
 
     @property
     def token_priced(self) -> bool:
@@ -45,7 +46,7 @@ class ModelInfo(BaseModel):
 
     @property
     def priced(self) -> bool:
-        return self.token_priced or bool(self.per_image or self.per_input_image or self.per_second)
+        return self.free or self.token_priced or bool(self.per_image or self.per_input_image or self.per_second)
 
     def per_second_for(self, resolution: str | None) -> float:
         if isinstance(self.per_second, dict):
@@ -56,6 +57,12 @@ class ModelInfo(BaseModel):
 def _strip_prefix(provider: str, model_id: str) -> str:
     prefix = provider + "/"
     return model_id[len(prefix) :] if model_id.startswith(prefix) else model_id
+
+
+def _has_a_price(m: ModelInfo) -> bool:
+    per_second = m.per_second.values() if isinstance(m.per_second, dict) else [m.per_second]
+    return any([m.input_per_m, m.output_per_m, m.cache_write_per_m, m.cache_read_per_m, m.per_image,
+                m.per_input_image, *per_second])
 
 
 def _load(path: Path) -> tuple[dict[str, ProviderConfig], list[ModelInfo]]:
@@ -69,6 +76,8 @@ def _load(path: Path) -> tuple[dict[str, ProviderConfig], list[ModelInfo]]:
     for raw in data.get("models") or []:
         m = ModelInfo(**raw)
         m.id = _strip_prefix(m.provider, m.id)
+        if m.free and _has_a_price(m):
+            raise ValueError(f"{m.provider}/{m.id}: a free model has no prices")
         models.append(m)
     return providers, models
 

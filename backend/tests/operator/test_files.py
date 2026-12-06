@@ -16,7 +16,16 @@ def test_system_prompt_exact():
         'You are the operator of workflow "flow" in the Harness canvas at /repo. '
         'Operator mode: monitor. Before anything else, load the "operator" skill and follow it. '
         'Always answer in English, even when the owner writes or speaks in Italian or mixes the two.'
+        " If the workflow's Goal node has no objective, ask the owner what the workflow is for"
+        ' before you build or propose anything.'
     )
+
+
+def test_system_prompt_in_edit_mode_says_to_write_the_goal():
+    monitor = files.system_prompt("flow", Path("/repo"), "monitor")
+    edit = files.system_prompt("flow", Path("/repo"), "edit")
+    line = ' Then write the objective and its criteria into the Goal node.'
+    assert edit.endswith(line) and line not in monitor
 
 
 def _settings(tmp_path, mode):

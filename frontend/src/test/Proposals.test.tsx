@@ -162,6 +162,41 @@ describe('Proposals badge', () => {
     expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull()
   })
 
+  it('a proposal the reviewer decided says by the reviewer', async () => {
+    serve([code(1)])
+    vi.mocked(api.proposal)
+      .mockResolvedValueOnce(code(1))
+      .mockResolvedValue(code(1, { status: 'approved', via: 'super' }))
+    vi.mocked(api.approveProposal).mockRejectedValue(new ApiError(409, 'the proposal is already decided'))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /run new code/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('This proposal is already approved by the reviewer.')).toBeInTheDocument()
+  })
+
+  it('a proposal the owner decided does not name the reviewer', async () => {
+    serve([code(1)])
+    vi.mocked(api.proposal)
+      .mockResolvedValueOnce(code(1))
+      .mockResolvedValue(code(1, { status: 'rejected', via: 'canvas' }))
+    vi.mocked(api.approveProposal).mockRejectedValue(new ApiError(409, 'the proposal is already decided'))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /run new code/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('This proposal is already rejected.')).toBeInTheDocument()
+    expect(screen.queryByText(/by the reviewer/)).toBeNull()
+  })
+
+  it('a failed proposal the reviewer approved says by the reviewer in the list', async () => {
+    serve([], [code(2, { status: 'failed', via: 'super', error: 'pip broke' })])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    const item = await screen.findByRole('button', { name: /run new code/ })
+    expect(within(item).getByText('by the reviewer')).toBeInTheDocument()
+  })
+
   it('a new version notes what changed against the replaced version', async () => {
     const body = { case: { ...CASE, effect: 'write' as const }, spec: { ...SPEC, effect: 'write' as const }, replaces: 1 }
     serve([node(2, { body })])

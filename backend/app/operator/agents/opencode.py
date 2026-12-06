@@ -115,8 +115,11 @@ class OpenCodeAgent:
         return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=names)
 
     def _price(self, name: str, model_id: str) -> tuple[float, float] | None:
-        """The catalog's price for the provider-side id, or None when it has none (or only zeros)."""
+        """The catalog's price for the provider-side id, or None when it has none (or only zeros).
+        A model marked free is priced at 0."""
         m = self.catalog.find(name, model_id)
+        if m is not None and m.free:
+            return (0.0, 0.0)
         return (m.input_per_m, m.output_per_m) if m is not None and m.token_priced else None
 
     async def launch(self, ctx: LaunchContext) -> Launched:

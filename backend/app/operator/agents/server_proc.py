@@ -28,6 +28,24 @@ def agent_env(*drop_prefixes: str, drop: set[str] | frozenset[str] = frozenset()
             if not k.startswith(drop_prefixes) and k not in drop and k not in DESKTOP_VARS}
 
 
+# What makes Claude Code bill an API key, a token or a cloud account, or talk to another endpoint,
+# instead of the owner's subscription login.
+BILLING_VARS = frozenset({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"})
+
+
+def _off_subscription(name: str) -> bool:
+    if name in BILLING_VARS or name.startswith("CLAUDE_CODE_USE_"):  # _USE_BEDROCK, _USE_VERTEX, ...
+        return True
+    return name.endswith("_BASE_URL") and name.startswith(("ANTHROPIC_", "CLAUDE_"))
+
+
+def subscription_env(*drop_prefixes: str) -> dict[str, str]:
+    """agent_env for a Claude Code session that must run under the owner's subscription (the
+    super-operator and the reviewer): no API key, no auth token, no cloud-provider switch and no
+    other endpoint reaches it, whatever the backend was started with."""
+    return {k: v for k, v in agent_env(*drop_prefixes).items() if not _off_subscription(k)}
+
+
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))

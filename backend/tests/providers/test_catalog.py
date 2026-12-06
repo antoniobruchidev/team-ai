@@ -176,3 +176,47 @@ def test_replace_with_swaps_in_place(tmp_path):
     ref = c
     c.replace_with(Catalog(f2))
     assert list(ref.providers) == ["two"]
+
+
+# --- a hosted model marked free ---
+
+
+def test_a_free_model_is_priced_and_not_token_priced(tmp_path):
+    shared = _w(tmp_path / "s.yaml", "providers:\n  p: {kind: openai_compat, base_url: https://p.example/v1}\n"
+                "models:\n  - {id: m, provider: p, free: true}\n  - {id: n, provider: p}\n")
+    c = Catalog(shared)
+    m = c.find("p", "m")
+    assert m.free is True and m.priced is True and m.token_priced is False
+    assert c.find("p", "n").free is False
+    assert c.cost("p", "m", _usage(input_tokens=1_000_000, output_tokens=1_000_000)) == 0.0
+
+
+@pytest.mark.parametrize("price", ["input_per_m: 1", "per_image: 0.04", "per_second: {720p: 0.2}"])
+def test_free_with_a_price_is_a_catalog_error(tmp_path, price):
+    shared = _w(tmp_path / "s.yaml", "providers:\n  p: {kind: openai_compat, base_url: https://p.example/v1}\n"
+                "models:\n  - {id: ok, provider: p, input_per_m: 1}\n")
+    local = _w(tmp_path / "l.yaml", f"models:\n  - {{id: m, provider: p, free: true, {price}}}\n")
+    c = Catalog(shared, local)
+    assert c.errors == {"local": "p/m: a free model has no prices"}
+    assert c.find("p", "ok") is not None and c.find("p", "m") is None
+
+
+def test_free_with_zero_prices_is_fine(tmp_path):
+    shared = _w(tmp_path / "s.yaml", "providers:\n  p: {kind: fake}\n"
+                "models:\n  - {id: m, provider: p, free: true, input_per_m: 0, per_second: {720p: 0}}\n")
+    c = Catalog(shared)
+    assert c.errors == {} and c.find("p", "m").free is True
+
+
+def test_free_round_trips_through_the_file(tmp_path):
+    from app.providers.catalog_store import CatalogStore
+
+    shared = _w(tmp_path / "s.yaml", "providers:\n  p: {kind: openai_compat, base_url: https://p.example/v1}\n"
+                "models:\n  - {id: m, provider: p, free: true}\n")
+    store = CatalogStore(shared, tmp_path / "l.yaml")
+    store.move_model("p", "m", "local")
+    assert store.catalog.find("p", "m").free is True and store.catalog.source_of_model("p", "m") == "local"
+    store.move_model("p", "m", "shared")
+    assert store.catalog.find("p", "m").free is True
+    store.reload()
+    assert store.catalog.errors == {} and store.catalog.find("p", "m").free is True

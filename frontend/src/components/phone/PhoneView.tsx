@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import Attribution from '../Attribution'
+import DogsBadge from '../DogsBadge'
 import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
 import DisplayWindows from '../DisplayWindow'
@@ -57,6 +58,7 @@ export default function PhoneView({
         <WorkflowPicker slug={slug} name={name} />
         <DisplayButton />
         <StorageButton />
+        <DogsBadge follow />
       </div>
       <ShellWindows slug={slug} />
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />

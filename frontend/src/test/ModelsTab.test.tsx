@@ -47,6 +47,7 @@ const model = (over: Partial<SettingsModel> & { provider: string; id: string }):
   source: 'shared',
   shadows_shared: false,
   priced: true,
+  free: false,
   ...over,
 })
 const payload = (over: Partial<SettingsModels> = {}): SettingsModels => ({
@@ -397,6 +398,65 @@ describe('ModelsTab', () => {
     expect(api.moveModels).toHaveBeenCalledWith({ provider: 'deepinfra', id: 'meta-llama/Llama-5', to: 'local' })
     await userEvent.click(screen.getByLabelText('qwen: this machine only'))
     expect(api.moveModels).toHaveBeenLastCalledWith({ provider: 'local', id: 'qwen', to: 'shared' })
+  })
+
+  it('ticking Free shows 0 in disabled price inputs and saves free: true', async () => {
+    vi.mocked(api.putModel).mockResolvedValue(payload())
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit meta-llama/Llama-5' }))
+    const fields = ['Input', 'Cache write', 'Cache read', 'Output', 'Per image', 'Per input image', 'Per second'].map(
+      (col) => `meta-llama/Llama-5 ${col}`,
+    )
+    expect(screen.getByLabelText('meta-llama/Llama-5 Input')).toHaveValue(0.3)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'meta-llama/Llama-5 Free' }))
+    for (const f of fields) {
+      expect(screen.getByLabelText(f)).toHaveValue(0)
+      expect(screen.getByLabelText(f)).toBeDisabled()
+    }
+    expect(screen.queryByRole('button', { name: 'Add a resolution to meta-llama/Llama-5' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.putModel).toHaveBeenCalledWith('deepinfra', 'meta-llama/Llama-5', expect.objectContaining({ free: true, file: 'shared' }))
+  })
+
+  it('unticking Free makes the price inputs editable and empty', async () => {
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit meta-llama/Llama-5' }))
+    const box = screen.getByRole('checkbox', { name: 'meta-llama/Llama-5 Free' })
+    await userEvent.click(box)
+    await userEvent.click(box)
+    for (const col of ['Input', 'Output', 'Per image', 'Per second']) {
+      const input = screen.getByLabelText(`meta-llama/Llama-5 ${col}`)
+      expect(input).toBeEnabled()
+      expect(input).toHaveValue(null)
+    }
+  })
+
+  it('a free row shows free and no price warning, and its editor starts ticked', async () => {
+    const free = payload({
+      models: [model({ provider: 'deepinfra', id: 'gratis', input_per_m: 0, output_per_m: 0, free: true, priced: true })],
+    })
+    useModels.setState({ data: free })
+    vi.mocked(api.settingsModels).mockResolvedValue(free)
+    render(<ModelsTab />)
+    const row = screen.getByText('gratis').closest('tr')!
+    expect(within(row).getByText('free')).toBeTruthy()
+    expect(screen.queryByText('no price — a capped Start is refused')).toBeNull()
+    expect(screen.queryByText(/without price/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit gratis' }))
+    expect(screen.getByRole('checkbox', { name: 'gratis Free' })).toBeChecked()
+    expect(screen.getByLabelText('gratis Input')).toBeDisabled()
+    vi.mocked(api.putModel).mockResolvedValue(free)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'gratis Free' }))
+    await userEvent.type(screen.getByLabelText('gratis Input'), '1{Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.putModel).toHaveBeenCalledWith('deepinfra', 'gratis', expect.objectContaining({ free: false, input_per_m: 1 }))
+  })
+
+  it('no Free checkbox for a local provider model', async () => {
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit qwen' }))
+    expect(screen.getByLabelText('qwen Input')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: 'qwen Free' })).toBeNull()
   })
 
   it('marks a local model that shadows a shared one', () => {

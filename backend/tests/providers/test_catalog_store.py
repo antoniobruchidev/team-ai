@@ -266,3 +266,92 @@ def test_create_still_creates_and_edit_still_edits(store):
     store.put_provider("fresh", "openai_compat", "https://f.example/v1", "local", create=True)
     store.put_model("fresh", "m1", PRICES, "local", create=True)
     store.put_model("fresh", "m1", {"input_per_m": 3.0}, "local")
+
+
+# --- free ---
+
+
+def test_saving_free_writes_the_flag_and_drops_prices(store):
+    store.put_model("deepinfra", "x", {"input_per_m": 3.0, "per_image": 0.1}, "shared", free=True)
+    x = next(m for m in _read(store)["models"] if m["id"] == "x")
+    assert x == {"id": "x", "provider": "deepinfra", "free": True}
+    m = store.catalog.find("deepinfra", "x")
+    assert m.free is True and m.priced is True and m.input_per_m == 0
+
+
+def test_unticking_free_removes_the_flag(store):
+    store.put_model("deepinfra", "x", {}, "shared", free=True)
+    store.put_model("deepinfra", "x", PRICES, "shared", free=False)
+    x = next(m for m in _read(store)["models"] if m["id"] == "x")
+    assert "free" not in x and x["input_per_m"] == 0.5
+    assert store.catalog.find("deepinfra", "x").free is False
+
+
+def test_a_local_model_cannot_be_marked_free(both):
+    before = both.paths["local"].read_bytes()
+    with pytest.raises(CatalogEditError, match="^a local model is already free$"):
+        both.put_model("box", "m", {}, "local", free=True)
+    assert both.paths["local"].read_bytes() == before
+
+
+MEDIA = """\
+providers:
+  together:
+    kind: openai_compat
+    base_url: https://together.example/v1
+models:
+  - id: img
+    provider: together
+    per_image: 0.04
+    per_input_image: 0.01
+  - id: clip
+    provider: together
+    per_second: {480p: 0.115, 720p: 0.249}
+  - id: chat
+    provider: together
+    input_per_m: 1.0
+    output_per_m: 2.0
+"""
+
+
+@pytest.fixture
+def media(tmp_path):
+    (tmp_path / "models.yaml").write_text(MEDIA)
+    return CatalogStore(tmp_path / "models.yaml", tmp_path / "local-models.yaml")
+
+
+def _entry(store, model_id):
+    return next(m for m in _read(store)["models"] if m["id"] == model_id)
+
+
+def test_a_free_image_model_keeps_its_media_keys_at_zero(media):
+    media.put_model("together", "img", {"per_image": 0.04}, "shared", free=True)
+    assert _entry(media, "img") == {"id": "img", "provider": "together", "per_image": 0.0, "per_input_image": 0.0,
+                                    "free": True}
+    m = media.catalog.find("together", "img")
+    assert m.free and m.media and m.priced and media.catalog.errors == {}
+
+
+def test_a_free_video_model_keeps_its_resolutions_at_zero(media):
+    media.put_model("together", "clip", {}, "shared", free=True)
+    assert _entry(media, "clip")["per_second"] == {"480p": 0.0, "720p": 0.0}
+    assert media.catalog.find("together", "clip").media is True
+
+
+def test_a_free_chat_model_has_no_media_keys(media):
+    media.put_model("together", "chat", {"input_per_m": 1.0}, "shared", free=True)
+    assert _entry(media, "chat") == {"id": "chat", "provider": "together", "free": True}
+    assert media.catalog.find("together", "chat").media is False
+
+
+def test_a_save_without_free_keeps_a_free_model_as_it_is(media):
+    media.put_model("together", "img", {}, "shared", free=True)
+    before = _entry(media, "img")
+    media.put_model("together", "img", {"per_image": 0.5, "input_per_m": 3.0}, "shared")
+    assert _entry(media, "img") == before
+    assert media.catalog.find("together", "img").free is True
+
+
+def test_a_save_without_free_on_a_priced_model_saves_the_prices(media):
+    media.put_model("together", "chat", {"input_per_m": 3.0, "output_per_m": 4.0}, "shared")
+    assert _entry(media, "chat") == {"id": "chat", "provider": "together", "input_per_m": 3.0, "output_per_m": 4.0}

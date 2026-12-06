@@ -26,6 +26,7 @@ const model = (over: Partial<SettingsModel> & { provider: string; id: string }):
   source: 'shared',
   shadows_shared: false,
   priced: false,
+  free: false,
   ...over,
 })
 const payload = (): SettingsModels => ({
@@ -55,6 +56,17 @@ describe('ModelDetails', () => {
     expect(screen.getByText('10.00')).toBeInTheDocument()
     expect(screen.getAllByText('—')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  })
+
+  it('a free model shows Free, no warning and no price inputs', () => {
+    const data = payload()
+    data.models.push(model({ provider: 'openai', id: 'gratis', input_per_m: 0, output_per_m: 0, free: true, priced: true }))
+    useModels.setState({ data })
+    render(<ModelDetails provider="openai" model="gratis" locked={false} />)
+    expect(screen.getByText('Free')).toBeInTheDocument()
+    expect(screen.queryByText('No price for this model. With a cap set, Start is refused until it has one.')).toBeNull()
+    expect(screen.queryAllByRole('spinbutton')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   })
 
   it('unpriced model shows the warning and price inputs', () => {

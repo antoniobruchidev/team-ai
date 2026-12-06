@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 from app.providers.catalog import Catalog, Source, _load, _strip_prefix
+from app.providers.hosts import is_local_url
 
 HEADER = "# Prices are USD per 1M tokens. Edited by Settings → Models; comments are not kept.\n"
 EMPTY = "providers: {}\nmodels: []\n"
@@ -213,12 +214,28 @@ class CatalogStore:
         return removed
 
     @staticmethod
-    def _price_entry(provider: str, model_id: str, prices: dict[str, float | None], old: dict[str, Any]) -> dict[str, Any]:
+    def _price_entry(provider: str, model_id: str, prices: dict[str, float | None], old: dict[str, Any],
+                     free: bool | None = None) -> dict[str, Any]:
+        """`free` None keeps the model's flag: a free model then stays exactly as the server set it."""
         entry = dict(old)
         entry["id"] = model_id
         entry["provider"] = provider
-        for key in PRICE_KEYS + MEDIA_KEYS:
+        if free is None:
+            if old.get("free"):
+                return entry
+            free = False
+        for key in PRICE_KEYS + MEDIA_KEYS + ("free",):
             entry.pop(key, None)
+        if free:
+            # The server sets a free model's prices, whatever the body carried: no token price, and
+            # each media price it already had at 0, so an image or video model stays one.
+            for key in MEDIA_KEYS:
+                if old.get(key) is None:
+                    continue
+                value = old[key]
+                entry[key] = {str(r): 0.0 for r in value} if isinstance(value, dict) else 0.0
+            entry["free"] = True
+            return entry
 
         def number(key: str, value: Any) -> float:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
@@ -237,19 +254,23 @@ class CatalogStore:
         return entry
 
     @_locked
-    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False) -> None:
+    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False,
+                  free: bool | None = None) -> None:
         self._check_source(file)
         model_id = _strip_prefix(provider, id)
         if not model_id.strip():
             raise CatalogEditError("model id is empty")
         files = self._open(file)
-        if self._find_provider(files, provider) is None:
+        src = self._find_provider(files, provider)
+        if src is None:
             raise CatalogEditError(f"no provider {provider!r}")
+        if free and is_local_url(files[src]["providers"][provider].get("base_url")):
+            raise CatalogEditError("a local model is already free")
         if create and any(self._index(files[s], provider, model_id) is not None for s in ("shared", "local")):
             raise CatalogEditError(f"a model {provider}/{model_id} already exists")
         raw = files[file]
         i = self._index(raw, provider, model_id)
-        entry = self._price_entry(provider, model_id, prices, raw["models"][i] if i is not None else {})
+        entry = self._price_entry(provider, model_id, prices, raw["models"][i] if i is not None else {}, free)
         if i is None:
             raw["models"].append(entry)
         else:

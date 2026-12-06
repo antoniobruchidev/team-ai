@@ -29,6 +29,7 @@ import type {
   OperatorMode,
   OperatorStatus,
   Incident,
+  Review,
   SuperOperatorRow,
   SuperStatus,
   PortInfo,
@@ -160,7 +161,7 @@ export const api = {
     request<SettingsModels>('PUT', `${SM}/providers/${enc(name)}`, body),
   deleteProvider: (name: string) =>
     request<SettingsModels & { removed_models: number }>('DELETE', `${SM}/providers/${enc(name)}`),
-  putModel: (provider: string, id: string, body: ModelPrices & { file: ModelSource; create?: boolean }) =>
+  putModel: (provider: string, id: string, body: ModelPrices & { file: ModelSource; create?: boolean; free?: boolean }) =>
     request<SettingsModels>('PUT', `${SM}/models/${enc(provider)}/${encPath(id)}`, body),
   deleteModel: (provider: string, id: string) =>
     request<SettingsModels>('DELETE', `${SM}/models/${enc(provider)}/${encPath(id)}`),
@@ -350,6 +351,10 @@ export const api = {
   superIncidents: () => request<Incident[]>('GET', '/api/super/incidents'),
   clearIncident: (id: number) => request<Incident[]>('POST', `/api/super/incidents/${id}/clear`),
   superOperators: () => request<SuperOperatorRow[]>('GET', '/api/super/operators'),
+  /** The dogs-out switch: on only from this machine, off from anywhere; answers the status. */
+  setDogs: (on: boolean) => request<SuperStatus>('POST', '/api/super/dogs', { on }),
+  /** The newest reviews (at most 100), newest first. */
+  superReviews: () => request<Review[]>('GET', '/api/super/reviews'),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),

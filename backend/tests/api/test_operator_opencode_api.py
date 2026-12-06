@@ -1014,6 +1014,23 @@ def test_start_with_a_cap_and_a_price_issues_a_priced_grant(settings, tmp_path, 
         c.__exit__(None, None, None)
 
 
+def test_a_capped_start_allows_a_free_model(settings, tmp_path, fake_log):
+    yml = tmp_path / "models.yaml"
+    yml.write_text(
+        "providers:\n"
+        "  openai: {kind: openai_compat, base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}\n"
+        "models:\n"
+        "  - {id: gpt-5.4-mini, provider: openai, free: true}\n")
+    c = _app(settings.model_copy(update={"models_yaml": yml}), cap=2.5)
+    try:
+        _start(c)
+        g = c.app.state.proxy_grants.get(_config(fake_log)["providers"]["openai"]["settings"]["apiKey"])
+        assert (g.input_per_m, g.output_per_m, g.cap_usd) == (0.0, 0.0, 2.5)
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
 def test_model_missing_from_the_catalog_has_no_price(client, fake_log):
     r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": 5})
     assert r.status_code == 200  # gpt-5.4-mini is not in the repo's catalog

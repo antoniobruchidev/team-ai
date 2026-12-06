@@ -16,6 +16,7 @@ from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
+REVIEW_STATES = ("waiting", "reviewing", "approved", "rejected", "passed", "returned", "owner")
 PACKAGE_POST_IDS_KEEP = 1000  # post ids a package remembers
 PACKAGE_HEALTH_IDS_KEEP = 1000  # health post ids TeamAI remembers per package instance
 BLOB_THRESHOLD = 4096
@@ -35,7 +36,7 @@ _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", 
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests",
-                "super_messages", "incidents")
+                "super_messages", "incidents", "reviews")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -105,7 +106,12 @@ CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
     text TEXT NOT NULL, created REAL NOT NULL, next_send REAL NOT NULL, interval_s REAL NOT NULL,
     cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0, acked_at REAL, acked_via TEXT,
-    last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER
+    last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER, held INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref INTEGER NOT NULL, workflow_slug TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting', verdict TEXT, reasons TEXT, flags TEXT, note TEXT, model TEXT,
+    cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided REAL, own_pass INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS library_runs (type TEXT PRIMARY KEY, last_ran REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS write_approvals (
@@ -326,7 +332,8 @@ class RunStore:
                 await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
-        for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER")):
+        for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER"),
+                            ("held", "INTEGER NOT NULL DEFAULT 0")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE escalations ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(pods)") as cur:
@@ -366,6 +373,10 @@ class RunStore:
             await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
         if "local_keys" not in have:  # ids of the local services whose key was sent to the server
             await self._db.execute("ALTER TABLE deployments ADD COLUMN local_keys TEXT NOT NULL DEFAULT '[]'")
+        async with self._db.execute("PRAGMA table_info(reviews)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "own_pass" not in have:  # a pass that was the reviewer's own verdict, not TeamAI's
+            await self._db.execute("ALTER TABLE reviews ADD COLUMN own_pass INTEGER NOT NULL DEFAULT 0")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -705,6 +716,48 @@ class RunStore:
             )
             for r in rows
         ]
+
+    async def _events_of(self, run_id: str, types: tuple[str, ...]) -> list[RunEvent]:
+        marks = ", ".join("?" for _ in types)
+        async with self.db.execute(
+            f"SELECT * FROM events WHERE run_id = ? AND type IN ({marks}) ORDER BY seq", (run_id, *types)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [RunEvent(seq=r["seq"], run_id=r["run_id"], ts=r["ts"], type=r["type"], node_id=r["node_id"],
+                         iteration=r["iteration"], payload=json.loads(r["payload_json"])) for r in rows]
+
+    @_serialized
+    async def write_request_event(self, run_id: str, approval_id: int) -> RunEvent | None:
+        """The run's one `write_approval_requested` event for this approval; None when there is none
+        or more than one."""
+        found = [e for e in await self._events_of(run_id, ("write_approval_requested",))
+                 if e.payload.get("approval_id") == approval_id]
+        return found[0] if len(found) == 1 else None
+
+    @_serialized
+    async def node_ended_since(self, run_id: str, node_id: str, iteration: int | None, after_seq: int) -> bool:
+        """Whether node_id ended (finished or failed in this iteration, or, called as a tool, its
+        call answered) after the event `after_seq`."""
+        async with self.db.execute(
+            "SELECT 1 FROM events WHERE run_id = ? AND seq > ? AND ("
+            "(type IN ('node_finished', 'node_failed') AND node_id = ? AND iteration IS ?)"
+            " OR (type = 'tool_result' AND json_extract(payload_json, '$.node_id') = ?)) LIMIT 1",
+            (run_id, after_seq, node_id, iteration, node_id),
+        ) as cur:
+            return await cur.fetchone() is not None
+
+    @_serialized
+    async def applied_since_launch(self, run_id: str, node_id: str, iteration: int | None, request_seq: int) -> bool:
+        """Whether a `workflow_applied` event (a live apply) came after the launch of the node instance
+        that asked at `request_seq`: its last `node_started` (this node, this iteration) before the
+        request. With no such launch on record (a node called as a tool), any apply in the run counts."""
+        async with self.db.execute(
+            "SELECT 1 FROM events WHERE run_id = ? AND type = 'workflow_applied' AND seq > COALESCE("
+            "(SELECT MAX(seq) FROM events WHERE run_id = ? AND type = 'node_started' AND node_id = ?"
+            " AND iteration IS ? AND seq < ?), -1) LIMIT 1",
+            (run_id, run_id, node_id, iteration, request_seq),
+        ) as cur:
+            return await cur.fetchone() is not None
 
     @_serialized
     async def set_status(
@@ -1111,11 +1164,11 @@ class RunStore:
 
     @_serialized
     async def esc_add(self, slug: str, run_id: str | None, text: str, interval_s: float, cap_s: float,
-                      now: float, kind: str = "page", ref: int | None = None) -> int:
+                      now: float, kind: str = "page", ref: int | None = None, held: bool = False) -> int:
         cur = await self.db.execute(
-            "INSERT INTO escalations (workflow_slug, run_id, text, created, next_send, interval_s, cap_s, kind, ref)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (slug, run_id, text, now, now, interval_s, cap_s, kind, ref),
+            "INSERT INTO escalations (workflow_slug, run_id, text, created, next_send, interval_s, cap_s, kind, ref,"
+            " held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (slug, run_id, text, now, now, interval_s, cap_s, kind, ref, int(held)),
         )
         await self.db.commit()
         return cur.lastrowid
@@ -1151,7 +1204,33 @@ class RunStore:
     @_serialized
     async def esc_due(self, now: float) -> list[dict]:
         async with self.db.execute(
-            "SELECT * FROM escalations WHERE acked_at IS NULL AND next_send <= ? ORDER BY id", (now,)
+            "SELECT * FROM escalations WHERE acked_at IS NULL AND held = 0 AND next_send <= ? ORDER BY id",
+            (now,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_hold(self, id: int) -> None:
+        """Stored but never sent: no sender sees the row until `esc_release`."""
+        await self.db.execute("UPDATE escalations SET held = 1 WHERE id = ? AND acked_at IS NULL", (id,))
+        await self.db.commit()
+
+    @_serialized
+    async def esc_release(self, id: int, now: float, text: str | None = None) -> bool:
+        """Un-hold an open held row, set its text when given, and make it due now, in one UPDATE;
+        False (and nothing changed) when it is not held or already ended."""
+        cur = await self.db.execute(
+            "UPDATE escalations SET held = 0, next_send = ?, text = COALESCE(?, text)"
+            " WHERE id = ? AND held = 1 AND acked_at IS NULL",
+            (now, text, id),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def esc_held(self) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM escalations WHERE acked_at IS NULL AND held = 1 ORDER BY id"
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
@@ -1160,7 +1239,7 @@ class RunStore:
         """Take the right to send this row now; only one caller wins a given schedule slot."""
         cur = await self.db.execute(
             "UPDATE escalations SET next_send = ?, interval_s = ?"
-            " WHERE id = ? AND next_send = ? AND acked_at IS NULL",
+            " WHERE id = ? AND next_send = ? AND acked_at IS NULL AND held = 0",
             (next_send, interval_s, id, expected_next_send),
         )
         await self.db.commit()
@@ -1183,6 +1262,132 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    _REVIEW_FIELDS = frozenset({"state", "verdict", "reasons", "flags", "note", "model", "cost", "decided",
+                                "own_pass"})
+
+    @staticmethod
+    def _review(row) -> dict:
+        d = dict(row)
+        d["slug"] = d.pop("workflow_slug")
+        d["reasons"] = json.loads(d["reasons"]) if d["reasons"] else []
+        d["flags"] = json.loads(d["flags"]) if d["flags"] else []
+        return d
+
+    @_serialized
+    async def review_add(self, kind: str, ref: int, slug: str, created: float | None = None) -> dict:
+        cur = await self.db.execute(
+            "INSERT INTO reviews (kind, ref, workflow_slug, created) VALUES (?, ?, ?, ?)",
+            (kind, ref, slug, time.time() if created is None else created),
+        )
+        await self.db.commit()
+        async with self.db.execute("SELECT * FROM reviews WHERE id = ?", (cur.lastrowid,)) as c:
+            return self._review(await c.fetchone())
+
+    @_serialized
+    async def review_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM reviews WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return self._review(row) if row is not None else None
+
+    @_serialized
+    async def review_for(self, kind: str, ref: int) -> dict | None:
+        async with self.db.execute(
+            "SELECT * FROM reviews WHERE kind = ? AND ref = ? ORDER BY id DESC LIMIT 1", (kind, ref)
+        ) as cur:
+            row = await cur.fetchone()
+        return self._review(row) if row is not None else None
+
+    @_serialized
+    async def review_set(self, id: int, **fields: Any) -> dict:
+        unknown = set(fields) - self._REVIEW_FIELDS
+        if unknown:
+            raise ValueError(f"unknown review fields: {sorted(unknown)}")
+        if "state" in fields and fields["state"] not in REVIEW_STATES:
+            raise ValueError(f"unknown review state: {fields['state']!r}")
+        for key in ("reasons", "flags"):
+            if key in fields:
+                fields[key] = json.dumps(fields[key] or [])
+        if fields:
+            await self.db.execute(
+                f"UPDATE reviews SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), id)
+            )
+            await self.db.commit()
+        async with self.db.execute("SELECT * FROM reviews WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise KeyError(id)
+        return self._review(row)
+
+    @_serialized
+    async def review_move(self, id: int, from_state: str, to_state: str, **fields: Any) -> bool:
+        """Compare-and-set: the review goes from `from_state` to `to_state` (with `fields`) in one
+        UPDATE; False, and nothing changed, when it is not in `from_state` (or does not exist)."""
+        unknown = set(fields) - (self._REVIEW_FIELDS - {"state"})
+        if unknown:
+            raise ValueError(f"unknown review fields: {sorted(unknown)}")
+        for state in (from_state, to_state):
+            if state not in REVIEW_STATES:
+                raise ValueError(f"unknown review state: {state!r}")
+        for key in ("reasons", "flags"):
+            if key in fields:
+                fields[key] = json.dumps(fields[key] or [])
+        sets = {"state": to_state, **fields}
+        cur = await self.db.execute(
+            f"UPDATE reviews SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ? AND state = ?",
+            (*sets.values(), id, from_state),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def reviews_in(self, states: tuple[str, ...], limit: int = 200) -> list[dict]:
+        """The newest `limit` reviews in any of `states`."""
+        for state in states:
+            if state not in REVIEW_STATES:
+                raise ValueError(f"unknown review state: {state!r}")
+        marks = ", ".join("?" for _ in states)
+        async with self.db.execute(
+            f"SELECT * FROM reviews WHERE state IN ({marks}) ORDER BY id DESC LIMIT ?", (*states, limit)
+        ) as cur:
+            return [self._review(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_held_unreviewed(self, before: float, limit: int = 200) -> list[dict]:
+        """Open held pages of a proposal, write or test, created before `before`, with no review
+        holding their request: waiting, reviewing, or claimed approved/rejected while its decision
+        is applied (a crash's claims are startup's); the oldest `limit`."""
+        async with self.db.execute(
+            "SELECT * FROM escalations e WHERE e.held = 1 AND e.acked_at IS NULL AND e.created < ?"
+            " AND e.kind IN ('proposal', 'write', 'test') AND NOT EXISTS (SELECT 1 FROM reviews r"
+            " WHERE r.kind = e.kind AND r.ref = e.ref AND r.state IN ('waiting', 'reviewing', 'approved', 'rejected'))"
+            " ORDER BY e.id LIMIT ?", (before, limit)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def review_endings(self, slug: str, since: float) -> dict[str, int]:
+        """How many reviews of this workflow created at or after `since` ended rejected, and how many
+        passed on the reviewer's own `pass` (not a pass TeamAI made: a packet that could not be built,
+        a reviewer that failed, a request that changed): {"rejected": n, "passed": m}. One aggregate."""
+        async with self.db.execute(
+            "SELECT state, COUNT(*) AS n FROM reviews WHERE workflow_slug = ? AND created >= ?"
+            " AND (state = 'rejected' OR (state = 'passed' AND own_pass = 1)) GROUP BY state", (slug, since),
+        ) as cur:
+            counts = {r["state"]: r["n"] for r in await cur.fetchall()}
+        return {"rejected": counts.get("rejected", 0), "passed": counts.get("passed", 0)}
+
+    @_serialized
+    async def reviews_open(self) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM reviews WHERE state IN ('waiting', 'reviewing') ORDER BY id"
+        ) as cur:
+            return [self._review(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def reviews_recent(self, limit: int = 100) -> list[dict]:
+        async with self.db.execute("SELECT * FROM reviews ORDER BY id DESC LIMIT ?", (limit,)) as cur:
+            return [self._review(r) for r in await cur.fetchall()]
 
     @_serialized
     async def budget_ping_add(self, run_id: str, slug: str, budget_usd: float, now: float) -> int:
@@ -1835,6 +2040,15 @@ class RunStore:
         async with self.db.execute("SELECT * FROM write_approvals WHERE id = ?", (id,)) as cur:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
+
+    @_serialized
+    async def write_approvals_open_of_run(self, run_id: str) -> list[dict]:
+        """The run's write approvals still pending or approved (not rejected, not cancelled)."""
+        async with self.db.execute(
+            "SELECT * FROM write_approvals WHERE run_id = ? AND status IN ('pending', 'approved') ORDER BY id",
+            (run_id,),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
     async def write_approval_decide(self, id: int, approved: bool, reason: str | None, via: str) -> None:

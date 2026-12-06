@@ -1538,7 +1538,10 @@ img.dw-clip { object-fit: contain; }
   min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; line-height: 16px;
   background: var(--acc); color: var(--bg);
 }
-.fw.super-window { width: 760px; height: 560px; }
+@media (min-width: 641px) {
+  .fw.super-window { width: 1100px; height: 780px; }
+}
+.fw.super-window .fw-head button { margin-left: 0; }
 .fw.super-window .fw-body { display: flex; padding: 0; overflow: hidden; }
 .super-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .super-note { margin: 0; padding: 8px 12px; color: var(--mut); font-size: 12px; }
@@ -1546,17 +1549,31 @@ img.dw-clip { object-fit: contain; }
 .super-operators { width: 100%; border-collapse: collapse; font-size: 12px; }
 .super-operators th, .super-operators td { text-align: left; padding: 3px 12px; }
 .super-operators th { color: var(--mut); font-weight: 500; }
-.super-operators tbody { display: block; max-height: 132px; overflow: auto; }
-.super-operators thead, .super-operators tbody tr { display: table; width: 100%; table-layout: fixed; }
+/* Workflows: folded, the terminal takes the height; open (.super-split), the two share it half and half */
+.super-workflows { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; }
+.super-workflows-head { display: block; width: 100%; padding: 4px 12px; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); color: var(--mut); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.super-workflows-head:hover { background: var(--line); }
+.super-split .super-workflows { flex: 1 1 0; overflow: auto; }
+.super-split .super-term { flex: 1 1 0; }
+/* Header menus: a panel under the header's right side, over the body */
+.super-menu { display: inline-block; }
+.super-menu-alert { border-color: var(--err); color: var(--err); }
+.fw.super-window .super-menu-panel {
+  position: absolute; top: 40px; right: 0; z-index: 30; width: min(560px, 100%); max-height: calc(100% - 40px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 6px 6px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); cursor: auto; user-select: text; font-size: 12px; font-weight: 400;
+}
+.fw.super-window .super-menu-panel button { margin-left: 0; }
+.fw.super-window .super-menu-panel .super-file { border: 0; padding: 3px 12px; }
+.fw.super-window .super-menu-panel .super-incident-head button { margin-left: auto; }
 .super-state-stopped, .super-state-disconnected { color: var(--mut); }
 .super-state-idle { color: var(--ok); }
 .super-state-busy, .super-state-starting { color: var(--run); }
-.super-files { border-top: 1px solid var(--line); max-height: 110px; overflow: auto; font-size: 12px; }
-.super-files-head { padding: 4px 12px 0; color: var(--mut); font-weight: 500; }
+.super-files { font-size: 12px; padding: 4px 0; }
 .super-file { display: flex; gap: 10px; width: 100%; padding: 3px 12px; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; }
 .super-file:hover { background: var(--line); }
 .super-file-path { color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.super-incidents { border-top: 1px solid var(--line); max-height: 260px; overflow: auto; font-size: 12px; }
+.super-incidents { font-size: 12px; padding: 4px 0; }
 .super-incident { padding: 3px 12px; }
 .super-incident-head { display: flex; gap: 10px; align-items: center; }
 .super-incident-head span { color: var(--mut); flex: 1; }
@@ -1568,3 +1585,26 @@ img.dw-clip { object-fit: contain; }
 .super-incident-earlier summary { padding: 3px 12px; color: var(--mut); cursor: pointer; }
 .super-handed { background: var(--err); }
 .super-term { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }
+/* Dogs out: the switch in the Super window's header, its badge in the top bar and the phone header */
+.super-dogs { display: inline-flex; align-items: center; gap: 6px; }
+.super-dogs[disabled] { opacity: 0.55; cursor: not-allowed; }
+.super-dogs-track { position: relative; width: 26px; height: 14px; border-radius: 7px; background: var(--line); flex: none; }
+.super-dogs-knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--mut); transition: left 0.12s; }
+.super-dogs-on .super-dogs-track { background: var(--run); }
+.super-dogs-on .super-dogs-knob { left: 14px; background: var(--txt); }
+.super-dogs-on { color: var(--run); border-color: var(--run); }
+.dogs-badge { align-self: center; flex: none; white-space: nowrap; color: var(--run); border-color: var(--run); }
+.super-dogs-blocked { flex: none; }
+/* The Reviews menu: reasons, flags and notes are model and request text, wrapped as plain text */
+.super-reviews { font-size: 12px; padding: 4px 0; }
+.super-review { padding: 3px 12px; }
+.super-review summary { cursor: pointer; }
+.super-review summary time, .super-review-slug, .super-review-kind { margin-right: 6px; }
+.super-review-kind { color: var(--mut); }
+.super-review-passed .super-review-verdict, .super-review-returned .super-review-verdict { color: var(--err); }
+.super-review-approved .super-review-verdict { color: var(--ok); }
+.super-review-waiting .super-review-verdict, .super-review-reviewing .super-review-verdict { color: var(--run); }
+.super-review-reasons, .super-review-flags { margin: 2px 0 0 14px; padding: 0; color: var(--mut); }
+.super-review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.super-review-note { margin: 2px 0 0 14px; color: var(--mut); }
+.pp-item-by { color: var(--mut); font-size: 11px; }

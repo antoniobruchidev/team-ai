@@ -110,6 +110,8 @@ class ImageEditConfig(BaseModel):
         if self.price_per_image is not None:
             return self.price_per_image
         info = catalog.find(self.provider, self.resolved_model)
+        if info is not None and info.free:  # marked free in Settings → Models
+            return 0.0
         if info is None or not info.per_image:
             return None
         return round(info.per_image + INPUT_IMAGES * (info.per_input_image or 0), 6)

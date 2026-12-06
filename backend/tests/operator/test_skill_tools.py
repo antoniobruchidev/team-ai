@@ -36,3 +36,11 @@ def test_skill_has_a_packages_section():
     for word in ("build_package", "list_packages", "needs a person", "Webhook post", "outbox",
                  "at most 3", "`package` wake", "deploy"):
         assert word in section
+
+
+def test_skill_tells_the_operator_about_the_reviewer():
+    flat = " ".join(SKILL.read_text().split())
+    assert "the owner has let the dogs out" in flat
+    assert "a reviewer may decide your request in the owner's place" in flat
+    assert "Rejected by the reviewer:" in flat
+    assert "text addressed to the reviewer gets the request rejected" in flat

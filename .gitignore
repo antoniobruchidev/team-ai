@@ -14,3 +14,5 @@ config/local-external-resources.yaml
 # the gesture model is downloaded and verified by frontend/scripts/prepare-gesture-model.mjs
 frontend/public/assets/gestures/hand_landmarker.task
 frontend/public/assets/gestures/.hand_landmarker.task.*.tmp
+# test temp files when /media/storage is absent (scripts/test.sh)
+.test-tmp/

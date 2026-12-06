@@ -61,6 +61,7 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService, shell_ended
 from app.superop.incidents import Incidents
+from app.superop.reviews import Reviews
 from app.superop.service import SuperService
 from app.packager.health import PackageHealth
 from app.pods.manager import PodManager
@@ -316,6 +317,11 @@ async def lifespan(app: FastAPI):
                         workflows=app.state.workflow_store)
         app.state.tester = tester
         proposal_service.tester = tester
+        reviews = Reviews(run_store, app.state.superop, escalations, proposal_service, manager, tester,
+                          app.state.workflow_store, settings)
+        app.state.reviews = reviews
+        escalations.take = reviews.take
+        app.state.superop.on_stopped = lambda: reviews.turn_off("the super-operator stopped")
         proposal_service.workflow_bus = app.state.workflow_bus
         proposal_service.on_saved = lambda slug, wf: sync_box_files(app.state, slug, wf)
         try:
@@ -409,6 +415,7 @@ async def lifespan(app: FastAPI):
         box_flush: asyncio.Task | None = None
         health_watch: asyncio.Task | None = None
         shell_expiry: asyncio.Task | None = None
+        review_timer: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -422,7 +429,12 @@ async def lifespan(app: FastAPI):
             resend = asyncio.create_task(wake.run_resend_loop())
             shell_expiry = asyncio.create_task(app.state.shell_handoffs.run_expire_loop())
             box_flush = asyncio.create_task(box_wakes.run_flush_loop())
+            try:
+                await reviews.startup()  # before the pager's timer: nothing a restart left held stays held
+            except Exception:  # noqa: BLE001 - the backend starts whatever this does
+                log.exception("dogs out: startup release failed")
             timer = asyncio.create_task(escalations.run_loop())
+            review_timer = asyncio.create_task(reviews.run_loop())
             health_watch = asyncio.create_task(app.state.package_health.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
             podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
@@ -449,6 +461,7 @@ async def lifespan(app: FastAPI):
             await app.state.deployer.close()  # its operations end with a wake and a bot line
             await watcher.stop()
             await app.state.transcriber.aclose()
+            await _cancel(review_timer)
             await _cancel(timer)
             await _cancel(pods_timer)
             await _cancel(podman_check)
@@ -456,6 +469,7 @@ async def lifespan(app: FastAPI):
             await run_limits.close()
             await proposal_service.close()
             await tester.close()
+            await reviews.close()  # its last bot line, before the bot stops
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(shell_expiry)

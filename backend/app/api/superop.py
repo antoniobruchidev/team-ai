@@ -6,7 +6,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from typing import Annotated
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
@@ -17,6 +17,7 @@ from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
 from app.superop.incidents import NOTE_MAX, REASON_MAX, SUMMARY_MAX
+from app.superop.reviews import BACK_IN, NO_SUPER
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,10 @@ class Message(BaseModel):
 def _text(limit: int):
     """Stripped, then at least one character: a blank text is refused."""
     return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=limit)]
+
+
+class DogsBody(BaseModel):
+    on: StrictBool  # only true or false: "yes", 1 or "true" is refused, never read as on
 
 
 class NoteBody(BaseModel):
@@ -66,9 +71,14 @@ async def status(request: Request, _: Principal = Depends(require_owner)) -> dic
 
 
 async def _status(request: Request, out: dict | None = None) -> dict:
-    """The super-operator's state, with how many workflows are handed to the owner."""
+    """The super-operator's state, with how many workflows are handed to the owner and the
+    dogs-out switch: whether it is on, while it cannot be turned on why, and whether a start is all it needs."""
     out = await request.app.state.superop.status() if out is None else out
     out["handed"] = await request.app.state.incidents.handed_count()
+    reviews = request.app.state.reviews
+    out["dogs"] = reviews.on
+    out["dogs_blocked"] = blocked = reviews.can_turn_on()
+    out["dogs_needs_start"] = blocked == NO_SUPER  # the only reason is that it is not running
     return out
 
 
@@ -104,6 +114,38 @@ async def start(request: Request, _: Principal = Depends(require_owner)) -> dict
 async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
     await request.app.state.superop.stop()
     return await _status(request)
+
+
+DOGS_HERE = "Let the dogs out from this machine only. You can bring them back in from any device."
+REVIEWS_MAX = 100
+# What the owner's list carries of a review: never the packet or the held page's text.
+REVIEW_FIELDS = ("id", "kind", "ref", "slug", "state", "verdict", "reasons", "flags", "note", "model", "cost",
+                 "created", "decided")
+
+
+@router.post("/super/dogs")
+async def dogs(body: DogsBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    """The dogs-out switch. On hands approvals to the reviewer: from this machine only, as starting
+    the super-operator is. Off is always allowed, from any device, and when already off."""
+    reviews = request.app.state.reviews
+    if body.on:
+        if not from_this_machine(request):
+            raise HTTPException(403, DOGS_HERE)
+        if (reason := reviews.can_turn_on()) is not None:
+            raise HTTPException(409, reason)
+        try:
+            await reviews.turn_on()
+        except ValueError as exc:  # it stopped between the check and the turn
+            raise HTTPException(409, str(exc))
+    else:
+        await reviews.turn_off(BACK_IN)
+    return await _status(request)
+
+
+@router.get("/super/reviews")
+async def reviews_list(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    rows = await request.app.state.run_store.reviews_recent(REVIEWS_MAX)
+    return [{k: r.get(k) for k in REVIEW_FIELDS} for r in rows]
 
 
 @router.get("/super/operators")
@@ -247,6 +289,26 @@ async def agent_message(slug: str, body: Message, request: Request) -> dict:
         raise HTTPException(404, "workflow not found")
     await request.app.state.incidents.messaged(slug)
     return out
+
+
+@agent_router.post("/api/super/agent/reviews/{id}", dependencies=[Depends(require_super)])
+async def agent_review(id: int, request: Request) -> dict:
+    """Have the reviewer judge one waiting request; TeamAI applies its verdict. No body is read:
+    nothing the caller sends can be a verdict. Lasts as long as the reviewer; a caller that drops
+    the connection does not stop the review."""
+    try:
+        out = await asyncio.shield(request.app.state.reviews.start(id))
+    except LookupError:
+        raise HTTPException(404, "review not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    if not isinstance(out, dict):
+        return out
+    # A flag's text quotes the request's own code: the super-operator gets where it is, not the line.
+    flags = [{k: f.get(k) for k in ("rule", "where", "line")} for f in out.get("flags") or [] if isinstance(f, dict)]
+    # `cost` is the figure Claude Code prints for any session, at API prices, whatever the login: the
+    # reviewer runs on the owner's subscription and nothing is billed, so it is not reported as a cost.
+    return {**{k: v for k, v in out.items() if k != "cost"}, "flags": flags}
 
 
 @agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])

@@ -547,6 +547,9 @@ function MasterFacts({ proposal }: { proposal: Proposal }) {
   )
 }
 
+/** Who decided, where the page says so: only the reviewer is named. */
+const byReviewer = (via: string | null) => (via === 'super' ? ' by the reviewer' : '')
+
 function NodeTest({ proposal }: { proposal: Proposal }) {
   const t = proposal.test
   if (t === undefined) return null
@@ -725,7 +728,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
       {error && <div className="sf-error">{error}</div>}
       {settled ? (
         <>
-          <div className="insp-muted">This proposal is already {proposal.status}.</div>
+          <div className="insp-muted">{`This proposal is already ${proposal.status}${byReviewer(proposal.via)}.`}</div>
           <div className="hid-actions">
             <button type="button" className="pp-quiet" onClick={onClose}>
               Back
@@ -908,6 +911,7 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
               {proposals.map((p) => (
                 <button key={p.id} type="button" className="pp-item" onClick={() => setSelected(p.id)}>
                   <span className={`pill pill-${p.status === 'failed' ? 'failed' : 'waiting'}`}>{p.status}</span>
+                  {p.via === 'super' && <span className="pp-item-by">by the reviewer</span>}
                   <span className="pp-item-what">{what(p)}</span>
                   <span className="pp-item-wf">{p.workflow_slug}</span>
                 </button>

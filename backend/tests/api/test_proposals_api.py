@@ -166,6 +166,17 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert _propose_node(operator, case={**CASE, "effect": "write"}, replaces=2).status_code == 422
 
 
+def test_a_version_the_reviewer_approved_names_the_reviewer(client, operator, envs):
+    _flow(client)
+    pid = _propose_node(operator).json()["id"]
+    out = client.portal.call(client.app.state.proposals.decide, pid, True, None, "super")
+    assert out["status"] == "approved" and out["via"] == "super"
+    assert [v.approved_by for v in client.app.state.library.versions()] == ["super"]
+    r2 = _propose_node(operator, replaces=1).json()["id"]
+    assert client.post(f"/api/proposals/{r2}/approve").status_code == 200
+    assert [v.approved_by for v in client.app.state.library.versions()] == ["super", "owner"]
+
+
 def test_a_failed_install_marks_the_proposal_failed_and_keeps_it_decidable(client, operator, envs):
     _flow(client)
     pid = _propose_node(operator).json()["id"]

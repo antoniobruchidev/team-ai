@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     opencode_start_timeout_s: float = 30.0  # for its server to answer after the spawn
     # The super-operator: one Claude Code session as the backend's own OS user (the owner).
     super_claude: Path | None = None  # None: `claude` on the backend's PATH
+    reviewer_model: str | None = None  # dogs out: the reviewer's model; None: the CLI's default
     # The operator's own git repos (scripts/setup-operator-user.sh); unset, it has none.
     operator_repos: Path | None = None
     # Phone voice: a local faster-whisper worker run under its own Python.

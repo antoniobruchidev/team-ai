@@ -23,6 +23,7 @@ from app.engine.boxes import (
     GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack, without_agents,
 )
 from app.engine.graph import Node, Workflow
+from app.engine.paid import Unpriced, refusal_text, unpriced_services
 from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, merge_reached
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
@@ -79,6 +80,10 @@ class TestError(ValueError):
     """A test refused: the message is shown to the Operator."""
 
     __test__ = False
+
+
+class UnpricedRefused(TestError):
+    """A test refused because its workflow has a budget and a service it uses has no price."""
 
 
 @dataclass(frozen=True)
@@ -698,8 +703,9 @@ class Tester:
             return spec_hash(target.master.model_copy(update={"graph": without_agents(target.master.graph)}))
         return spec_hash(target.spec) if target.spec is not None else None
 
-    async def decide(self, id: int, approved: bool, via: str) -> bool:
-        """The owner's decision on a waiting test; False when it is not waiting (already decided)."""
+    async def decide(self, id: int, approved: bool, via: str, reason: str | None = None) -> bool:
+        """The owner's decision on a waiting test; False when it is not waiting (already decided).
+        `reason` (a reviewer's rejection) is stored as the test's error and reaches the Operator."""
         async with self._lock:
             row = await self.run_store.test_get(id)
             if row is None or row["status"] != "waiting":
@@ -708,14 +714,16 @@ class Tester:
             if approved:
                 await self.run_store.test_update(id, status="running", decided_at=now, via=via)
             else:
-                await self.run_store.test_update(id, status="rejected", decided_at=now, via=via, finished_at=now)
+                extra = {"error": reason} if reason else {}
+                await self.run_store.test_update(id, status="rejected", decided_at=now, via=via, finished_at=now,
+                                                 **extra)
         try:
             await self.escalations.close_ref("test", id, via)
         except Exception:  # noqa: BLE001 - the decision stands: the test must still start or end
             log.exception("test %s: could not stop paging for it", id)
         slug = row["workflow_slug"]
         if not approved:
-            await self._wake(slug, "", id, "rejected")
+            await self._wake(slug, "", id, "rejected", reason)
             return True
         try:
             request = TestRequest.model_validate(row["body"])
@@ -803,11 +811,15 @@ class Tester:
                 # A single draft's grant as it was; a box's by the type of each draft granted.
                 await self.run_store.test_update(
                     id, granted=granted if isinstance(spec, MasterSpec) else next(iter(granted.values())))
+            await self._refuse_unpriced(slug, types.values() if types else [self.registry.get(type_key)])
             wf = Workflow(name=f"{slug} test {id}", slug=slug, edges=[], nodes=[
                 Node(id=NODE_ID, type=type_key, title=spec.title, config=request.config)])
             record = await self.manager.start(wf, inputs={NODE_ID: inputs}, types=types, kind="test")
         except Exception as exc:  # noqa: BLE001 - the test ends, the Operator is told why
-            log.exception("test %s could not start", id)
+            if isinstance(exc, UnpricedRefused):  # an expected refusal, not a fault
+                log.info("test %s refused: %s", id, exc)
+            else:
+                log.exception("test %s could not start", id)
             written = self._written(mounts, scratch)
             await self._end(id, slug, "", "error", error=clip(f"the test could not start: {exc}", 2000), **written)
             return "error"
@@ -817,6 +829,17 @@ class Tester:
         task.add_done_callback(self._watchers.discard)
         await self.run_store.test_update(id, run_id=record.id)
         return "running"
+
+    async def _refuse_unpriced(self, slug: str, node_types) -> None:
+        """A test runs under its workflow's budget: with one set, a service the tested node (or a node
+        inside the tested box) uses that has no price is refused, as launch_run refuses a run."""
+        if (await self.run_store.get_workflow_settings(slug))["budget_usd"] is None:
+            return
+        catalog = self.services if self.services is not None else self.manager.services
+        ids = [sid for t in node_types for sid in getattr(t, "services", ())]
+        items = [Unpriced(NODE_ID, "service", sid) for sid in unpriced_services(ids, catalog)]
+        if items:
+            raise UnpricedRefused(refusal_text(items))
 
     def _box_run(self, id: int, slug: str, request: TestRequest, spec: MasterSpec, type_key: str | None,
                  keys: bool, drafts: list[DraftNodeType]):
@@ -954,9 +977,12 @@ class Tester:
         finally:
             await self._wake(slug, run_id, id, status)
 
-    async def _wake(self, slug: str, run_id: str, id: int, status: str) -> None:
+    async def _wake(self, slug: str, run_id: str, id: int, status: str, reason: str | None = None) -> None:
         try:
             mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
-            await self.wake.enqueue(slug, run_id, TEST_END, None, {"test_id": id, "status": status}, mode)
+            value = {"test_id": id, "status": status}
+            if reason:
+                value["reason"] = reason
+            await self.wake.enqueue(slug, run_id, TEST_END, None, value, mode)
         except Exception:  # noqa: BLE001 - the record holds the result; get_test still reads it
             log.exception("test %s: could not wake the Operator", id)

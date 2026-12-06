@@ -1073,6 +1073,12 @@ class RunManager:
         unpacked = unpack(workflow, live.registry)
         packed, workflow = workflow, unpacked.workflow
         await self._ensure_server_folders(workflow, live.registry)  # before the edit takes effect, as start does
+        # Recorded before anything is swapped, with no await between the event and the swap: no write
+        # request can be asked by a node changed here without the event preceding it (a review then
+        # leaves it to the owner). An event for an apply that then finds the run ended is harmless.
+        await self._emit_flushed(
+            live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None
+        )
         try:
             live.scheduler.apply(workflow)
         except RuntimeError:  # finished between the lookup and the apply
@@ -1080,6 +1086,3 @@ class RunManager:
         live.goal = self._goal(workflow)
         live.workflow, live.packed = workflow, packed
         await self.run_store.update_snapshot(run_id, workflow, _boxes(unpacked))
-        await self._emit_flushed(
-            live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None
-        )

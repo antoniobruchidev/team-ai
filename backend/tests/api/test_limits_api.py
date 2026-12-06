@@ -10,7 +10,7 @@ def flow(client):
 def test_limits_default_none(client, flow):
     r = client.get("/api/workflows/flow/limits")
     assert r.status_code == 200
-    assert r.json() == {"budget_usd": None, "ceiling_usd": None, "paid_nodes": []}
+    assert r.json() == {"budget_usd": None, "ceiling_usd": None, "paid_nodes": [], "unpriced": []}
 
 
 def test_put_limits_roundtrip(client, flow):

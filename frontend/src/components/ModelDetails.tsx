@@ -9,6 +9,7 @@ import { KEY_CHIP } from './settings/ModelsTab'
 import { mediaLines } from './settings/prices'
 
 export const NOT_IN_CATALOG_NOTE = 'Not in Settings → Models: its cost is counted as $0.'
+export const FREE_TEXT = 'Free'
 export const NO_PRICE_NOTE = 'No price for this model. With a cap set, Start is refused until it has one.'
 
 const COLS = [
@@ -77,7 +78,7 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
   }
   const media = mediaLines(m)
   const tokenPriced = COLS.some(([, field]) => m[field] !== null)
-  const form = !m.priced || editing
+  const form = !m.free && (!m.priced || editing)
   const anyBad = Object.values(bad).some(Boolean)
   const stop = (e: React.SyntheticEvent) => e.stopPropagation()
 
@@ -94,7 +95,11 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
         <span>{provider}</span> <span className={`settings-chip ${chip.cls}`}>{chip.text}</span>
       </div>
       {!m.priced && <div className="model-details-warn" role="alert">{NO_PRICE_NOTE}</div>}
-      {form ? (
+      {m.free ? (
+        <div className="model-details-prices">
+          <b>{FREE_TEXT}</b>
+        </div>
+      ) : form ? (
         <div className="model-details-form">
           {COLS.map(([label, field]) => (
             <label key={field}>

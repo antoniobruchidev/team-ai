@@ -22,6 +22,13 @@ const COLS = [
 const money = (v: number | null) => (v === null ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
 const isDrift = (m: string) => m.includes('changed on disk')
 
+/** A price field of a model marked free: 0, and not editable. */
+const FreeInput = ({ label }: { label: string }) => (
+  <span className="settings-price">
+    <input type="number" aria-label={label} value={0} disabled readOnly />
+  </span>
+)
+
 let rateKey = 0
 type Rate = { key: number; res: string; price: number | null }
 interface MediaDraft {
@@ -118,10 +125,26 @@ function MediaEdit({ id, start, onChange, onValidity }: { id: string; start: Med
   )
 }
 
-/** Four token price inputs, and the media prices in a second row; Save sends them all, null for empty. */
+/** The media prices of a model marked free: each 0, none editable. */
+function FreeMedia({ id }: { id: string }) {
+  return (
+    <div className="settings-media-edit">
+      {(['per_image', 'per_input_image', 'per_second'] as const).map((field) => (
+        <label key={field}>
+          {MEDIA_LABELS[field]} <FreeInput label={`${id} ${MEDIA_LABELS[field]}`} />
+        </label>
+      ))}
+    </div>
+  )
+}
+
+/** Four token price inputs, and the media prices in a second row; Save sends them all, null for empty.
+ * A hosted model has a Free box: ticked, every price shows 0 and cannot be edited, and Save sends `free: true`. */
 function PriceEdit({
   id,
   start,
+  startFree = false,
+  canBeFree,
   idInput,
   canSave,
   onSave,
@@ -129,30 +152,61 @@ function PriceEdit({
 }: {
   id: string
   start: ModelPrices
+  startFree?: boolean
+  canBeFree: boolean
   idInput?: React.ReactNode
   canSave: boolean
-  onSave: (p: ModelPrices) => Promise<boolean>
+  onSave: (p: ModelPrices & { free?: boolean }) => Promise<boolean>
   onCancel: () => void
 }) {
-  const [prices, setPrices] = useState<ModelPrices>(start)
+  const [prices, setPrices] = useState<ModelPrices>(startFree ? NO_PRICES : start)
   const [bad, setBad] = useState<Record<string, boolean>>({})
-  const anyBad = Object.values(bad).some(Boolean)
+  const [free, setFree] = useState(startFree)
+  // Unticking Free starts the inputs afresh, empty: a new key remounts them.
+  const [round, setRound] = useState(0)
+  const anyBad = !free && Object.values(bad).some(Boolean)
+  const toggleFree = () => {
+    if (free) {
+      setPrices(NO_PRICES)
+      setRound((r) => r + 1)
+    }
+    setBad({})
+    setFree(!free)
+  }
   return (
     <>
       <tr className="settings-row-sel">
-        <td>{idInput ?? id}</td>
+        <td>
+          {idInput ?? id}
+          {canBeFree && (
+            <label className="settings-free">
+              <input type="checkbox" aria-label={`${id} Free`} checked={free} onChange={toggleFree} /> Free
+            </label>
+          )}
+        </td>
         {COLS.map(([label, field]) => (
           <td key={field}>
-            <PriceInput
-              label={`${id} ${label}`}
-              value={prices[field]}
-              onCommit={(v) => setPrices((p) => ({ ...p, [field]: v }))}
-              onValidity={(b) => setBad((s) => ({ ...s, [field]: b }))}
-            />
+            {free ? (
+              <FreeInput label={`${id} ${label}`} />
+            ) : (
+              <PriceInput
+                key={round}
+                label={`${id} ${label}`}
+                value={prices[field]}
+                onCommit={(v) => setPrices((p) => ({ ...p, [field]: v }))}
+                onValidity={(b) => setBad((s) => ({ ...s, [field]: b }))}
+              />
+            )}
           </td>
         ))}
         <td className="settings-rowact">
-          <button type="button" className="settings-pri" disabled={!canSave || anyBad} onClick={() => void onSave(prices)}>
+          <button
+            type="button"
+            className="settings-pri"
+            disabled={!canSave || anyBad}
+            // Left out, `free` keeps the model's flag: a model that was free says so when it is unticked.
+            onClick={() => void onSave(free ? { ...NO_PRICES, free: true } : startFree ? { ...prices, free: false } : prices)}
+          >
             Save
           </button>
           <button type="button" className="settings-ghost" onClick={onCancel}>
@@ -163,12 +217,17 @@ function PriceEdit({
       <tr className="settings-row-sel settings-media">
         <td />
         <td colSpan={5}>
-          <MediaEdit
-            id={id}
-            start={start}
-            onChange={(m) => setPrices((p) => ({ ...p, ...m }))}
-            onValidity={(b) => setBad((s) => ({ ...s, media: b }))}
-          />
+          {free ? (
+            <FreeMedia id={id} />
+          ) : (
+            <MediaEdit
+              key={round}
+              id={id}
+              start={round || startFree ? NO_PRICES : start}
+              onChange={(m) => setPrices((p) => ({ ...p, ...m }))}
+              onValidity={(b) => setBad((s) => ({ ...s, media: b }))}
+            />
+          )}
         </td>
       </tr>
     </>
@@ -186,7 +245,7 @@ const pricesOf = (m: SettingsModel): ModelPrices => ({
 })
 
 
-function ModelRow({ m }: { m: SettingsModel }) {
+function ModelRow({ m, local }: { m: SettingsModel; local: boolean }) {
   const apply = useModels((s) => s.apply)
   const [editing, setEditing] = useState(false)
   if (editing) {
@@ -194,6 +253,8 @@ function ModelRow({ m }: { m: SettingsModel }) {
       <PriceEdit
         id={m.id}
         start={pricesOf(m)}
+        startFree={m.free}
+        canBeFree={!local}
         canSave
         onCancel={() => setEditing(false)}
         onSave={async (p) => {
@@ -212,7 +273,11 @@ function ModelRow({ m }: { m: SettingsModel }) {
           {m.id}
           {m.shadows_shared && <div className="settings-hint">replaces the shared entry</div>}
         </td>
-        {m.priced ? (
+        {m.free ? (
+          <td className="settings-free" colSpan={4}>
+            free
+          </td>
+        ) : m.priced ? (
           COLS.map(([, field]) => <td key={field}>{money(m[field])}</td>)
         ) : (
           <td className="settings-none" colSpan={4}>
@@ -267,6 +332,7 @@ function NewModelRow({ provider, onDone }: { provider: SettingsProvider; onDone:
     <PriceEdit
       id={mid || 'new model'}
       start={NO_PRICES}
+      canBeFree={!provider.local}
       canSave={mid !== ''}
       idInput={<input aria-label="New model id" value={id} placeholder="model id" onChange={(e) => setId(e.target.value)} />}
       onCancel={onDone}
@@ -316,7 +382,7 @@ function ProviderGroup({ provider, models, count }: { provider: SettingsProvider
               </thead>
               <tbody>
                 {models.map((m) => (
-                  <ModelRow key={m.id} m={m} />
+                  <ModelRow key={m.id} m={m} local={provider.local} />
                 ))}
                 {adding && <NewModelRow provider={provider} onDone={() => setAdding(false)} />}
               </tbody>

@@ -553,7 +553,9 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
             ? p.escalate === true
               ? 'Owner paged'
               : 'Owner notified'
-            : `Owner acknowledged via ${String(p.via ?? '?')}`
+            : p.via === 'super'
+              ? 'Closed by the reviewer'
+              : `Owner acknowledged via ${String(p.via ?? '?')}`
       return { ...state, timeline: [...state.timeline, noteRow(NOTICE_ID, 'Operator', e.iteration, note)] }
     }
 

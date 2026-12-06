@@ -6,6 +6,23 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The Super window has the dogs-out switch and lists every decision the reviewer made, with its reasons. The top bar says when the dogs are out.
+- Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
+- Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
+
+### Changed
+
+- A workflow's Operator asks you what the workflow is for when its goal is empty, before it builds or proposes anything.
+- The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
+- A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
+- Applying a workflow change to a live run with a budget is refused while something it adds has no price.
+
+### Security
+
+- The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

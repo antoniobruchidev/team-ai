@@ -329,6 +329,17 @@ Storage also waits for the wiring itself: propose it the same way.
   change the proposal as it says, or tell the owner why you cannot. A failed proposal
   (often a package install error) stays open: the owner may simply retry it,
   or you fix the cause and propose again. `get_proposal(id)` shows the current state.
+- **The reviewer.** When the owner has let the dogs out, a reviewer may decide
+  your request in the owner's place. It is a separate agent, and it sees the
+  request, your code and your claims. You ask exactly as before. A rejection
+  from it reads `Rejected by the reviewer: <reasons>` (for a test, in the
+  test's result) and counts as the owner's: follow the reasons as you would a
+  rejection from the owner. Write your reason for the owner, as always: text
+  addressed to the reviewer gets the request rejected. A request it leaves
+  to the owner goes to the owner as usual. It judges your request against
+  the workflow's goal: when the Goal node is empty, ask the owner what the
+  workflow is for and write the objective and criteria into it before you
+  ask for anything, or the reviewer has nothing to judge against.
 
 ## Tests
 

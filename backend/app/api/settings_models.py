@@ -25,6 +25,7 @@ class ModelBody(BaseModel):
     per_image: float | None = None
     per_input_image: float | None = None
     per_second: float | dict[str, float] | None = None
+    free: bool | None = None  # None keeps the model's current flag
     file: str
     create: bool = False
 
@@ -51,7 +52,7 @@ def _payload(request: Request) -> dict:
             "cache_write_per_m": m.cache_write_per_m, "cache_read_per_m": m.cache_read_per_m,
             "per_image": m.per_image, "per_input_image": m.per_input_image, "per_second": m.per_second,
             "source": cat.source_of_model(m.provider, m.id), "shadows_shared": cat.shadowed(m.provider, m.id),
-            "priced": m.priced,
+            "priced": m.priced, "free": m.free,
         }
         for m in cat.models if m.provider in cat.providers and cat.providers[m.provider].kind != "fake"
     ]
@@ -100,8 +101,8 @@ def delete_provider(name: str, request: Request) -> dict:
 
 @router.put("/models/{provider}/{model_id:path}")
 def put_model(provider: str, model_id: str, body: ModelBody, request: Request) -> dict:
-    prices = body.model_dump(exclude={"file", "create"})
-    _run(request.app.state.catalog_store.put_model, provider, model_id, prices, body.file, body.create)
+    prices = body.model_dump(exclude={"file", "create", "free"})
+    _run(request.app.state.catalog_store.put_model, provider, model_id, prices, body.file, body.create, body.free)
     return _payload(request)
 
 

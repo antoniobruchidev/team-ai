@@ -16,6 +16,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
+TAKE_TIMEOUT_S = 5  # how long a reviewer may take to say it holds a page
+MAX_NOTE = 500
 MAX_TEXT = 4000  # Telegram refuses a message over 4096 characters
 
 
@@ -57,6 +59,7 @@ OUT_OF_DATE = "This page is out of date — use the newest message"
 
 # Callback prefix of the approve/reject buttons per kind.
 DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud", "test": "tst"}
+TAKEN_KINDS = ("proposal", "write", "test")  # the pages a reviewer may hold back
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
 
 
@@ -85,6 +88,8 @@ class EscalationService:
         # proposals and write approvals.
         # (kind, ref, approved, page): `page` is the escalation the tapped buttons were on, or None.
         self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool]] | None = None
+        # (kind, ref, slug, text): True means someone else holds this page back and will `release` it.
+        self.take: Callable[[str, int, str, str], Awaitable[bool]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -97,18 +102,69 @@ class EscalationService:
                 int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
 
     async def _create(self, slug: str, text: str, run_id: str | None, kind: str = "page",
-                      ref: int | None = None, interval_s: float | None = None) -> dict:
+                      ref: int | None = None, interval_s: float | None = None, held: bool = False) -> dict:
         interval, cap = self._timing(slug) if interval_s is None else (interval_s, interval_s)
-        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref)
-        if run_id is not None:
-            await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
-        return await self.run_store.esc_get(id)
+        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref, held)
+        row = await self.run_store.esc_get(id)
+        if not held:
+            await self._notify(row)
+        return row
 
     async def open(self, slug: str, text: str, run_id: str | None = None, *, kind: str = "page",
                    ref: int | None = None, interval_s: float | None = None) -> int:
-        row = await self._create(slug, text, run_id, kind, ref, interval_s)
+        taken = self.take is not None and kind in TAKEN_KINDS and ref is not None
+        row = await self._create(slug, text, run_id, kind, ref, interval_s, held=taken)
+        if taken:
+            try:
+                keep = bool(await asyncio.wait_for(self.take(kind, ref, slug, text), TAKE_TIMEOUT_S))
+            except asyncio.CancelledError:
+                # Never leave the page held: the timer sends it at its next tick.
+                await asyncio.shield(self.run_store.esc_release(row["id"], self.clock()))
+                raise
+            except Exception:  # noqa: BLE001 - a broken or slow reviewer must never silence a page
+                log.exception("take failed for %s %s: paging as usual", kind, ref)
+                keep = False
+            if keep:
+                return row["id"]
+            # The un-hold is the single winner: a release that got there first has sent it already.
+            if not await self.run_store.esc_release(row["id"], self.clock()):
+                return row["id"]
+            row = await self.run_store.esc_get(row["id"])
+            await self._notify(row)
         await self._send(row)
         return row["id"]
+
+    async def _notify(self, row: dict) -> None:
+        if row["run_id"] is not None:
+            await self.record_event(row["run_id"], "notified",
+                                    {"escalation_id": row["id"], "text": row["text"], "escalate": True})
+
+    async def _release_rows(self, rows: list[dict], note: str | None, send: bool = True) -> int:
+        """send=False: un-held and due now, so the timer's next tick pages it; nothing goes out here."""
+        note = clip(visible(" ".join((note or "").split())), MAX_NOTE)
+        released = 0
+        for row in rows:
+            try:
+                text = clip(f"Reviewer: {note} {row['text']}", MAX_TEXT) if note else None
+                if not await self.run_store.esc_release(row["id"], self.clock(), text):
+                    continue
+                released += 1
+                fresh = await self.run_store.esc_get(row["id"])
+                await self._notify(fresh)
+                if send:
+                    await self._send_logged(fresh)
+            except Exception:  # noqa: BLE001 - one bad row must not keep the others held
+                log.exception("escalation %s: release failed", row["id"])
+        return released
+
+    async def release(self, kind: str, ref: int, note: str | None = None, *, send: bool = True) -> int:
+        """Page the owner for every held page of this request (now, or at the timer's next tick
+        with send=False); returns how many."""
+        rows = [r for r in await self.run_store.esc_open_ref(kind, ref) if r["held"]]
+        return await self._release_rows(rows, note, send)
+
+    async def release_all(self, *, send: bool = True) -> int:
+        return await self._release_rows(await self.run_store.esc_held(), None, send)
 
     async def _send(self, row: dict) -> None:
         """One attempt. The row is claimed first (the next slot is booked and the gap doubled), so
@@ -154,6 +210,8 @@ class EscalationService:
         """The bot was just paired: page every open escalation that never landed, now."""
         now = self.clock()
         for row in await self.run_store.esc_open():
+            if row["held"]:
+                continue
             if row["sends"] == 0 and row["next_send"] > now:
                 await self.run_store.esc_claim(row["id"], row["next_send"], now, row["interval_s"])
         await self.tick()

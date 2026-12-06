@@ -416,7 +416,7 @@ describe('OperatorBody model details', () => {
       data: {
         providers: [{ name: 'openai', kind: 'openai_compat', base_url: null, api_key_env: null, source: 'shared', local: false, key: 'saved' }],
         models: [
-          { provider: 'openai', id: 'org/raw', input_per_m: null, output_per_m: null, cache_write_per_m: null, cache_read_per_m: null, per_image: null, per_input_image: null, per_second: null, source: 'shared', shadows_shared: false, priced: false },
+          { provider: 'openai', id: 'org/raw', input_per_m: null, output_per_m: null, cache_write_per_m: null, cache_read_per_m: null, per_image: null, per_input_image: null, per_second: null, source: 'shared', shadows_shared: false, priced: false, free: false },
         ],
         errors: { shared: null, local: null },
       },
