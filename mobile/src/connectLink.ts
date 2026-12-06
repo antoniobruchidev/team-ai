@@ -1,4 +1,4 @@
-import { ApiError, userAgent } from './api';
+import { ApiError, SLOW_TIMEOUT_MS, userAgent, withDeadline } from './api';
 import { saveSession, type Session } from './session';
 
 export type ConnectLink = { base: string; token: string; pair: string };
@@ -42,21 +42,25 @@ export function isRepeatScan(last: string | null, data: string): boolean {
 
 /** Redeems the one-use code. An allowed or pending device is saved so the app can use it or poll. */
 export async function pair(link: ConnectLink): Promise<Session | 'pending' | 'denied'> {
-  const res = await fetch(`${link.base}/api/login/pair`, {
-    method: 'POST',
-    headers: {
-      'User-Agent': userAgent(),
-      Authorization: `Bearer ${link.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ pair: link.pair }),
-    credentials: 'omit',
+  // The code is used up by the first request that arrives: on a timeout it is never sent again.
+  const answer = await withDeadline(SLOW_TIMEOUT_MS, async (signal) => {
+    const res = await fetch(`${link.base}/api/login/pair`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': userAgent(),
+        Authorization: `Bearer ${link.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ pair: link.pair }),
+      credentials: 'omit',
+      signal,
+    });
+    if (!res.ok) throw new ApiError(res.status, null, res.status === 403 ? 'The link was refused' : `Request failed (${res.status})`);
+    return { status: res.status, body: (await res.json()) as { device: string | null; state: 'allowed' | 'pending' | 'denied' } };
   });
-  if (!res.ok) throw new ApiError(res.status, null, res.status === 403 ? 'The link was refused' : `Request failed (${res.status})`);
-  const answer = (await res.json()) as { device: string | null; state: 'allowed' | 'pending' | 'denied' };
-  if (answer.state === 'denied') return 'denied';
-  if (answer.state !== 'allowed' && answer.state !== 'pending') throw new ApiError(res.status, null, 'Unexpected answer from the server');
-  const session: Session = { base: link.base, token: link.token, device: answer.device };
+  if (answer.body.state === 'denied') return 'denied';
+  if (answer.body.state !== 'allowed' && answer.body.state !== 'pending') throw new ApiError(answer.status, null, 'Unexpected answer from the server');
+  const session: Session = { base: link.base, token: link.token, device: answer.body.device };
   await saveSession(session);
-  return answer.state === 'pending' ? 'pending' : session;
+  return answer.body.state === 'pending' ? 'pending' : session;
 }

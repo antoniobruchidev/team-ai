@@ -1,5 +1,5 @@
 import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { api } from '@/api';
+import { api, TRANSCRIBE_TIMEOUT_MS } from '@/api';
 import { MESSAGES, VoiceError, type PhoneLanguage, type PhoneRecognizer } from './flow';
 
 /** On my machine: the clip goes to TeamAI's backend, which transcribes it and sends nothing on. */
@@ -7,7 +7,7 @@ export async function onMachine(uri: string): Promise<string> {
   const form = new FormData();
   // React Native's FormData takes a file as { uri, name, type }; the backend accepts .m4a / audio/mp4.
   form.append('audio', { uri, name: 'clip.m4a', type: 'audio/mp4' } as unknown as Blob);
-  const answer = await api<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: form });
+  const answer = await api<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: form, timeoutMs: TRANSCRIBE_TIMEOUT_MS });
   return answer.text ?? '';
 }
 

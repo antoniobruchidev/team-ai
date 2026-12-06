@@ -3,7 +3,9 @@ import { create } from 'zustand';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import { latest } from '@/latest';
+import { useReach } from '@/reach';
 import { startPolling } from '@/polling';
+import { sameGeneration } from './generation';
 import { useWorkflows } from './workflows';
 
 export const COUNTS_POLL_MS = 15_000;
@@ -55,10 +57,17 @@ const watched = (chosen: string | null): string[] => (chosen ? [chosen, 'super']
 const ticket = latest();
 let inFlight = 0;
 
+/** Whether a look at the counts also loads the workflow list: while it is empty (the app was launched
+ * without network, so the list never came) or right after TeamAI could be reached again. */
+export function reloadWorkflows(a: { empty: boolean; wasUnreachable: boolean; unreachable: boolean }): boolean {
+  return a.empty || (a.wasUnreachable && !a.unreachable);
+}
+
 /** One look at the server. Each request may fail alone: its count then keeps its last value. */
 export async function loadCounts(): Promise<void> {
   const current = ticket();
   inFlight += 1;
+  const wasUnreachable = useReach.getState().unreachable;
   try {
     const slugs = watched(useWorkflows.getState().slug);
     const keys = [...slugs.map((s) => `${s}:files`), ...slugs.map((s) => `${s}:shell`)];
@@ -72,6 +81,10 @@ export async function loadCounts(): Promise<void> {
     if (failed) reportFailure((failed as PromiseRejectedResult).reason);
     const seen = useCounts.getState().seen ?? (await readSeen());
     if (!current()) return;
+    const workflows = useWorkflows.getState();
+    if (reloadWorkflows({ empty: workflows.list.length === 0, wasUnreachable, unreachable: useReach.getState().unreachable })) {
+      void workflows.load();
+    }
     const next: Partial<CountsState> = {};
     if (proposals.status === 'fulfilled') next.proposals = asList(proposals.value).filter((p) => p.status === 'pending').length;
     if (tickets.status === 'fulfilled') next.tickets = asList(tickets.value).filter((t) => t.status === 'open').length;
@@ -92,8 +105,10 @@ export async function loadCounts(): Promise<void> {
 
 /** The Files screen has shown what is there: the dot goes until something newer arrives. */
 export async function markFilesSeen(): Promise<void> {
+  const current = sameGeneration();
   const { newest, seen } = useCounts.getState();
   const now = { ...(seen ?? (await readSeen())), ...newest };
+  if (!current()) return; // signed out meanwhile
   useCounts.setState({ seen: now, filesNew: false });
   try {
     await SecureStore.setItemAsync(SEEN_KEY, JSON.stringify(now));

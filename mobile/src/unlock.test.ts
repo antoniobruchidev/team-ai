@@ -12,7 +12,7 @@ jest.mock('@/api', () => {
       this.code = code;
     }
   }
-  return { api: jest.fn(), ApiError };
+  return { api: jest.fn(), ApiError, SLOW_TIMEOUT_MS: 30_000 };
 });
 const mockApi = api as jest.Mock;
 
@@ -36,7 +36,7 @@ it('two concurrent callers share one prompt and both get its outcome', async () 
   await submitPassword('pw');
   await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
   expect(mockApi).toHaveBeenCalledTimes(1);
-  expect(mockApi).toHaveBeenCalledWith('/api/shell/unlock', { method: 'POST', json: { password: 'pw' } });
+  expect(mockApi).toHaveBeenCalledWith('/api/shell/unlock', { method: 'POST', json: { password: 'pw' }, timeoutMs: 30_000 });
   expect(getUnlock()).toBe('tok');
   expect(useUnlock.getState()).toMatchObject({ held: true, prompting: false, error: null });
 });

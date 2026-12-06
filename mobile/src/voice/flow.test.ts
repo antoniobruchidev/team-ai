@@ -436,3 +436,60 @@ test('voiceMessage passes a VoiceError through and capitalises a server sentence
     'The operator did not accept the message',
   );
 });
+
+describe('timeouts', () => {
+  const timeout = () => new Failure(408, 'TeamAI did not answer in time', 'timeout');
+  const toReview = async (flow: ReturnType<typeof setup>['flow'], target: Target = op) => {
+    flow.tap(target);
+    await flush();
+    flow.tap(target);
+    await flush();
+  };
+
+  test('a timeout while sending ends in an error that says it may have arrived, after one post', async () => {
+    const { flow, deps } = setup();
+    (deps.post as jest.Mock).mockRejectedValue(timeout());
+    await toReview(flow);
+    flow.send();
+    await flush();
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(flow.get()).toEqual({ kind: 'error', message: MESSAGES.mayHaveArrived });
+    expect(MESSAGES.mayHaveArrived).toBe('No answer from TeamAI: it may have arrived. Check the session before sending again.');
+  });
+
+  test('a timeout sending to Super is not retried either', async () => {
+    const { flow, deps } = setup();
+    (deps.post as jest.Mock).mockRejectedValue(timeout());
+    await toReview(flow, { kind: 'super' });
+    flow.send();
+    await flush();
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deps.unlock.lapsed).not.toHaveBeenCalled();
+    expect(flow.get()).toEqual({ kind: 'error', message: MESSAGES.mayHaveArrived });
+  });
+
+  test('a double send posts once', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const { flow, deps } = setup();
+    (deps.post as jest.Mock).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await toReview(flow);
+    flow.send();
+    flow.send();
+    await flush();
+    flow.send();
+    answer({});
+    await flush();
+    flow.send();
+    await flush();
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+  });
+
+  test('a timeout while transcribing ends in an error and the clip is deleted', async () => {
+    const { flow, deps } = setup({ transcribe: jest.fn(async () => Promise.reject(timeout())) });
+    await toReview(flow);
+    expect(deps.transcribe).toHaveBeenCalledTimes(1);
+    expect(deps.remove).toHaveBeenCalledWith('file:///clip.m4a');
+    expect(flow.get()).toEqual({ kind: 'error', message: 'TeamAI did not answer in time' });
+  });
+});

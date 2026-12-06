@@ -141,6 +141,12 @@ describe('refusalText', () => {
   it('words a network failure', () => {
     expect(refusalText(new TypeError('Network request failed'))).toBe('Cannot reach TeamAI');
   });
+  it('says a decision that timed out may have been applied, and a load that timed out did not answer', () => {
+    const late = new ApiError(408, 'timeout', 'TeamAI did not answer in time');
+    expect(refusalText(late, 'decision')).toBe('No answer from TeamAI: it may have been applied. Pull to refresh before trying again.');
+    expect(refusalText(late)).toBe('TeamAI did not answer in time');
+    expect(refusalText(new ApiError(409, null, 'already decided'), 'decision')).toBe('already decided');
+  });
 });
 
 const nodeProp = (over: Partial<Proposal> = {}, body: Partial<Proposal['body']> = {}): Proposal =>

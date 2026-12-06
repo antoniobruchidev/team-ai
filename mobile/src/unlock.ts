@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, ApiError } from '@/api';
+import { api, ApiError, SLOW_TIMEOUT_MS } from '@/api';
 import { getUnlock, onUnlockChange, setUnlock } from './unlockToken';
 
 // The one holder of the shell unlock. The token lives in unlockToken.ts (memory only, read by api.ts);
@@ -72,7 +72,8 @@ export async function submitPassword(password: string): Promise<void> {
   useUnlock.setState({ busy: true, error: null });
   const mine = generation;
   try {
-    const answer = await api<{ unlock: string }>('/api/shell/unlock', { method: 'POST', json: { password } });
+    // Sent once: a timeout is shown as a refusal and the owner presses Unlock again if they want.
+    const answer = await api<{ unlock: string }>('/api/shell/unlock', { method: 'POST', json: { password }, timeoutMs: SLOW_TIMEOUT_MS });
     if (mine !== generation) return; // cancelled or signed out meanwhile: the token just lapses
     setUnlock(answer.unlock);
     settle(true);

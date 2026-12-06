@@ -125,4 +125,23 @@ describe('pair', () => {
     await expect(pair(link)).rejects.toBeInstanceOf(Error);
     expect(await loadSession()).toBeNull();
   });
+  it('gives up after 30 s with a 408, posts once and saves nothing', async () => {
+    jest.useFakeTimers();
+    try {
+      global.fetch = jest.fn(
+        (_url: string, init: { signal?: AbortSignal }) =>
+          new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+      ) as never;
+      const done = pair(link).catch((e) => e);
+      await jest.advanceTimersByTimeAsync(29_999);
+      expect((global.fetch as jest.Mock).mock.calls[0][1].signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await done).toMatchObject({ status: 408, code: 'timeout' });
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(await loadSession()).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

@@ -9,17 +9,30 @@ export function paneState(a: { slug: string | null; loaded: boolean; running: bo
   return a.running ? 'running' : 'stopped';
 }
 
-const sig = (m: MenuChoice[] | null) => (m ? JSON.stringify(m) : '');
+/** A menu's content as one string: the same question asked twice has the same signature. */
+export const menuSig = (m: MenuChoice[] | null): string => (m ? JSON.stringify(m) : '');
+
+export const sameMenu = (a: MenuChoice[] | null, b: MenuChoice[] | null): boolean => menuSig(a) === menuSig(b);
+
+/** How long a menu's buttons stay disabled after it appears or changes: a tap meant for the last one
+ * cannot land on it. */
+export const MENU_SETTLE_MS = 400;
 
 /** The menu to offer, or null. A menu already answered stays hidden until the screen shows a
- *  different one (the screen ticks several times a second, so a slow redraw cannot be tapped twice). */
+ *  different one (the screen ticks several times a second, so a slow redraw cannot be tapped twice).
+ *  None while TeamAI cannot be reached: the screen may be frozen, and a tap would answer whatever menu
+ *  is live now. */
 export function shownMenu(a: {
   menu: MenuChoice[] | null;
   hasMenus: boolean;
   running: boolean;
   answered: MenuChoice[] | null;
+  unreachable: boolean;
 }): MenuChoice[] | null {
-  if (!a.menu || !a.hasMenus || !a.running) return null;
-  if (a.answered && sig(a.answered) === sig(a.menu)) return null;
+  if (!a.menu || !a.hasMenus || !a.running || a.unreachable) return null;
+  if (a.answered && sameMenu(a.answered, a.menu)) return null;
   return a.menu;
 }
+
+/** TeamAI can be reached again: a terminal that may have been frozen meanwhile is opened afresh. */
+export const reconnected = (wasUnreachable: boolean, unreachable: boolean): boolean => wasUnreachable && !unreachable;

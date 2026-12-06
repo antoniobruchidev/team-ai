@@ -1,4 +1,3 @@
-import { ApiError } from './api';
 
 // Shape copied from the web app's `TicketRow` and `Ticket` (frontend/src/types.ts), reduced to the
 // fields this screen reads. Every field is text an agent wrote: it is shown, never acted on.
@@ -50,10 +49,9 @@ export function noteText(text: string): string | null {
 /** The server needs a one-line reason to dismiss (1 to 500 characters); the phone sends this one. */
 export const dismissReason = 'Dismissed on the phone';
 
-/** The server's message as is; anything that never reached it is a network failure. */
-export function refusalText(error: unknown): string {
-  return error instanceof ApiError ? error.message : 'Cannot reach TeamAI';
-}
+/** The same wording as the proposals screen: the server's message, a network failure, or a decision
+ * that timed out and may have been applied. */
+export { refusalText } from './proposals';
 
 /** What the Return sheet does after a send: it closes and forgets the note only once the send worked;
  * after a failure it stays open with the text, so up to 4000 typed characters are not lost. */

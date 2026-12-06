@@ -12,7 +12,7 @@ jest.mock('@/api', () => {
       this.code = code;
     }
   }
-  return { api: jest.fn(), ApiError };
+  return { api: jest.fn(), ApiError, SLOW_TIMEOUT_MS: 30_000 };
 });
 
 jest.mock('@/unlock', () => ({ ensureUnlock: jest.fn(), lapsed: jest.fn() }));
@@ -73,9 +73,10 @@ it('stop clears the timer', async () => {
 it('drops a slow old answer that arrives after a newer one', async () => {
   let slow!: (v: unknown) => void;
   mockApi.mockImplementationOnce(() => new Promise((r) => (slow = r)));
-  const stop = followSuperStatus(); // first load: slow, will say stopped
+  const first = followSuperStatus(); // first load: slow, will say stopped
+  first(); // nobody follows: the slow look is forgotten
   mockApi.mockResolvedValueOnce(status({ state: 'idle' }));
-  jest.advanceTimersByTime(SUPER_POLL_MS); // second load: fast, says running
+  const stop = followSuperStatus(); // a new look: fast, says running
   await flush();
   expect(useSuperStatus.getState().running).toBe(true);
   slow(status({ state: 'stopped' }));
@@ -90,7 +91,7 @@ it('start sends the shell unlock and stores the answer, dropping an older poll',
   const stop = followSuperStatus();
   mockApi.mockResolvedValueOnce(status({ state: 'idle' }));
   await useSuperStatus.getState().start();
-  expect(mockApi).toHaveBeenLastCalledWith('/api/super/start', { method: 'POST', unlock: true });
+  expect(mockApi).toHaveBeenLastCalledWith('/api/super/start', { method: 'POST', unlock: true, timeoutMs: 30_000 });
   slow(status({ state: 'stopped' }));
   await flush();
   expect(useSuperStatus.getState().running).toBe(true);
@@ -164,4 +165,37 @@ it('a cancelled prompt clears an older error', async () => {
   mockEnsure.mockResolvedValue(false);
   await useSuperStatus.getState().start();
   expect(useSuperStatus.getState().error).toBeNull();
+});
+
+it('skips a tick while the last look is still in flight', async () => {
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const stop = followSuperStatus();
+  jest.advanceTimersByTime(SUPER_POLL_MS);
+  jest.advanceTimersByTime(SUPER_POLL_MS);
+  await flush();
+  expect(mockApi).toHaveBeenCalledTimes(1);
+  mockApi.mockResolvedValue(status());
+  answer(status());
+  await flush();
+  jest.advanceTimersByTime(SUPER_POLL_MS);
+  await flush();
+  expect(mockApi).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it('start waits up to 30 s', async () => {
+  mockApi.mockResolvedValue(status());
+  await useSuperStatus.getState().start();
+  expect(mockApi).toHaveBeenLastCalledWith('/api/super/start', { method: 'POST', unlock: true, timeoutMs: 30_000 });
+});
+
+it('a timeout is never sent again, even after a lapsed unlock was asked for', async () => {
+  mockApi.mockRejectedValue(new ApiError(408, 'timeout', 'TeamAI did not answer in time'));
+  await useSuperStatus.getState().start();
+  await useSuperStatus.getState().stop();
+  await useSuperStatus.getState().setDogs(true);
+  expect(mockApi).toHaveBeenCalledTimes(3);
+  expect(mockLapsed).not.toHaveBeenCalled();
+  expect(useSuperStatus.getState().error).toBe('TeamAI did not answer in time');
 });

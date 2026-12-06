@@ -1,7 +1,8 @@
 import * as SecureStore from 'expo-secure-store';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { COUNTS_POLL_MS, badgeText, followCounts, loadCounts, markFilesSeen, useCounts } from './counts';
+import { COUNTS_POLL_MS, badgeText, followCounts, loadCounts, markFilesSeen, reloadWorkflows, useCounts } from './counts';
+import { useReach } from '@/reach';
 import { useWorkflows } from './workflows';
 
 jest.mock('@/api', () => ({ ...jest.requireActual('@/api'), api: jest.fn() }));
@@ -19,12 +20,13 @@ jest.mock('expo-secure-store', () => {
 });
 
 const mockApi = api as jest.Mock;
-type Answers = { proposals?: unknown[]; tickets?: unknown[]; files?: Record<string, unknown[]>; shell?: Record<string, unknown[]> };
+type Answers = { workflows?: unknown[]; proposals?: unknown[]; tickets?: unknown[]; files?: Record<string, unknown[]>; shell?: Record<string, unknown[]> };
 let answers: Answers;
 
 function route(path: string): unknown {
   if (path.startsWith('/api/proposals')) return answers.proposals ?? [];
   if (path === '/api/tickets') return answers.tickets ?? [];
+  if (path === '/api/workflows') return answers.workflows ?? [];
   let m = /^\/api\/workflows\/([^/]+)\/files$/.exec(path);
   if (m) return answers.files?.[m[1]] ?? [];
   m = /^\/api\/workflows\/([^/]+)\/shell$/.exec(path);
@@ -34,6 +36,7 @@ function route(path: string): unknown {
 
 beforeEach(async () => {
   answers = {};
+  useReach.setState({ unreachable: false });
   mockApi.mockReset();
   (reportFailure as jest.Mock).mockClear();
   mockApi.mockImplementation(async (path: string) => route(path));
@@ -183,4 +186,43 @@ it('badgeText shows nothing at 0 and 9+ above 9', () => {
   expect(badgeText(1)).toBe('1');
   expect(badgeText(9)).toBe('9');
   expect(badgeText(10)).toBe('9+');
+});
+
+describe('reloadWorkflows', () => {
+  it('reloads while the list is empty', () => {
+    expect(reloadWorkflows({ empty: true, wasUnreachable: false, unreachable: false })).toBe(true);
+    expect(reloadWorkflows({ empty: true, wasUnreachable: true, unreachable: true })).toBe(true);
+  });
+  it('reloads right after TeamAI can be reached again', () => {
+    expect(reloadWorkflows({ empty: false, wasUnreachable: true, unreachable: false })).toBe(true);
+  });
+  it('leaves a list alone otherwise', () => {
+    expect(reloadWorkflows({ empty: false, wasUnreachable: false, unreachable: false })).toBe(false);
+    expect(reloadWorkflows({ empty: false, wasUnreachable: true, unreachable: true })).toBe(false);
+    expect(reloadWorkflows({ empty: false, wasUnreachable: false, unreachable: true })).toBe(false);
+  });
+});
+
+it('a look at the counts loads the workflows while none are listed (a launch without network)', async () => {
+  useWorkflows.setState({ list: [], slug: null });
+  answers.workflows = [{ slug: 'a', name: 'A' }];
+  await loadCounts();
+  await flush();
+  expect(mockApi).toHaveBeenCalledWith('/api/workflows');
+  expect(useWorkflows.getState().slug).toBe('a');
+});
+
+it('a look at the counts reloads the workflows once TeamAI answers again, and only then', async () => {
+  useReach.setState({ unreachable: true });
+  answers.workflows = [{ slug: 'a', name: 'A' }, { slug: 'b', name: 'B' }];
+  mockApi.mockImplementation(async (path: string) => {
+    useReach.setState({ unreachable: false }); // the answer itself clears it
+    return route(path);
+  });
+  await loadCounts();
+  await flush();
+  expect(mockApi).toHaveBeenCalledWith('/api/workflows');
+  mockApi.mockClear();
+  await loadCounts();
+  expect(mockApi).not.toHaveBeenCalledWith('/api/workflows');
 });

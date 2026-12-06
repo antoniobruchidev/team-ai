@@ -1,4 +1,4 @@
-import { ApiError } from './api';
+import { ApiError, isTimeout } from './api';
 import { isCut } from './markdown';
 
 export interface Limits {
@@ -585,7 +585,12 @@ export function actions(row: Row | null, proposal: Proposal | null, ctx: Context
 /** Whether a poll brought the same data as before (so state need not change). */
 export const sameData = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-/** The server's message as is; anything that never reached it is a network failure. */
-export function refusalText(error: unknown): string {
+export const MAY_HAVE_APPLIED = 'No answer from TeamAI: it may have been applied. Pull to refresh before trying again.';
+
+/** The server's message as is; anything that never reached it is a network failure. `decision`: the
+ * failure of an approve, reject, dismiss or return, which a timeout may have applied all the same (it is
+ * never sent again by itself). */
+export function refusalText(error: unknown, what: 'load' | 'decision' = 'load'): string {
+  if (what === 'decision' && isTimeout(error)) return MAY_HAVE_APPLIED;
   return error instanceof ApiError ? error.message : 'Cannot reach TeamAI';
 }

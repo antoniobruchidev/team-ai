@@ -64,18 +64,28 @@ let epoch = 0;
 let followed: string | null = null;
 let stopTimer: (() => void) | null = null;
 
+/** The look in flight for the followed slug, if any: a tick is skipped while it runs. Following
+ * another slug forgets it, so a look hung on the old slug does not hold up the new one. */
+let looking: object | null = null;
+
 async function load(slug: string): Promise<void> {
+  if (looking) return;
+  const mine = {};
+  looking = mine;
   const current = ticket();
   try {
     const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator`);
     if (current() && followed === slug) useOperatorStatus.setState({ ...fromAnswer(answer), error: null });
   } catch (e) {
     reportFailure(e); // else keep the last state; the next poll tries again
+  } finally {
+    if (looking === mine) looking = null;
   }
 }
 
 function begin(slug: string): void {
   followed = slug;
+  looking = null;
   ticket();
   useOperatorStatus.setState({ slug, ...idle });
   stopTimer = startPolling(() => void load(slug), OPERATOR_POLL_MS);
@@ -85,6 +95,7 @@ function end(): void {
   stopTimer?.();
   stopTimer = null;
   followed = null;
+  looking = null;
   ticket();
   useOperatorStatus.setState({ slug: null, ...idle });
 }

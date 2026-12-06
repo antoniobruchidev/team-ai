@@ -1249,13 +1249,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/
 
-- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:65f345e7-->
+- `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:ed113c6b-->
 - `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:6d298251-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:6257f783-->
-- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:9cc19a40-->
+- `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:1a19e2ee-->
 - `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:a8eecc75-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:64e1c172-->
-- `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:0572a25d-->
+- `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:c498329f-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: polls every 3 s, offers Sign out. <!--hash:5541b73a-->
 
 ## mobile/app/file/[slug]/
@@ -1274,20 +1274,20 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc; a tap posts the key. <!--hash:3fb4f39d-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:d1e66e15-->
-- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:3fa65b8c-->
+- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
-- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:41a74662-->
+- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:4801cd8d-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
-- `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
+- `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:f02b75eb-->
 - `UnlockSheet.tsx` — Modal asking for the shell password with Unlock and Cancel, mounted once in the signed-in layout. <!--hash:f9c47f21-->
-- `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:4b043151-->
-- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, and size-capped raw bodies for handed files. <!--hash:b0509c4f-->
+- `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:8be398fe-->
+- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, per-request deadlines, reachability, size-capped raw bodies. <!--hash:62a1444e-->
 - `authSignal.test.ts` — Tests which failures send the app back through the gate. <!--hash:7ccfcb59-->
 - `authSignal.ts` — Tells the root layout to re-check the session when a poll fails with 401 or a device pending/denied 403. <!--hash:dab2aadf-->
 - `base64.test.ts` — Tests base64 against the standard encoding and round trips arbitrary bytes. <!--hash:11ef848a-->
 - `base64.ts` — Pure base64 encode and decode for terminal bytes crossing into the web view. <!--hash:6c90ae43-->
-- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:a0b27b8e-->
-- `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
+- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:945ba791-->
+- `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:26e646a8-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
 - `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:e0cdc5b7-->
@@ -1300,12 +1300,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
 - `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
 - `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
-- `operatorPane.test.ts` — Tests the pane state and the answered-menu hiding rule. <!--hash:c9f85046-->
-- `operatorPane.ts` — Pure decisions for the Operator screen: which state the pane is in and which menu to offer. <!--hash:6a466f4c-->
+- `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison and reconnect detection. <!--hash:8aaa5306-->
+- `operatorPane.ts` — Pure decisions for the Operator screen: pane state, which menu to offer (none while unreachable), menu signatures, reconnect detection. <!--hash:c4e6381e-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
-- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:849fb05e-->
-- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:e13f2c67-->
+- `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:4527805c-->
+- `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:7eec12b9-->
+- `reach.ts` — Store saying whether TeamAI answered the last request: set by the API client on network failures and timeouts, cleared by any answer. <!--hash:9ba22121-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:833411e0-->
@@ -1324,10 +1325,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminalSize.ts` — Checks a terminal size is whole columns and rows from 1 to 1000; shared by the feed and the terminal page. <!--hash:296b92bd-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
-- `tickets.test.ts` — Tests the app ticket decisions: open list order, buttons per state, title, note limits and error text. <!--hash:c8c0b0e1-->
-- `tickets.ts` — Ticket shapes and pure decisions for the app: open tickets newest first, the buttons, titles, return note check, error text. <!--hash:806bd7ac-->
-- `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:84a3c9a2-->
-- `unlock.ts` — Holds the shell unlock: ensure, submit password, cancel, lapsed, lock, refusal sentences; zustand store useUnlock. <!--hash:b5825f40-->
+- `tickets.test.ts` — Tests the app ticket decisions: open list order, buttons per state, title, note limits and error text. <!--hash:c0c9ad87-->
+- `tickets.ts` — Ticket shapes and pure decisions for the app: open tickets newest first, the buttons, titles, return note check, error text. <!--hash:e9612671-->
+- `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:58510020-->
+- `unlock.ts` — Holds the shell unlock: ensure, submit password, cancel, lapsed, lock, refusal sentences; zustand store useUnlock. <!--hash:172fd0bf-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
 - `webNavigation.test.ts` — Tests the terminal web view refuses every URL but its inline page. <!--hash:f050d122-->
@@ -1335,32 +1336,33 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/stores/
 
-- `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:af38d3e0-->
-- `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:e2326bfc-->
-- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:e617b6e2-->
-- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:bca0e2bd-->
+- `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e3bd062b-->
+- `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:27b07d55-->
+- `generation.ts` — Signed-in session counter bumped by the sign-out reset, so store actions drop answers that arrive from the old server. <!--hash:1526f2e6-->
+- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:fe8e2aaa-->
+- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:a9843361-->
 - `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:6e644262-->
 - `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, and the phone's recognition language. <!--hash:587f49c8-->
-- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:6b19fb0d-->
-- `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:aee70882-->
-- `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:cb72b7a1-->
-- `superStatus.ts` — Shared super-operator status poll; start and dogs-out ask for the shell password first and retry once on a lapse. <!--hash:3d4f675e-->
+- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:5182665d-->
+- `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:2062a9bc-->
+- `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:92204cd6-->
+- `superStatus.ts` — Shared super-operator status poll; start and dogs-out ask for the shell password first and retry once on a lapse. <!--hash:65f3eca0-->
 - `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
 - `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:ca3ccbd3-->
-- `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:e42796cb-->
+- `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:755a4dbf-->
 
 ## mobile/src/voice/
 
 - `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:88625588-->
 - `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:1b140de6-->
-- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:dac36385-->
-- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:2d16739d-->
+- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:48bed3c3-->
+- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:3a92f0e3-->
 - `recordTap.test.ts` — Tests for the record tap and review target decisions. <!--hash:5c343fd9-->
 - `recordTap.ts` — Record-button tap decision (a tap during recording always stops) and which target the review sheet shows. <!--hash:1d3c6216-->
 - `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:71d09a71-->
 - `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:d6c3dda5-->
-- `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:0d34b5aa-->
-- `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:6f9726f0-->
+- `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:a320b06b-->
+- `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:996a455e-->
 - `voice.ts` — The app's single voice flow wired to the recorder, transcribers, API and shell unlock, with its React hook. <!--hash:c2b452f9-->
 
 ## mobile/terminal-web/

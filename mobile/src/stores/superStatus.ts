@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import { api, ApiError } from '@/api';
+import { api, ApiError, SLOW_TIMEOUT_MS } from '@/api';
 import { latest } from '@/latest';
 import { reportFailure } from '@/authSignal';
 import { startPolling } from '@/polling';
 import { ensureUnlock, lapsed } from '@/unlock';
+import { sameGeneration } from './generation';
 
 export const SUPER_POLL_MS = 5_000;
 
@@ -46,24 +47,32 @@ const failure = (e: unknown) => (e instanceof ApiError && e.code === 'shell_lock
  * whole app however many follow it. Starting it and letting the dogs out need the shell unlock:
  * they ask for the password first, and when the server says it lapsed they ask once more and retry once. */
 export const useSuperStatus = create<SuperState>((set) => {
-  const act = async (path: string, init: { json?: unknown; unlock?: boolean } = {}) => {
+  /** One POST per tap. The only resend is after `shell_locked` (the server refused it, so nothing was
+   * done), once, with a fresh unlock; a timeout is never sent again: it may have been applied. */
+  const act = async (path: string, init: { json?: unknown; unlock?: boolean; timeoutMs?: number } = {}) => {
+    const current = sameGeneration();
     const send = () => api<SuperAnswer>(path, { method: 'POST', ...init });
+    // Signed out meanwhile: whatever comes back belongs to the old server and is dropped.
+    const quiet = () => (current() ? set({ error: null }) : undefined);
     try {
-      if (init.unlock && !(await ensureUnlock())) return set({ error: null }); // cancelled: nothing happens, no error
+      if (init.unlock && !(await ensureUnlock())) return quiet(); // cancelled: nothing happens, no error
+      if (!current()) return;
       let answer: SuperAnswer;
       try {
         answer = await send();
       } catch (e) {
-        if (!(init.unlock && e instanceof ApiError && e.code === 'shell_locked')) throw e;
+        if (!(init.unlock && e instanceof ApiError && e.code === 'shell_locked') || !current()) throw e;
         lapsed();
-        if (!(await ensureUnlock())) return set({ error: null });
+        if (!(await ensureUnlock())) return quiet();
+        if (!current()) return;
         answer = await send();
       }
+      if (!current()) return;
       ticket(); // polls sent before this answer are now stale
       set({ ...fromAnswer(answer), error: null });
     } catch (e) {
       reportFailure(e);
-      set({ error: failure(e) });
+      if (current()) set({ error: failure(e) });
     }
   };
   return {
@@ -72,7 +81,7 @@ export const useSuperStatus = create<SuperState>((set) => {
     dogsBlocked: null,
     loaded: false,
     error: null,
-    start: () => act('/api/super/start', { unlock: true }),
+    start: () => act('/api/super/start', { unlock: true, timeoutMs: SLOW_TIMEOUT_MS }),
     stop: () => act('/api/super/stop'),
     setDogs: (on) => act('/api/super/dogs', on ? { json: { on }, unlock: true } : { json: { on } }),
   };
@@ -88,18 +97,27 @@ export function stopSuperPolling(): void {
   followers = 0;
   stopTimer?.();
   stopTimer = null;
+  looking = null;
   ticket();
 }
 
 export const initialSuperStatus = { running: false, dogs: false, dogsBlocked: null, loaded: false, error: null };
 
+/** The look in flight, if any: a tick is skipped while it runs. Ending the poll forgets it. */
+let looking: object | null = null;
+
 async function load(): Promise<void> {
+  if (looking) return;
+  const mine = {};
+  looking = mine;
   const current = ticket();
   try {
     const answer = await api<SuperAnswer>('/api/super');
     if (current() && followers > 0) useSuperStatus.setState(fromAnswer(answer));
   } catch (e) {
     reportFailure(e); // else the chip keeps its last state; actions show their own errors
+  } finally {
+    if (looking === mine) looking = null;
   }
 }
 
@@ -117,6 +135,7 @@ export function followSuperStatus(): () => void {
     if (followers > 0) return;
     stopTimer?.();
     stopTimer = null;
+    looking = null;
     ticket();
   };
 }

@@ -1,4 +1,5 @@
 import { ApiError, api, apiRaw, socketUrl, userAgent } from './api';
+import { useReach } from './reach';
 import { clearSession, saveSession } from './session';
 import { setUnlock } from './unlockToken';
 
@@ -140,6 +141,115 @@ describe('socketUrl', () => {
 it('joins the problems of a refusal into its message', async () => {
   reply(422, { detail: { problems: ['no key', 'no server'] } });
   await expect(api('/api/x')).rejects.toMatchObject({ status: 422, message: 'no key; no server', code: null });
+});
+
+/** A fetch that never answers on its own: it rejects only when its signal aborts. */
+const hanging = () =>
+  (global.fetch = jest.fn(
+    (_url: string, init: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted.')));
+      }),
+  ) as never);
+
+describe('deadline', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('gives up after 15 s by default with a 408 "timeout", having fetched exactly once', async () => {
+    jest.useFakeTimers();
+    hanging();
+    const done = api('/x', { method: 'POST', json: { a: 1 } }).catch((e) => e);
+    await jest.advanceTimersByTimeAsync(14_999);
+    expect(lastInit().signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    const e = await done;
+    expect(e).toBeInstanceOf(ApiError);
+    expect(e).toMatchObject({ status: 408, code: 'timeout', message: 'TeamAI did not answer in time' });
+    expect(lastInit().signal.aborted).toBe(true);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes its own deadline from timeoutMs', async () => {
+    jest.useFakeTimers();
+    hanging();
+    const done = api('/x', { timeoutMs: 270_000 }).catch((e) => e);
+    await jest.advanceTimersByTimeAsync(269_999);
+    expect(lastInit().signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(await done).toMatchObject({ status: 408, code: 'timeout' });
+  });
+
+  it('covers reading the body too', async () => {
+    jest.useFakeTimers();
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, text: () => new Promise(() => undefined) }) as never;
+    const done = api('/x').catch((e) => e);
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(await done).toMatchObject({ status: 408, code: 'timeout' });
+  });
+
+  it('turns a 200 whose body is not JSON into a 502 "Unexpected answer"', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '<html>' }) as never;
+    await expect(api('/x')).rejects.toMatchObject({ status: 502, code: null, message: 'Unexpected answer' });
+  });
+
+  it('apiRaw gives up after 30 s with the same 408', async () => {
+    jest.useFakeTimers();
+    hanging();
+    const done = apiRaw('/x').catch((e) => e);
+    await jest.advanceTimersByTimeAsync(29_999);
+    expect(lastInit().signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(await done).toMatchObject({ status: 408, code: 'timeout' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reach', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('turns unreachable on a network failure and back on any HTTP answer, even a refusal', async () => {
+    useReach.setState({ unreachable: false });
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed')) as never;
+    await expect(api('/x')).rejects.toBeInstanceOf(TypeError);
+    expect(useReach.getState().unreachable).toBe(true);
+    reply(500, { detail: 'boom' });
+    await expect(api('/x')).rejects.toMatchObject({ status: 500 });
+    expect(useReach.getState().unreachable).toBe(false);
+  });
+
+  it('turns unreachable on a timeout, and a 200 clears it', async () => {
+    jest.useFakeTimers();
+    useReach.setState({ unreachable: false });
+    hanging();
+    const done = api('/x').catch((e) => e);
+    await jest.advanceTimersByTimeAsync(15_000);
+    await done;
+    expect(useReach.getState().unreachable).toBe(true);
+    reply(200, { ok: 1 });
+    await api('/x');
+    expect(useReach.getState().unreachable).toBe(false);
+  });
+
+  it('turns unreachable when the body never finishes, though the headers came', async () => {
+    jest.useFakeTimers();
+    useReach.setState({ unreachable: false });
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, text: () => new Promise(() => undefined) }) as never;
+    const done = api('/x').catch((e) => e);
+    await jest.advanceTimersByTimeAsync(15_000);
+    await done;
+    expect(useReach.getState().unreachable).toBe(true);
+  });
+
+  it('apiRaw follows the same rule', async () => {
+    useReach.setState({ unreachable: false });
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed')) as never;
+    await expect(apiRaw('/x')).rejects.toBeInstanceOf(TypeError);
+    expect(useReach.getState().unreachable).toBe(true);
+    reply(404, { detail: 'file not found' });
+    await expect(apiRaw('/x')).rejects.toMatchObject({ status: 404 });
+    expect(useReach.getState().unreachable).toBe(false);
+  });
 });
 
 describe('apiRaw', () => {

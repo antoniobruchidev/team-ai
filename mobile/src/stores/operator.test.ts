@@ -118,3 +118,32 @@ it('useOperator reports loaded false for another slug', () => {
   expect(selectLoaded('b')).toBe(false);
   expect(selectLoaded('a')).toBe(true);
 });
+
+it('skips a tick while the last look is still in flight', async () => {
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const stop = followOperator('wf');
+  jest.advanceTimersByTime(5000);
+  jest.advanceTimersByTime(5000);
+  await flush();
+  expect(mockApi).toHaveBeenCalledTimes(1);
+  mockApi.mockResolvedValue(st());
+  answer(st());
+  await flush();
+  jest.advanceTimersByTime(5000);
+  await flush();
+  expect(mockApi).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it('a look still in flight for another workflow does not hold up the new one', async () => {
+  mockApi.mockImplementationOnce(() => new Promise(() => undefined));
+  const stopA = followOperator('a');
+  stopA();
+  mockApi.mockResolvedValue(st());
+  const stopB = followOperator('b');
+  await flush();
+  expect(mockApi).toHaveBeenLastCalledWith('/api/workflows/b/operator');
+  expect(useOperatorStatus.getState()).toMatchObject({ slug: 'b', loaded: true });
+  stopB();
+});

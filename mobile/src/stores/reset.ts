@@ -4,11 +4,14 @@ import { stopOperatorPolling } from './operator';
 import { initialSuperStatus, stopSuperPolling, useSuperStatus } from './superStatus';
 import { useUi } from './ui';
 import { resetUnlock } from '@/unlock';
+import { setUnreachable } from '@/reach';
+import { nextGeneration } from './generation';
 import { WORKFLOW_KEY, useWorkflows } from './workflows';
 
 /** Sign-out (and any return to the gate): stops every poller, puts the stores back to their start
  * and forgets what was remembered about this server (chosen workflow, files seen). */
 export async function resetStores(): Promise<void> {
+  nextGeneration(); // answers still on their way belong to the old session: they are dropped
   stopSuperPolling();
   resetUnlock();
   stopOperatorPolling();
@@ -17,6 +20,7 @@ export async function resetStores(): Promise<void> {
   useCounts.setState({ proposals: 0, tickets: 0, filesNew: false, seen: null, newest: {} });
   useSuperStatus.setState(initialSuperStatus);
   useUi.setState({ superOpen: false });
+  setUnreachable(false);
   await Promise.all(
     [WORKFLOW_KEY, SEEN_KEY].map((k) => SecureStore.deleteItemAsync(k).catch(() => undefined)),
   );

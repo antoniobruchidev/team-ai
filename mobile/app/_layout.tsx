@@ -1,12 +1,14 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
+import { Text, View } from 'react-native';
 import { api } from '@/api';
 import { gateOf, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
 import { UnlockSheet } from '@/UnlockSheet';
 import { resetStores } from '@/stores/reset';
 import { loadSession, onSessionChange, type Session } from '@/session';
+import { colors } from '@/theme';
 
 const probe = latest();
 
@@ -42,6 +44,11 @@ export default function RootLayout() {
   return (
     <>
       <StatusBar style="light" />
+      {!route && (
+        <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ color: colors.muted, fontSize: 16 }}>Connecting…</Text>
+        </View>
+      )}
       {route && (
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Protected guard={route === 'sign-in'}>

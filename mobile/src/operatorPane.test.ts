@@ -1,5 +1,5 @@
 import type { MenuChoice } from './menu';
-import { paneState, shownMenu } from './operatorPane';
+import { paneState, reconnected, sameMenu, shownMenu } from './operatorPane';
 
 describe('paneState', () => {
   it('asks to pick a workflow when there is none', () => {
@@ -16,7 +16,7 @@ describe('paneState', () => {
 
 describe('shownMenu', () => {
   const a = [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }];
-  const base = { menu: a, hasMenus: true, running: true, answered: null as MenuChoice[] | null };
+  const base = { menu: a, hasMenus: true, running: true, answered: null as MenuChoice[] | null, unreachable: false };
   it('shows the menu while running with menus', () => {
     expect(shownMenu(base)).toBe(a);
   });
@@ -34,5 +34,30 @@ describe('shownMenu', () => {
   it('shows the menu again when the screen had no menu in between', () => {
     // the caller clears `answered` when the menu disappears
     expect(shownMenu({ ...base, answered: null })).toBe(a);
+  });
+});
+
+describe('shownMenu while TeamAI cannot be reached', () => {
+  const a = [{ key: '1', label: 'Yes' }];
+  it('offers no menu: its buttons could answer whatever menu is live now', () => {
+    expect(shownMenu({ menu: a, hasMenus: true, running: true, answered: null, unreachable: true })).toBeNull();
+  });
+});
+
+describe('sameMenu', () => {
+  it('compares menus by content', () => {
+    expect(sameMenu([{ key: '1', label: 'Yes' }], [{ key: '1', label: 'Yes' }])).toBe(true);
+    expect(sameMenu([{ key: '1', label: 'Yes' }], [{ key: '1', label: 'No' }])).toBe(false);
+    expect(sameMenu(null, null)).toBe(true);
+    expect(sameMenu(null, [{ key: '1', label: 'Yes' }])).toBe(false);
+  });
+});
+
+describe('reconnected', () => {
+  it('is true only when TeamAI can be reached again', () => {
+    expect(reconnected(true, false)).toBe(true);
+    expect(reconnected(false, false)).toBe(false);
+    expect(reconnected(false, true)).toBe(false);
+    expect(reconnected(true, true)).toBe(false);
   });
 });

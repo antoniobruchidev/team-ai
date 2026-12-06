@@ -32,6 +32,7 @@ export const MESSAGES = {
   noRecognizer: 'This phone has no speech recognition: switch to On my machine in Settings',
   nothingHeard: 'Nothing was heard',
   nothingRecorded: 'Nothing was recorded',
+  mayHaveArrived: 'No answer from TeamAI: it may have arrived. Check the session before sending again.',
 } as const;
 
 /** A failure whose message is already the sentence the owner sees. */
@@ -127,6 +128,8 @@ export function voiceMessage(e: unknown, stage: Stage): string {
     if (status === 502 || status === 504 || status === 422) return MESSAGES.couldNotTranscribe;
     return own ?? MESSAGES.couldNotTranscribe;
   }
+  // The text may have been typed into the session already: it is never sent again by itself.
+  if (status === 408) return MESSAGES.mayHaveArrived;
   const notRunning = stage === 'super' ? MESSAGES.superNotRunning : MESSAGES.operatorNotRunning;
   // A 409 can also be a gesture command's refusal, which carries its own sentence.
   if (status === 409 && (!own || /is not running/i.test(own))) return notRunning;

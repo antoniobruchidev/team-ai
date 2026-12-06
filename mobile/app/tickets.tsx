@@ -158,7 +158,7 @@ function TicketView({ id, row, onDone, reload }: { id: number; row: Ticket | nul
       return true;
     } catch (e) {
       reportFailure(e);
-      setError(refusalText(e));
+      setError(refusalText(e, 'decision'));
       // It may have been dealt with elsewhere (409): look again at it and at the list.
       await Promise.all([fetchOne(), reload()]);
       return false;

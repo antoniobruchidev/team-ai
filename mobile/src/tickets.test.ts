@@ -98,6 +98,11 @@ describe('refusalText', () => {
     expect(refusalText(new ApiError(409, null, 'ticket 3 is closed, not open'))).toBe('ticket 3 is closed, not open');
     expect(refusalText(new TypeError('Network request failed'))).toBe('Cannot reach TeamAI');
   });
+  it('says a dismiss or return that timed out may have been applied', () => {
+    const late = new ApiError(408, 'timeout', 'TeamAI did not answer in time');
+    expect(refusalText(late, 'decision')).toBe('No answer from TeamAI: it may have been applied. Pull to refresh before trying again.');
+    expect(refusalText(late)).toBe('TeamAI did not answer in time');
+  });
 });
 
 describe('sheetAfter', () => {

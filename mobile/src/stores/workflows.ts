@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
+import { sameGeneration } from './generation';
 
 export const WORKFLOW_KEY = 'teamai.workflow';
 
@@ -37,6 +38,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   list: [],
   slug: null,
   load: async () => {
+    const current = sameGeneration();
     let list: WorkflowListItem[];
     try {
       list = await api<WorkflowListItem[]>('/api/workflows');
@@ -50,7 +52,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       const saved = await remembered();
       slug = has(saved) ? saved : (list[0]?.slug ?? null);
     }
-    set({ list, slug });
+    if (current()) set({ list, slug }); // else signed out meanwhile: the old server's list is dropped
   },
   pick: async (slug) => {
     if (!get().list.some((w) => w.slug === slug)) return;

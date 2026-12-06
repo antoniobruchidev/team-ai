@@ -8,6 +8,7 @@ import { useWorkflows } from './workflows';
 import { api } from '@/api';
 import { setUnlock, getUnlock } from '@/unlockToken';
 import { ensureUnlock, useUnlock } from '@/unlock';
+import { useReach } from '@/reach';
 
 jest.mock('@/api', () => ({ ...jest.requireActual('@/api'), api: jest.fn() }));
 jest.mock('expo-secure-store', () => {
@@ -71,8 +72,45 @@ it('followers that start after a reset still poll and stop cleanly', async () =>
   await resetStores();
   const fresh = followSuperStatus();
   old(); // must not stop the new follower
+  for (let i = 0; i < 5; i++) await Promise.resolve(); // its first look answers
   mockApi.mockClear();
   jest.advanceTimersByTime(5000);
   expect(mockApi).toHaveBeenCalled();
   fresh();
+});
+
+it('an answer that comes back after sign-out is dropped: the workflows stay empty', async () => {
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const loading = useWorkflows.getState().load();
+  await resetStores();
+  answer([{ slug: 'old' }]);
+  await loading;
+  expect(useWorkflows.getState()).toMatchObject({ list: [], slug: null });
+});
+
+it("an action's answer that comes back after sign-out is dropped: Super stays at its start", async () => {
+  let answer!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const stopping = useSuperStatus.getState().stop();
+  await resetStores();
+  answer({ state: 'busy', dogs: true });
+  await stopping;
+  expect(useSuperStatus.getState()).toMatchObject({ running: false, dogs: false, loaded: false, error: null });
+});
+
+it('a failure that comes back after sign-out leaves no error behind', async () => {
+  let fail!: (e: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((_r, j) => (fail = j)));
+  const stopping = useSuperStatus.getState().stop();
+  await resetStores();
+  fail(new Error('down'));
+  await stopping;
+  expect(useSuperStatus.getState().error).toBeNull();
+});
+
+it('sign-out forgets that TeamAI could not be reached', async () => {
+  useReach.setState({ unreachable: true });
+  await resetStores();
+  expect(useReach.getState().unreachable).toBe(false);
 });

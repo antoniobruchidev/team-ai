@@ -46,6 +46,7 @@ test('onMachine uploads the clip as the multipart field audio and returns the te
   expect(path).toBe('/api/voice/transcribe');
   expect(init.method).toBe('POST');
   expect(init.body).toBeInstanceOf(FormData);
+  expect(init.timeoutMs).toBe(270_000); // the machine transcribes before it answers
   expect(append.mock.calls).toEqual([['audio', { uri: 'file:///cache/rec-1.m4a', name: 'clip.m4a', type: 'audio/mp4' }]]);
   append.mockRestore();
 });

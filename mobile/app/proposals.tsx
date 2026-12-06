@@ -194,7 +194,7 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
       onDecided();
     } catch (e) {
       reportFailure(e);
-      setError(refusalText(e));
+      setError(refusalText(e, 'decision'));
       // It may have been decided elsewhere (409): look again at it and at the list.
       await Promise.all([fetchOne(true), reload()]);
     } finally {

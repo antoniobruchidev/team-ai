@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useReach } from '@/reach';
 import { superColor } from '@/superColor';
 import { badgeText, followCounts, useCounts } from '@/stores/counts';
 import { followSuperStatus, useSuperStatus } from '@/stores/superStatus';
@@ -47,6 +48,7 @@ export function TopBar() {
   const { proposals, tickets, filesNew } = useCounts();
   const superState = useSuperStatus();
   const { superOpen, toggleSuper } = useUi();
+  const unreachable = useReach((s) => s.unreachable);
 
   useEffect(() => {
     void load();
@@ -63,43 +65,50 @@ export function TopBar() {
   const superLabel = !superState.running ? 'Super-operator, stopped' : superState.dogs ? 'Super-operator, dogs out' : 'Super-operator, running';
 
   return (
-    <View style={[styles.bar, { paddingTop: insets.top + 6 }]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Workflow: ${current?.name ?? 'none'}. Change workflow`}
-        onPress={() => {
-          void load();
-          setListOpen(true);
-        }}
-        style={styles.picker}
-      >
-        <Text style={styles.pickerText} numberOfLines={1} ellipsizeMode="tail">
-          {current?.name ?? 'No workflow'}
-        </Text>
-        <MaterialCommunityIcons name="chevron-down" size={20} color={colors.muted} />
-      </Pressable>
-      <View style={styles.chips}>
-        <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} />
-        <Chip
-          label={`Proposals, ${proposals} waiting`}
-          icon="lightbulb-on-outline"
-          badge={badgeText(proposals)}
-          onPress={() => router.push('/proposals')}
-        />
-        <Chip
-          label={`Tickets, ${tickets} open`}
-          icon="ticket-outline"
-          badge={badgeText(tickets)}
-          onPress={() => router.push('/tickets')}
-        />
-        <Chip
-          label={filesNew ? 'Files, something new' : 'Files'}
-          icon="file-document-outline"
-          dot={filesNew}
-          onPress={() => router.push('/files')}
-        />
-        <Chip label="Settings" icon="cog-outline" onPress={() => router.push('/settings')} />
+    <View style={[styles.wrap, { paddingTop: insets.top + 6 }]}>
+      <View style={styles.bar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Workflow: ${current?.name ?? 'none'}. Change workflow`}
+          onPress={() => {
+            void load();
+            setListOpen(true);
+          }}
+          style={styles.picker}
+        >
+          <Text style={styles.pickerText} numberOfLines={1} ellipsizeMode="tail">
+            {current?.name ?? 'No workflow'}
+          </Text>
+          <MaterialCommunityIcons name="chevron-down" size={20} color={colors.muted} />
+        </Pressable>
+        <View style={styles.chips}>
+          <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} />
+          <Chip
+            label={`Proposals, ${proposals} waiting`}
+            icon="lightbulb-on-outline"
+            badge={badgeText(proposals)}
+            onPress={() => router.push('/proposals')}
+          />
+          <Chip
+            label={`Tickets, ${tickets} open`}
+            icon="ticket-outline"
+            badge={badgeText(tickets)}
+            onPress={() => router.push('/tickets')}
+          />
+          <Chip
+            label={filesNew ? 'Files, something new' : 'Files'}
+            icon="file-document-outline"
+            dot={filesNew}
+            onPress={() => router.push('/files')}
+          />
+          <Chip label="Settings" icon="cog-outline" onPress={() => router.push('/settings')} />
+        </View>
       </View>
+      {unreachable && (
+        <Text style={styles.unreachable} accessibilityRole="alert">
+          Cannot reach TeamAI, retrying
+        </Text>
+      )}
       <Modal transparent animationType="fade" visible={listOpen} onRequestClose={() => setListOpen(false)}>
         <Pressable style={styles.backdrop} accessibilityLabel="Close the workflow list" onPress={() => setListOpen(false)}>
           <View style={[styles.sheet, { marginTop: insets.top + 56 }]}>
@@ -131,16 +140,14 @@ export function TopBar() {
 }
 
 const styles = StyleSheet.create({
-  bar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
+  wrap: {
     paddingBottom: 6,
     backgroundColor: colors.panel,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10 },
+  unreachable: { color: colors.superAmber, fontSize: 13, paddingHorizontal: 10, paddingTop: 4 },
   picker: { flex: 1, minWidth: 0, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 2 },
   pickerText: { flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: '600' },
   chips: { flexDirection: 'row', gap: 4 },

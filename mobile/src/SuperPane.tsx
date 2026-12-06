@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { reconnected } from '@/operatorPane';
+import { useReach } from '@/reach';
 import { dogsLabel, dogsSwitch, errorLine, paneBody, staleLock, superView } from '@/superPane';
 import { useSuperStatus } from '@/stores/superStatus';
 import { useUi } from '@/stores/ui';
@@ -33,6 +35,14 @@ function Open() {
     setSession((n) => n + 1);
   }, [closed, held]);
   const body = paneBody({ view, loaded, closed });
+
+  // TeamAI answers again: the terminal's socket may be half-open, so a fresh one replaces it.
+  const unreachable = useReach((s) => s.unreachable);
+  const wasUnreachable = useRef(unreachable);
+  useEffect(() => {
+    if (reconnected(wasUnreachable.current, unreachable)) setSession((n) => n + 1);
+    wasUnreachable.current = unreachable;
+  }, [unreachable]);
 
   const onClosed = (code: number) => {
     setClosed(code);
