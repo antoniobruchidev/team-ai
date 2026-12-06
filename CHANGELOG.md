@@ -6,6 +6,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - The Super window lists each failing workflow with what was tried, and a Clear button for the ones handed to you.
@@ -98,7 +100,6 @@ Notable changes to TeamAI, in plain language. The format follows
 - After an upgrade that needs the setup step run again on a deploy server, Settings → Deployed marks that server "setup is out of date" as soon as TeamAI starts. Before, it kept saying "connected" until the server was tested.
 - Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
-
 - A Docker service that logs nothing after it starts (Qdrant, for one) is no
   longer stopped a few seconds in with "the container's logs ended while it
   still runs".
@@ -158,5 +159,6 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/antoniobruchidev/team-ai/releases/tag/v0.1.0
