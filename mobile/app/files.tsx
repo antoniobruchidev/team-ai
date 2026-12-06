@@ -4,7 +4,7 @@ import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View }
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { keepKnown, merged, visible, type HandedFile, type Handoff, type Item } from '@/handed';
+import { keepFailed, keepKnown, merged, visible, type HandedFile, type Handoff, type Item } from '@/handed';
 import { latest } from '@/latest';
 import { startPolling } from '@/polling';
 import { markFilesSeen, useCounts } from '@/stores/counts';
@@ -54,9 +54,7 @@ export default function FilesScreen() {
       const stillHeld = useUnlock.getState().held;
       setLists((was) => {
         const same = was.slug === chosen;
-        // A list that failed keeps what it showed for the same workflow.
-        const pick = <T,>(r: PromiseSettledResult<T[]>, before: T[]): T[] =>
-          r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : same ? before : [];
+        const pick = <T,>(r: PromiseSettledResult<T[]>, before: T[]): T[] => keepFailed(r, before, same);
         const cmds = (r: PromiseSettledResult<Handoff[]>, before: Handoff[]) => keepKnown(pick(r, before), same ? before : [], stillHeld);
         return {
           slug: chosen,

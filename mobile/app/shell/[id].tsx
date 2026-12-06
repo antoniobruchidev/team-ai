@@ -4,7 +4,7 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, ApiError } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { KEY_ROW, keyBytes, shellView, utf8, type Handoff, type KeyName } from '@/handed';
+import { KEY_ROW, keyBytes, safeParam, shellView, utf8, type Handoff, type KeyName } from '@/handed';
 import { keyboardBehavior } from '@/keyboardBehavior';
 import { latest } from '@/latest';
 import { startPolling } from '@/polling';
@@ -17,9 +17,11 @@ const STATE_POLL_MS = 3_000;
 /** The backend ignores an Enter that comes too soon after a viewer attached: Run waits this long after
  * the terminal first shows something. */
 const RUN_SETTLE_MS = 600;
+/** After Run the state is read at once and then this often, for AFTER_RUN_MS. */
+const AFTER_RUN_EVERY_MS = 500;
+const AFTER_RUN_MS = 3_000;
 const KEY_LABEL: Record<KeyName, string> = { Enter: 'Enter', 'Ctrl-C': 'Ctrl-C', Tab: 'Tab', Up: '↑', Down: '↓', Left: '←', Right: '→' };
 
-const param = (v: string | string[] | undefined): string => (typeof v === 'string' ? v : '');
 const isGone = (e: unknown) => e instanceof ApiError && e.status === 404;
 const isLocked = (e: unknown) => e instanceof ApiError && e.code === 'shell_locked';
 
@@ -35,9 +37,12 @@ export default function ShellScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id: string; slug: string }>();
-  const id = param(params.id);
-  const slug = param(params.slug);
-  const path = `/api/workflows/${encodeURIComponent(slug)}/shell/${encodeURIComponent(id)}`;
+  // Only what the backend issues: anything else (`..`, `/`, ...) could change the path asked for. A
+  // parameter that fails shows "gone", and nothing is requested, opened or asked for.
+  const id = safeParam(params.id);
+  const slug = safeParam(params.slug);
+  const bad = !id || !slug;
+  const path = bad ? '' : `/api/workflows/${slug}/shell/${id}`;
   const { held, ensure, lapsed } = useUnlock();
   // ensure() has resolved true here: only then is the command asked for or the socket opened.
   const [asked, setAsked] = useState(false);
@@ -48,6 +53,10 @@ export default function ShellScreen() {
   const [session, setSession] = useState(0);
   const [ready, setReady] = useState(false);
   const [ran, setRan] = useState(false);
+  // How long after Run the read that gave the shown state was made (null: none since Run).
+  const [sinceRun, setSinceRun] = useState<number | null>(null);
+  const ranAt = useRef<number | null>(null);
+  const burst = useRef<ReturnType<typeof setInterval> | null>(null);
   const [typed, setTyped] = useState('');
   const [closing, setClosing] = useState(false);
   const ranOnce = useRef(false);
@@ -56,23 +65,51 @@ export default function ShellScreen() {
   const term = useRef<TerminalViewHandle>(null);
   const ticket = useRef(latest()).current;
 
-  const view = shellView({ held, state: detail?.state ?? null, closedCode: closed, ran });
+  const view = shellView({ held, state: detail?.state ?? null, closedCode: bad ? 4404 : closed, ran, ready, sinceRun });
 
   const unlock = useCallback(async () => {
+    if (bad) return;
     if (await ensure()) setAsked(true);
-  }, [ensure]);
+  }, [ensure, bad]);
 
   useEffect(() => {
     void unlock();
   }, [unlock]);
 
+  // An unlock held another way (after a cancelled sheet) counts as asked: the command loads.
+  useEffect(() => {
+    if (held && !bad) setAsked(true);
+  }, [held, bad]);
+
+  /** The state when a read made at `made` answered. */
+  const took = useCallback((h: Handoff, made: number) => {
+    setDetail((d) => (d && d.id === h.id ? { ...d, state: h.state, exit: h.exit } : d));
+    setSinceRun(ranAt.current === null ? null : made - ranAt.current);
+  }, []);
+
+  /** Reads the state without the unlock: watching must not keep the unlock alive. */
+  const readState = useCallback(async (): Promise<Handoff | null> => {
+    if (bad) return null;
+    const made = Date.now();
+    try {
+      const h = await api<Handoff>(path);
+      took(h, made);
+      return h;
+    } catch (e) {
+      reportFailure(e);
+      if (isGone(e)) setClosed(4404);
+      return null;
+    }
+  }, [bad, path, took]);
+
   // The command, read with the unlock. A device the server thinks is locked gets it without the text.
   useEffect(() => {
-    if (!asked || !held || !id || !slug) {
+    if (!asked || !held || bad) {
       if (!held) setDetail(null);
       return;
     }
     const current = ticket();
+    const made = Date.now();
     api<Handoff>(path, { unlock: true }).then(
       (h) => {
         if (!current()) return;
@@ -82,6 +119,7 @@ export default function ShellScreen() {
           return;
         }
         setDetail(h);
+        setSinceRun(ranAt.current === null ? null : made - ranAt.current);
         setError('');
       },
       (e) => {
@@ -91,23 +129,15 @@ export default function ShellScreen() {
         else setError('Could not load the command, so it cannot be run here.');
       },
     );
-  }, [asked, held, id, slug, path, session, ticket, lapsed]);
+  }, [asked, held, bad, path, session, ticket, lapsed]);
 
-  // Its state, read without the unlock: watching must not keep the unlock alive. The text read above stays.
+  // Its state, read without the unlock. The text read above stays.
   const hasDetail = detail !== null;
   useFocusEffect(
     useCallback(() => {
       if (!hasDetail) return;
-      return startPolling(() => {
-        api<Handoff>(path).then(
-          (h) => setDetail((d) => (d && d.id === h.id ? { ...d, state: h.state, exit: h.exit } : d)),
-          (e) => {
-            reportFailure(e);
-            if (isGone(e)) setClosed(4404);
-          },
-        );
-      }, STATE_POLL_MS);
-    }, [hasDetail, path]),
+      return startPolling(() => void readState(), STATE_POLL_MS);
+    }, [hasDetail, readState]),
   );
 
   // A 4423 whose unlock came back (here or elsewhere): a fresh terminal.
@@ -120,6 +150,7 @@ export default function ShellScreen() {
 
   useEffect(() => () => {
     if (settle.current) clearTimeout(settle.current);
+    if (burst.current) clearInterval(burst.current);
   }, []);
 
   const onClosed = (code: number) => {
@@ -141,11 +172,32 @@ export default function ShellScreen() {
     }, RUN_SETTLE_MS);
   };
 
-  const run = () => {
-    if (ranOnce.current || !view.run || !ready) return;
+  /** One Enter, once, and only if the command is still waiting right now. */
+  const run = async () => {
+    if (ranOnce.current || !view.runEnabled) return;
     ranOnce.current = true;
+    const now = await readState();
+    if (now?.state !== 'waiting') {
+      // Changed meanwhile (the state now shows), or could not be checked: nothing is sent.
+      if (!now) setError('Could not check the command: try Run again.');
+      ranOnce.current = false;
+      return;
+    }
+    ranAt.current = Date.now();
+    setSinceRun(null);
     setRan(true);
     term.current?.send(keyBytes('Enter'));
+    // Read at once and often for a moment, so the fallback Enter is offered only on a fresh `waiting`.
+    void readState();
+    const until = Date.now() + AFTER_RUN_MS;
+    burst.current = setInterval(() => {
+      if (Date.now() > until) {
+        if (burst.current) clearInterval(burst.current);
+        burst.current = null;
+        return;
+      }
+      void readState();
+    }, AFTER_RUN_EVERY_MS);
   };
 
   const key = (name: KeyName) => {
@@ -263,22 +315,20 @@ export default function ShellScreen() {
           {marker ? (
             <Text style={styles.marker}>{marker}</Text>
           ) : (
-            <Text style={styles.state}>
-              {ran && detail.state === 'waiting' ? 'waiting: if it does not start, press Enter below' : detail.state}
-            </Text>
+            <Text style={styles.state}>{view.hint ?? detail.state}</Text>
           )}
           <View style={styles.term}>
-            <TerminalView key={session} ref={term} path={`/ws/shell/${encodeURIComponent(id)}`} unlock input onClosed={onClosed} onScreen={onScreen} />
+            <TerminalView key={session} ref={term} path={`/ws/shell/${id}`} unlock input onClosed={onClosed} onScreen={onScreen} />
           </View>
           {view.run ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Run this command"
-              disabled={!ready}
-              onPress={run}
-              style={[styles.button, styles.run, !ready && styles.off]}
+              disabled={!view.runEnabled}
+              onPress={() => void run()}
+              style={[styles.button, styles.run, !view.runEnabled && styles.off]}
             >
-              <Text style={styles.buttonText}>{ready ? 'Run' : 'Run (waiting for the terminal)'}</Text>
+              <Text style={styles.buttonText}>{view.runEnabled ? 'Run' : 'Run (waiting for the terminal)'}</Text>
             </Pressable>
           ) : (
             <View style={styles.inputs}>

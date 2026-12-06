@@ -171,6 +171,22 @@ describe('apiRaw', () => {
     await expect(apiRaw('/x')).rejects.toMatchObject({ status: 404, message: 'file not found' });
   });
 
+  it('refuses a body whose Content-Length is over the limit, before reading it', async () => {
+    const text = jest.fn();
+    const arrayBuffer = jest.fn();
+    const res = (length: string | null) => ({ ok: true, status: 200, headers: { get: (k: string) => (k.toLowerCase() === 'content-length' ? length : null) }, text, arrayBuffer });
+    global.fetch = jest.fn().mockResolvedValue(res('2001')) as never;
+    await expect(apiRaw('/x', { maxBytes: 2000 })).rejects.toMatchObject({ status: 413, code: 'too_large' });
+    global.fetch = jest.fn().mockResolvedValue(res('2000')) as never;
+    await expect(apiRaw('/x', { maxBytes: 2000 })).resolves.toBeTruthy();
+    global.fetch = jest.fn().mockResolvedValue(res(null)) as never;
+    await expect(apiRaw('/x', { maxBytes: 2000 })).resolves.toBeTruthy();
+    global.fetch = jest.fn().mockResolvedValue(res('99999')) as never;
+    await expect(apiRaw('/x')).resolves.toBeTruthy();
+    expect(text).not.toHaveBeenCalled();
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
   it('fails as signed out when there is no session', async () => {
     await clearSession();
     reply(200);

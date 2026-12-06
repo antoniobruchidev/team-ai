@@ -1,7 +1,10 @@
 import {
   LOCKED_TITLE,
   TEXT_MAX,
+  keepFailed,
   keepKnown,
+  safeParam,
+  SAFE_HTML_LINE,
   keyBytes,
   merged,
   shellView,
@@ -161,7 +164,7 @@ describe('tooLarge and sizeText', () => {
 });
 
 describe('withCsp', () => {
-  const META = /^<meta http-equiv="Content-Security-Policy" content="default-src 'none'; [^"]*">/;
+  const META = /^<meta http-equiv="Content-Security-Policy" content="default-src 'none'; [^"]*"><meta http-equiv="x-dns-prefetch-control" content="off">/;
   it('puts the policy first, with no script and no network', () => {
     const out = withCsp('<p>hi</p>');
     expect(out).toMatch(META);
@@ -172,13 +175,76 @@ describe('withCsp', () => {
     expect(out.endsWith('<p>hi</p>')).toBe(true);
   });
   it('keeps a leading doctype first', () => {
-    const out = withCsp('  <!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head></html>');
+    const out = withCsp('  <!DOCTYPE html><p>x</p>');
     expect(out.startsWith('  <!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+  });
+  it('turns every link, meta and base of the page into text', () => {
+    const page = [
+      '<LINK rel=preconnect href="https://203.0.113.5/">',
+      '<link rel="dns-prefetch" href="//203.0.113.5">',
+      '<meta http-equiv=refresh content="0;url=https://203.0.113.5/">',
+      '<meta http-equiv="&#114;efresh" content="0;url=https://203.0.113.5/">',
+      '<base href="https://203.0.113.5/">',
+      '<Meta/>',
+    ].join('\n');
+    const out = withCsp(page);
+    const rest = out.replace(META, '');
+    expect(rest).not.toMatch(/<(link|meta|base)(?=[\s/>])/i);
+    expect(rest).toContain('&lt;LINK rel=preconnect');
+    expect(rest).toContain('&lt;meta http-equiv=refresh');
+    expect(rest).toContain('&lt;meta http-equiv="&#114;efresh"');
+    expect(rest).toContain('&lt;base href=');
+  });
+  it("neutralises a page's own head and policy, keeping only ours", () => {
+    const out = withCsp('<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><title>t</title></head><body>b</body></html>');
+    expect(out.match(/<meta /gi)).toHaveLength(2);
+    expect(out).toContain('<head>&lt;meta http-equiv="Content-Security-Policy" content="default-src *">');
+  });
+  it('leaves ordinary content alone', () => {
+    const page = '<h1>Title</h1><table><tr><td style="color:red">1</td></tr></table><img src="data:image/png;base64,AAAA"><p>metadata <linker> <basement></p>';
+    expect(withCsp(page).replace(META, '')).toBe(page);
+  });
+  it('says what the viewer does', () => {
+    expect(SAFE_HTML_LINE).toBe('Shown without scripts or network');
+  });
+});
+
+describe('safeParam', () => {
+  it('takes ids and slugs the backend issues', () => {
+    expect(safeParam('a1b2c3d4e5f6')).toBe('a1b2c3d4e5f6');
+    expect(safeParam('0123456789abcdef')).toBe('0123456789abcdef');
+    expect(safeParam('super')).toBe('super');
+    expect(safeParam('my-flow-2')).toBe('my-flow-2');
+    expect(safeParam('a'.repeat(64))).toBe('a'.repeat(64));
+  });
+  it('refuses anything that could change the path', () => {
+    for (const v of ['..', '.', 'a/b', 'a%2Fb', '', '-a', 'a.b', 'A b', 'a'.repeat(65), 'a?b', 'a#b', 'a\\b']) {
+      expect(safeParam(v)).toBeNull();
+    }
+  });
+  it('refuses what is not one string', () => {
+    expect(safeParam(['abc'])).toBeNull();
+    expect(safeParam(undefined)).toBeNull();
+  });
+});
+
+describe('keepFailed', () => {
+  const ok = <T,>(value: T): PromiseSettledResult<T> => ({ status: 'fulfilled', value });
+  const no: PromiseSettledResult<number[]> = { status: 'rejected', reason: new Error('x') };
+  it('takes a fresh list', () => {
+    expect(keepFailed(ok([3]), [1], true)).toEqual([3]);
+  });
+  it('keeps the earlier rows of a failed list for the same workflow, none for another', () => {
+    expect(keepFailed(no, [1], true)).toEqual([1]);
+    expect(keepFailed(no, [1], false)).toEqual([]);
+  });
+  it('treats an answer that is not a list as failed', () => {
+    expect(keepFailed(ok({} as unknown as number[]), [1], true)).toEqual([1]);
   });
 });
 
 describe('shellView', () => {
-  const base = { held: true, state: 'waiting' as const, closedCode: null, ran: false };
+  const base = { held: true, state: 'waiting' as const, closedCode: null, ran: false, ready: true, sinceRun: null };
 
   it('asks to unlock while no unlock is held', () => {
     expect(shellView({ ...base, held: false, state: null }).body).toBe('locked');
@@ -186,28 +252,49 @@ describe('shellView', () => {
   it('is loading until the command is read', () => {
     expect(shellView({ ...base, state: null }).body).toBe('loading');
   });
-  it('offers Run only on a waiting command not yet run, and no keys before it', () => {
-    expect(shellView(base)).toEqual({ body: 'terminal', run: true, keys: false });
-    expect(shellView({ ...base, ran: true })).toEqual({ body: 'terminal', run: false, keys: true });
+  it('offers Run on a waiting command, pressable only once the terminal is ready, with no keys', () => {
+    expect(shellView({ ...base, ready: false })).toEqual({ body: 'terminal', run: true, runEnabled: false, keys: false, hint: null });
+    expect(shellView(base)).toEqual({ body: 'terminal', run: true, runEnabled: true, keys: false, hint: null });
+  });
+  it('gives no keys and no hint just after Run while the state read is stale', () => {
+    for (const sinceRun of [null, -200, 0, 999]) {
+      expect(shellView({ ...base, ran: true, sinceRun })).toEqual({ body: 'terminal', run: false, runEnabled: false, keys: false, hint: 'Starting…' });
+    }
+  });
+  it('gives the fallback Enter only when a read 1 s after Run still says waiting', () => {
+    expect(shellView({ ...base, ran: true, sinceRun: 1000 })).toEqual({
+      body: 'terminal',
+      run: false,
+      runEnabled: false,
+      keys: true,
+      hint: 'It has not started: press Enter below',
+    });
   });
   it('gives keys to a running command, none to an ended one', () => {
-    expect(shellView({ ...base, state: 'running' })).toEqual({ body: 'terminal', run: false, keys: true });
+    expect(shellView({ ...base, state: 'running', ran: true, sinceRun: 100 })).toEqual({ body: 'terminal', run: false, runEnabled: false, keys: true, hint: null });
+    expect(shellView({ ...base, state: 'running' }).keys).toBe(true);
     for (const state of ['exited', 'cancelled', 'closed', 'expired'] as const) {
-      expect(shellView({ ...base, state, ran: true })).toEqual({ body: 'terminal', run: false, keys: false });
+      expect(shellView({ ...base, state, ran: true, sinceRun: 5000 })).toEqual({ body: 'terminal', run: false, runEnabled: false, keys: false, hint: null });
     }
+  });
+  it('never offers Run again after a 4423 remount once it was pressed', () => {
+    expect(shellView({ ...base, held: false, closedCode: 4423, ran: true }).body).toBe('lapsed');
+    const after = shellView({ ...base, held: true, closedCode: 4423, ran: true, ready: false, sinceRun: 20000 });
+    expect(after.body).toBe('terminal');
+    expect(after.run).toBe(false);
+    expect(after.keys).toBe(true);
   });
   it('says the command is gone on 4404, refused on 4403', () => {
     expect(shellView({ ...base, closedCode: 4404 }).body).toBe('gone');
     expect(shellView({ ...base, held: false, closedCode: 4404 }).body).toBe('gone');
     expect(shellView({ ...base, closedCode: 4403 }).body).toBe('denied');
   });
-  it('asks to unlock again after a lapse, and shows the terminal once one is held again', () => {
-    expect(shellView({ ...base, held: false, closedCode: 4423 })).toEqual({ body: 'lapsed', run: false, keys: false });
-    expect(shellView({ ...base, held: true, closedCode: 4423 }).body).toBe('terminal');
+  it('asks to unlock again after a lapse', () => {
+    expect(shellView({ ...base, held: false, closedCode: 4423 })).toEqual({ body: 'lapsed', run: false, runEnabled: false, keys: false, hint: null });
   });
   it('never offers Run or keys outside the terminal', () => {
-    for (const body of [shellView({ ...base, held: false }), shellView({ ...base, closedCode: 4404 })]) {
-      expect(body.run || body.keys).toBe(false);
+    for (const v of [shellView({ ...base, held: false }), shellView({ ...base, closedCode: 4404 })]) {
+      expect(v.run || v.runEnabled || v.keys).toBe(false);
     }
   });
 });

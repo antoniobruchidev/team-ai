@@ -162,33 +162,65 @@ export function sizeText(bytes: number): string {
 
 const CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ` +
-  `img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`;
+  `img-src data:; font-src data:; base-uri 'none'; form-action 'none'">` +
+  `<meta http-equiv="x-dns-prefetch-control" content="off">`;
 
-/** The page with a policy meta as the first thing the parser sees: nothing from the network, no script.
- * Only a leading doctype stays before it. A second policy in the page can only narrow this one. The
- * web view's JavaScript switch is the real control; this stops images, styles and fonts loading. */
+export const SAFE_HTML_LINE = 'Shown without scripts or network';
+
+/** The page with our policy as the first thing the parser sees (after a leading doctype only), and every
+ * `<link`, `<meta` and `<base` of the page itself turned into text: the policy does not govern preconnect or
+ * dns-prefetch links, and a refresh meta is a navigation. Nothing then loads from the network and no script
+ * runs. The web view's JavaScript switch is the real control for script. */
 export function withCsp(html: string): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   const at = doctype ? doctype[0].length : 0;
-  return html.slice(0, at) + CSP + html.slice(at);
+  const rest = html.slice(at).replace(/<(link|meta|base)(?=[\s/>])/gi, '&lt;$1');
+  return html.slice(0, at) + CSP + rest;
+}
+
+/** A route parameter used in an API or socket path: only what the backend issues (workflow slugs are
+ * lowercase letters, digits and hyphens; file and command ids are lowercase hex). Never `.`, `/`, `%`
+ * or empty, so a link into the app cannot change which path is asked for. */
+export function safeParam(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) ? value : null;
+}
+
+/** A list the server answered, or, when it failed, what was shown before for the same workflow. */
+export function keepFailed<T>(r: PromiseSettledResult<T[]>, before: T[], same: boolean): T[] {
+  if (r.status === 'fulfilled' && Array.isArray(r.value)) return r.value;
+  return same ? before : [];
 }
 
 export type ShellBody = 'locked' | 'lapsed' | 'gone' | 'denied' | 'loading' | 'terminal';
 
-/** What the shell screen shows, and whether Run and the keys are offered. `state` is null until the
- * command is read; `closedCode` is the terminal's final close code (4404 also when the read says it is gone);
- * `ran` is whether Run was pressed here. Nothing but Run's one Enter can reach a waiting command. */
+/** A read made this long after Run that still says `waiting` means the Enter was not taken. */
+export const RUN_CHECK_MS = 1000;
+export const STARTING = 'Starting…';
+export const NOT_STARTED = 'It has not started: press Enter below';
+
+/** What the shell screen shows, and whether Run and the keys are offered.
+ * `state`: null until the command is read. `closedCode`: the terminal's final close code (4404 also when
+ * the read says it is gone). `ran`: Run was pressed here. `ready`: the terminal has shown its scrollback
+ * long enough for the backend to take an Enter. `sinceRun`: how long after Run the read that gave `state`
+ * was made (null when none since). Nothing but Run's one Enter can reach a waiting command, until a read
+ * at least RUN_CHECK_MS after Run still says waiting: then the key row's Enter is the fallback. */
 export function shellView(a: {
   held: boolean;
   state: HandoffState | null;
   closedCode: number | null;
   ran: boolean;
-}): { body: ShellBody; run: boolean; keys: boolean } {
-  const only = (body: ShellBody) => ({ body, run: false, keys: false });
+  ready: boolean;
+  sinceRun: number | null;
+}): { body: ShellBody; run: boolean; runEnabled: boolean; keys: boolean; hint: string | null } {
+  const only = (body: ShellBody) => ({ body, run: false, runEnabled: false, keys: false, hint: null });
   if (a.closedCode === 4404) return only('gone');
   if (a.closedCode === 4403) return only('denied');
   if (!a.held) return only(a.closedCode === 4423 ? 'lapsed' : 'locked');
   if (a.state === null) return only('loading');
-  const waiting = a.state === 'waiting';
-  return { body: 'terminal', run: waiting && !a.ran, keys: a.state === 'running' || (waiting && a.ran) };
+  const terminal = { body: 'terminal' as const, run: false, runEnabled: false, keys: false, hint: null };
+  if (a.state === 'running') return { ...terminal, keys: true };
+  if (a.state !== 'waiting') return terminal;
+  if (!a.ran) return { ...terminal, run: true, runEnabled: a.ready };
+  const late = a.sinceRun !== null && a.sinceRun >= RUN_CHECK_MS;
+  return late ? { ...terminal, keys: true, hint: NOT_STARTED } : { ...terminal, hint: STARTING };
 }

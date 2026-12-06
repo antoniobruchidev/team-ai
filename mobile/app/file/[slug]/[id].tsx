@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { api, apiRaw } from '@/api';
+import { api, ApiError, apiRaw } from '@/api';
 import { reportFailure } from '@/authSignal';
 import { toBase64 } from '@/base64';
-import { sizeText, tooLarge, viewerFor, withCsp, type HandedFile, type Viewer } from '@/handed';
+import { SAFE_HTML_LINE, TEXT_MAX, safeParam, sizeText, tooLarge, viewerFor, withCsp, type HandedFile, type Viewer } from '@/handed';
 import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
 import { colors } from '@/theme';
@@ -20,22 +20,25 @@ type Shown =
   | { status: 'large'; size: number }
   | { status: 'ready'; viewer: Viewer; body: string };
 
-const param = (v: string | string[] | undefined): string => (typeof v === 'string' ? v : '');
-
 /** One handed file. Its text is untrusted: markdown and text are native text, HTML is drawn with
  * JavaScript off and nothing loaded from anywhere, an image is shown from memory. */
 export default function FileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ slug: string; id: string }>();
-  const slug = param(params.slug);
-  const id = param(params.id);
+  // Only what the backend issues: anything else (`..`, `/`, ...) could change the path asked for.
+  const slug = safeParam(params.slug);
+  const id = safeParam(params.id);
   const [file, setFile] = useState<HandedFile | null>(null);
   const [shown, setShown] = useState<Shown>({ status: 'loading' });
 
   useEffect(() => {
     let live = true;
-    const base = `/api/workflows/${encodeURIComponent(slug)}/files`;
+    if (!slug || !id) {
+      setShown({ status: 'error', text: 'This file is gone.' });
+      return;
+    }
+    const base = `/api/workflows/${slug}/files`;
     (async () => {
       try {
         const all = await api<HandedFile[]>(base);
@@ -44,7 +47,16 @@ export default function FileScreen() {
         if (!entry) return setShown({ status: 'error', text: 'This file is gone.' });
         setFile(entry);
         if (tooLarge(entry.kind, entry.size)) return setShown({ status: 'large', size: entry.size });
-        const res = await apiRaw(`${base}/${encodeURIComponent(id)}`);
+        let res: Response;
+        try {
+          res = await apiRaw(`${base}/${id}`, { maxBytes: TEXT_MAX });
+        } catch (e) {
+          if (e instanceof ApiError && e.code === 'too_large') {
+            if (live) setShown({ status: 'large', size: entry.size });
+            return;
+          }
+          throw e;
+        }
         const viewer = viewerFor(entry.kind, res.headers.get('Content-Type'));
         if (viewer === 'none') {
           if (live) setShown({ status: 'error', text: 'This file cannot be shown on the phone.' });
@@ -129,7 +141,12 @@ function Body({ shown, title }: { shown: Shown; title: string }) {
         </View>
       );
     case 'html':
-      return <HtmlView html={shown.body} />;
+      return (
+        <>
+          <Text style={[styles.muted, styles.line]}>{SAFE_HTML_LINE}</Text>
+          <HtmlView html={shown.body} />
+        </>
+      );
     default:
       return null;
   }
@@ -176,6 +193,7 @@ const styles = StyleSheet.create({
   muted: { color: colors.muted, fontSize: 13 },
   error: { color: colors.danger, fontSize: 14 },
   pad: { padding: 12 },
+  line: { paddingHorizontal: 12, paddingBottom: 6 },
   mono: { color: colors.text, fontFamily: MONO, fontSize: 13 },
   imageBox: { flex: 1, padding: 8 },
   image: { flex: 1, width: '100%' },

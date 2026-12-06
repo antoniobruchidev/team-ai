@@ -43,17 +43,25 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message);
 }
 
+/** The headers every request carries, plus the unlock when asked for and held. */
+function requestHeaders(session: { token: string; device: string | null }, unlock?: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': userAgent(),
+    Authorization: `Bearer ${session.token}`,
+    ...deviceCookie(session.device),
+  };
+  const held = getUnlock();
+  if (unlock && held) headers['X-Shell-Unlock'] = held;
+  return headers;
+}
+
 export async function api<T>(
   path: string,
   init: { method?: string; json?: unknown; body?: FormData; unlock?: boolean } = {},
 ): Promise<T> {
   const session = await loadSession();
   if (!session) throw new ApiError(401, null, 'Not signed in');
-  const headers: Record<string, string> = {
-    'User-Agent': userAgent(),
-    Authorization: `Bearer ${session.token}`,
-    ...deviceCookie(session.device),
-  };
+  const headers = requestHeaders(session, init.unlock);
   let body: string | FormData | undefined;
   if (init.json !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -61,8 +69,6 @@ export async function api<T>(
   } else if (init.body) {
     body = init.body;
   }
-  const unlock = getUnlock();
-  if (init.unlock && unlock) headers['X-Shell-Unlock'] = unlock;
   // 'omit' keeps React Native's native cookie jar (iOS NSHTTPCookieStorage, Android CookieHandler)
   // out of the request, so the explicit Cookie header above is the only one sent.
   const res = await fetch(`${session.base}${path}`, {
@@ -95,18 +101,17 @@ export function socketUrl(
 }
 
 /** A GET whose body is not JSON (a handed file's text or bytes): the same headers and refusals as `api`,
- * and the response itself, so the caller reads `text()` or `arrayBuffer()` and the Content-Type. */
-export async function apiRaw(path: string, init: { unlock?: boolean } = {}): Promise<Response> {
+ * and the response itself, so the caller reads `text()` or `arrayBuffer()` and the Content-Type. With
+ * `maxBytes`, a body the server says is larger is refused (413, code `too_large`) before it is read. */
+export async function apiRaw(path: string, init: { unlock?: boolean; maxBytes?: number } = {}): Promise<Response> {
   const session = await loadSession();
   if (!session) throw new ApiError(401, null, 'Not signed in');
-  const headers: Record<string, string> = {
-    'User-Agent': userAgent(),
-    Authorization: `Bearer ${session.token}`,
-    ...deviceCookie(session.device),
-  };
-  const unlock = getUnlock();
-  if (init.unlock && unlock) headers['X-Shell-Unlock'] = unlock;
+  const headers = requestHeaders(session, init.unlock);
   const res = await fetch(`${session.base}${path}`, { method: 'GET', headers, credentials: 'omit' });
   if (!res.ok) throw await errorFrom(res);
+  if (init.maxBytes !== undefined) {
+    const length = Number(res.headers.get('Content-Length'));
+    if (Number.isFinite(length) && length > init.maxBytes) throw new ApiError(413, 'too_large', 'too_large');
+  }
   return res;
 }
