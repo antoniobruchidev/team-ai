@@ -59,6 +59,6 @@ The super-operator runs as you, so starting it and typing to it used to be possi
 - watch its terminal. The terminal is output only from another device: what the device sends to it is dropped;
 - send it a line of text, which goes in as if you had typed it and pressed Enter.
 
-Seeing whether it is running, stopping it, bringing the dogs in, and listing or reading the files and commands it hands you need no unlock, as before. Attaching to a command's terminal does need it.
+Seeing whether it is running, stopping it, bringing the dogs in, and listing or reading the files it hands you need no unlock, as before. A command it hands you is listed, but its text stays hidden until the unlock, and attaching to its terminal needs the unlock too.
 
 This works only when shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), a shell password is set and device approval is on. Otherwise starting it, the dogs and typing to it stay on this machine. See Security.

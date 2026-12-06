@@ -59,7 +59,7 @@ What it does not:
 
 ## The super-operator from another device
 
-The super-operator is a Claude Code session that runs as you. Text sent to it from an allowed device is input to that session, so it can do whatever you can do. It is guarded by three things together: the sign-in, the device being allowed, and the shell password. An allowed device with no unlock can only look: it sees whether the super-operator is running, can stop it and bring the dogs in, and can list and read the files and commands it hands you. Starting it, letting the dogs out, watching its terminal and sending it text need the unlock. Its terminal is output only from another device: keys and resize requests that device sends are dropped, so only text sent through the text route reaches the session.
+The super-operator is a Claude Code session that runs as you. Text sent to it from an allowed device is input to that session, so it can do whatever you can do. It is guarded by three things together: the sign-in, the device being allowed, and the shell password. An allowed device with no unlock can only look: it sees whether the super-operator is running, can stop it and bring the dogs in, and can list and read the files it hands you and see that a command was handed, but the command's text and its terminal need the unlock. Starting it, letting the dogs out, watching its terminal and sending it text need the unlock. Its terminal is output only from another device: keys and resize requests that device sends are dropped, so only text sent through the text route reaches the session.
 
 With shell handoffs off, with no shell password set, or with device approval off, starting it, the dogs and typing to it stay on this machine.
 
