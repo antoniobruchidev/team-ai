@@ -5,9 +5,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## (root)/
 
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:fc59fb55-->
-- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:0baea71c-->
+- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:a6ae10fc-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:07415975-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:7e77af79-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:2fca3e94-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -59,7 +59,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## .claude/skills/operator/
 
-- `SKILL.md` — Skill for the resident Operator of a Harness canvas workflow: wakes, tools and monitor limits. <!--hash:1099fdee-->
+- `SKILL.md` — Skill for the resident Operator of a Harness canvas workflow: wakes, tools and monitor limits. <!--hash:39b2d75e-->
 
 ## .claude/skills/receiving-code-review/
 
@@ -85,7 +85,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## .claude/skills/super-operator/
 
-- `SKILL.md` — Skill for the owner's super-operator: what it may inspect, its tools and forbidden actions. <!--hash:668c41a2-->
+- `SKILL.md` — Skill for the owner's super-operator: what it may inspect, its tools and forbidden actions. <!--hash:e75ba650-->
 
 ## .claude/skills/systematic-debugging/
 
@@ -152,10 +152,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
-- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:048123f2-->
+- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:df28b546-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:0fa639cd-->
+- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:c7ce3376-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -186,7 +186,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `hooks.py` — Webhook receiver that starts a workflow run from a signed POST to its named hook. <!--hash:eb002763-->
 - `identity.py` — Authentication core: principals, owner and device cookies, and access checks for routes and sockets. <!--hash:6bb4b926-->
 - `library.py` — Library API for node versions and proposals, showing each Operator only its own proposals. <!--hash:db2edca9-->
-- `limits.py` — Workflow spend limit API that validates budget and ceiling amounts and their order. <!--hash:85371b62-->
+- `limits.py` — Workflow spend limit API that validates budget and ceiling amounts and their order. <!--hash:771c6716-->
 - `login.py` — Sign-in and device cookie routes, which also mask tokens in logged URLs. <!--hash:4a925655-->
 - `models.py` — Read-only API listing model providers and models with their media and prices. <!--hash:0c2dd5b9-->
 - `nodes.py` — API listing node types and computing a node's input and output ports from its config. <!--hash:7b53dee4-->
@@ -194,14 +194,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `package_health.py` — Receives signed failure and heartbeat posts from deployed packages. <!--hash:cc5dcf03-->
 - `packages.py` — Package API for building packages and creating, listing and deleting deployed package instances. <!--hash:16c50037-->
 - `proposals.py` — Approval API for pending proposals covering code, nodes, deploys, limits and other changes. <!--hash:66e87b2b-->
-- `runs.py` — Run API that starts, inspects, feeds inputs to and controls workflow runs. <!--hash:e0208f75-->
+- `runs.py` — Run API that starts, inspects, feeds inputs to and controls workflow runs. <!--hash:51a98378-->
 - `secrets.py` — Owner-only secrets API that lists secret names and writes values, never returning them. <!--hash:ef9e26c1-->
-- `settings_models.py` — Owner-only Settings API for model providers, model prices and their key files. <!--hash:60351a50-->
+- `settings_models.py` — Owner-only Settings API for model providers, model prices and their key files. <!--hash:8df377bd-->
 - `settings_services.py` — Owner-only Settings API for paid services, their prices, keys and sites. <!--hash:2ae5bcd9-->
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:ab2c1c0a-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
 - `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:248a5cc9-->
-- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:9c1884a1-->
+- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:27a2d3dd-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
@@ -252,8 +252,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `events.py` — Defines the run event types and the RunEvent record that is stored and streamed for each run. <!--hash:c2324db6-->
 - `graph.py` — Workflow graph models for nodes, edges, positions and box agents, with validation and slug helpers. <!--hash:78a245cd-->
 - `limits.py` — Watches each live run's cost against its budget and ceiling, sending owner heads-ups and stopping runs at the ceiling. <!--hash:a64358d1-->
-- `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:f07fbf0d-->
-- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:430a8106-->
+- `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
+- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:5b1578e1-->
 - `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:56e54a28-->
 - `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:e217868d-->
 
@@ -271,12 +271,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `inside_changes.py` — Lists the changes a master proposal makes inside a box, one line each, so the owner sees every change. <!--hash:e80cfe49-->
 - `node.py` — Builds library node types from approved versions, running them in the sandbox with their secrets and services. <!--hash:24197abc-->
 - `node_tests.py` — Node test definitions and checks: what the Operator runs a node on, the outputs it expects, and how they are matched. <!--hash:adbb3f0b-->
-- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:e76be577-->
+- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:1a13bd36-->
 - `registry_index.py` — Index of library node families and variants, with the names and sorting used to show them. <!--hash:3ac801f6-->
 - `spec.py` — Models for library node and master specs: ports, config schema, secrets, services and draft naming. <!--hash:ff5da5ce-->
 - `store.py` — On-disk store of library node versions, numbered and never rewritten, with deleted numbers never reused. <!--hash:60b28633-->
 - `test_storage.py` — Gives a node test its Storage mounts: read-only real folders the Operator names, scratch folders otherwise. <!--hash:d9e917d1-->
-- `tester.py` — Runs node tests as one-node runs, queues them for owner approval and records their pass or fail results. <!--hash:70219dc2-->
+- `tester.py` — Runs node tests as one-node runs, queues them for owner approval and records their pass or fail results. <!--hash:6b4e779a-->
 
 ## backend/app/nodes/
 
@@ -299,7 +299,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `goal.py` — Goal node: defines the run's objective, success criteria and context for the nodes that read them. <!--hash:78ef83c0-->
 - `guard.py` — Guard node: stops the run when an owner-set rule trips, records the reason and wakes the Operator. <!--hash:92ab7871-->
 - `human_input.py` — Human input node: pauses the run and waits for a person to supply a text, JSON or boolean value. <!--hash:1bdb50cf-->
-- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:4fbff6b3-->
+- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:3417d0f7-->
 - `llm_call.py` — LLM call node: calls a language model with a templated prompt, optionally with tools, and streams its reply. <!--hash:271d72c8-->
 - `loop.py` — Loop node: retries its input until an expression holds or the maximum iteration count is reached. <!--hash:5c5ee2a0-->
 - `operator.py` — Operator node: declares its wake ports, inputs, outputs and escalation timing for the workflow's Operator agent. <!--hash:9db9fe51-->
@@ -316,8 +316,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/operator/
 
 - `__init__.py` — Empty package marker for the operator module; holds no code. <!--hash:e69de29b-->
-- `escalation.py` — Pages the owner over the harness Telegram bot on a growing schedule until they acknowledge or decide, persisted across restarts. <!--hash:b822c97c-->
-- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:9b2d6677-->
+- `escalation.py` — Pages the owner over the harness Telegram bot on a growing schedule until they acknowledge or decide, persisted across restarts. <!--hash:90b66296-->
+- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:09ddbcc4-->
 - `handed.py` — Per-workflow store of files the Operator hands the owner, kept as a capped set of readable copies. <!--hash:8b7a4ee7-->
 - `launcher.py` — Spawns the Operator's Claude process under a PTY as its own OS user through sudo, with I/O and signal handling. <!--hash:2daa9a82-->
 - `mcp_server.py` — Harness MCP server giving the Operator session its tools and wake channel over JSON-RPC. <!--hash:ce5bd0de-->
@@ -337,10 +337,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:964abc0e-->
 - `codex_client.py` — JSON-RPC WebSocket client for the Codex app-server, classifying usage-limit and stale-turn errors. <!--hash:78e29d47-->
 - `codex_config.py` — Builds the Codex config overrides for each Operator mode and pins the supported Codex version. <!--hash:2bcf2e7a-->
-- `opencode.py` — OpenCode as the Operator: runs a background HTTP server holding the session and a terminal pane attached to it. <!--hash:c313b479-->
+- `opencode.py` — OpenCode as the Operator: runs a background HTTP server holding the session and a terminal pane attached to it. <!--hash:0fde0f79-->
 - `opencode_client.py` — Small HTTP client for the OpenCode server API, raising errors that carry the HTTP status. <!--hash:e66c5317-->
 - `opencode_config.py` — Writes the JSON config an OpenCode Operator starts with, keeping real provider keys out of it. <!--hash:df47fcff-->
-- `server_proc.py` — Process helpers for background-server agents: free ports, process trees under sudo, leftover cleanup and the stop sequence. <!--hash:0b1b15ba-->
+- `server_proc.py` — Process helpers for background-server agents: free ports, process trees under sudo, leftover cleanup and the stop sequence. <!--hash:9fd86099-->
 
 ## backend/app/operator/proxy/
 
@@ -384,8 +384,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the model provider layer. <!--hash:e69de29b-->
 - `anthropic_provider.py` — Anthropic model provider that streams replies and tool calls, handles paused server tools and reports token usage. <!--hash:442f3e6a-->
 - `base.py` — Shared request, message, usage and event types that every model provider implements. <!--hash:6449b91f-->
-- `catalog.py` — Loads the shared and local model catalogs, with their providers, models and prices, and computes call costs. <!--hash:047fe6b3-->
-- `catalog_store.py` — Reads and atomically writes the model catalog files, refusing stale saves and swapping the live catalog on reload. <!--hash:a3b704ff-->
+- `catalog.py` — Loads the shared and local model catalogs, with their providers, models and prices, and computes call costs. <!--hash:1e65b281-->
+- `catalog_store.py` — Reads and atomically writes the model catalog files, refusing stale saves and swapping the live catalog on reload. <!--hash:c554affa-->
 - `fake.py` — Scripted fake model provider used in tests and for slow demo runs. <!--hash:f907d09b-->
 - `hosts.py` — Decides whether a provider URL points at this machine or a private network. <!--hash:dff35300-->
 - `keys.py` — Resolves provider API keys from saved settings, the env file or the process environment, and builds auth headers. <!--hash:ac6cf4f2-->
@@ -397,7 +397,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the render module that hosts generated frames and clips. <!--hash:e69de29b-->
 - `hosting.py` — Copies rendered images and clips into a public folder under content-based names and sweeps expired files. <!--hash:68f1150a-->
 - `ledger.py` — Filesystem ledger of video render runs, holding each run's spec, result and attempt archive without following links. <!--hash:e7b1a88a-->
-- `providers.py` — Clients for the paid video providers Seedance and Wan, with money-safety rules that never retry a submitted job. <!--hash:fd33062d-->
+- `providers.py` — Clients for the paid video providers Seedance and Wan, with money-safety rules that never retry a submitted job. <!--hash:51fed3e9-->
 
 ## backend/app/sandbox/
 
@@ -439,7 +439,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `bus.py` — In-process publish and subscribe fan-out that delivers each payload to every queue subscribed to a key. <!--hash:41af00b9-->
 - `destinations.py` — Owner-set webhook destinations, each a URL and signing secret, kept in a file only the owner can read. <!--hash:a047dc5b-->
 - `private_file.py` — Atomic writer for JSON files that only the owner can read. <!--hash:4dcd8954-->
-- `runs.py` — SQLite store for workflow runs, events, operator sessions, approvals and other run-related tables, with pruning and renames. <!--hash:483c9bcf-->
+- `runs.py` — SQLite store for workflow runs, events, operator sessions, approvals and other run-related tables, with pruning and renames. <!--hash:01c26143-->
 - `secrets.py` — Write-only secret store read only by node runs, plus a helper that masks secret values in log text. <!--hash:585d4ec6-->
 - `tickets.py` — Store for operator tickets: filing, revisions, returns and lifecycle states, with limits on open tickets and format checks. <!--hash:d5020e80-->
 - `volumes.py` — Record that maps each workflow's storage node to the Podman volume name it owns, written atomically. <!--hash:38a25550-->
@@ -451,8 +451,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the super-operator, the owner's agent that oversees every workflow's Operator. <!--hash:e69de29b-->
 - `incidents.py` — Tracks failed-run incidents per workflow, counting fix attempts and handing the workflow to the owner after the third. <!--hash:fafe2e68-->
 - `key.py` — Defines the reserved key "super" that names the super-operator and keeps it from being used as a workflow name. <!--hash:6856366a-->
-- `mcp_server.py` — MCP server giving the super-operator its tools over the backend API, including Operator control, incidents and read-only views. <!--hash:37cfcbe5-->
-- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:0bcbb286-->
+- `mcp_server.py` — MCP server giving the super-operator its tools over the backend API, including Operator control, incidents and read-only views. <!--hash:f3994bc1-->
+- `packet.py` — Builds the review packet for one approval request from TeamAI's own records: facts, goal, code, claims and scan flags. <!--hash:b68b65f4-->
+- `reviewer.md` — System prompt for the dogs-out reviewer: how to read a packet and when to approve, reject or pass. <!--hash:b7b6c593-->
+- `reviewer.py` — Launches a fresh headless Claude Code session as the reviewer on the owner's subscription and reads its verdict. <!--hash:45614b57-->
+- `reviews.py` — The dogs-out switch: holds approval requests of edit workflows, applies the money rule and the reviewer's verdict. <!--hash:96a0be11-->
+- `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
+- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:ee117df1-->
 
 ## backend/app/voice/
 
@@ -492,7 +497,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_agent_profiles_api.py` — Tests the agent profiles API: owner create, read, update and delete, and operator read-only access. <!--hash:b8acb6bb-->
 - `test_agent_step_profiles.py` — Tests which agent profile an Operator may set or change on a workflow step, and what the owner may do. <!--hash:a3b18c8a-->
 - `test_agent_steps.py` — Tests the agent step API, checking that a step token reaches only its own step and run. <!--hash:8662ac8c-->
-- `test_apply.py` — Tests the apply route that moves a live run onto the current revision of its workflow. <!--hash:fc22007d-->
+- `test_apply.py` — Tests the apply route that moves a live run onto the current revision of its workflow. <!--hash:df52d2cc-->
 - `test_box_agent_api.py` — Tests saving an agent on a box, including unknown profiles and operator restrictions. <!--hash:86094d5b-->
 - `test_boxes_api.py` — Tests grouping, ungrouping and reading box inner graphs through the boxes API. <!--hash:860a1d16-->
 - `test_budget_answer.py` — Tests the dashboard answer to a budget ping, the open ping on a run, and the stop route. <!--hash:2ae8a0eb-->
@@ -508,15 +513,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_identity.py` — Tests request identity: owner and operator tokens, login, WebSocket auth, token file permissions and revocation. <!--hash:6cd22e15-->
 - `test_last_run.py` — Tests the last-run view of a node, its logs, outputs and times, scoped to its own workflow. <!--hash:70fea6ea-->
 - `test_library_api.py` — Tests the library API that registers code-backed node types, including failed environments and operator limits. <!--hash:77bb4398-->
-- `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:d8d6ac9a-->
+- `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:530e027f-->
 - `test_mode.py` — Tests that an Operator's writes are refused in monitor mode and allowed in edit mode, scoped to its workflow. <!--hash:f2daa8d7-->
 - `test_operator_api.py` — Tests the Operator API, including clearing leftover operator tokens and MCP configs after a crash. <!--hash:1f372a95-->
 - `test_operator_codex_api.py` — Tests the Codex Operator over the API with a fake codex binary: start, resume, stop and boot cleanup. <!--hash:8498296a-->
-- `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume and stop. <!--hash:a0a3ee96-->
+- `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume and stop. <!--hash:3a875417-->
 - `test_package_health_api.py` — Tests package instances and the signed health posts that deployed packages send back. <!--hash:873c5964-->
 - `test_packages_api.py` — Tests building and downloading workflow packages, including operator scoping and monitor-mode refusal. <!--hash:8ef1f33b-->
 - `test_picker_api.py` — Tests that the picker accepts only a choice that was shown and emits its value. <!--hash:7aba2838-->
-- `test_proposals_api.py` — Tests proposal approval, including not publishing a second version after a backend restart mid-approval. <!--hash:bc7d624c-->
+- `test_proposals_api.py` — Tests proposal approval, including not publishing a second version after a backend restart mid-approval. <!--hash:1a22a525-->
 - `test_rename_api.py` — Tests renaming a workflow, including moving its storage folder and warning on failed moves. <!--hash:4866019d-->
 - `test_reply_api.py` — Tests the reply route that delivers owner replies to an Operator, with access and length limits. <!--hash:5dae968f-->
 - `test_run_history.py` — Tests paged run history for a workflow, newest first, with limit bounds. <!--hash:5a1b7071-->
@@ -524,17 +529,19 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_sandbox_status.py` — Tests the sandbox status route, including why the network is unavailable and who may read it. <!--hash:5a81b89e-->
 - `test_secrets_api.py` — Tests the secrets API: secrets are never returned, operators cannot list or set them, and bad names are refused. <!--hash:3444f3ba-->
 - `test_serving_api.py` — Tests serving runs: one per workflow at a time, listing their services, and stopping a service. <!--hash:699ba396-->
-- `test_settings_models.py` — Tests the model settings API: model listing, price fields, key state and owner-only writes. <!--hash:ee927ae0-->
+- `test_settings_models.py` — Tests the model settings API: model listing, price fields, key state and owner-only writes. <!--hash:3ebebce2-->
 - `test_settings_providers.py` — Tests the provider settings API: listing, creating and updating providers and their services, with drift checks. <!--hash:0e95d99e-->
 - `test_settings_services.py` — Tests the services settings API: listing, creating and updating paid services without echoing keys. <!--hash:8ff042ba-->
 - `test_shell_api.py` — Tests shell handoffs over HTTP and the socket: who may make, read, close and attach, and device locks. <!--hash:16ac899f-->
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
-- `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:1f8066ee-->
+- `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:34f1e079-->
+- `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
 - `test_telegram_api.py` — Tests the Telegram settings API: saving and removing the bot token and refusing operator access. <!--hash:bc3ee4bd-->
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
+- `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
 - `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:4bf41b60-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
 - `test_workflow_revision.py` — Tests workflow revision numbering, where a stale save gets a conflict and legacy files read as revision zero. <!--hash:ea407bb3-->
@@ -585,6 +592,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_graph.py` — Tests workflow graph validation: valid graphs, unknown types, missing ports and type mismatches. <!--hash:db622f49-->
 - `test_node_failed_hook.py` — Tests that the node_failed hook runs after the failed node's step is stored. <!--hash:f4785256-->
 - `test_paid_nodes.py` — Tests listing of paid nodes, skipping free text nodes and pricing for paid LLM models. <!--hash:f999432d-->
+- `test_paid_unpriced.py` — Tests the listing of a workflow's paid services and cloud models that have no price. <!--hash:658bf618-->
 - `test_quote_gate.py` — Tests the quote gate for write nodes: quote requirements, bad quotes and tool-based quote reads. <!--hash:9513e8c7-->
 - `test_run_cost.py` — Tests a live run's cost, stop reasons, cancelled node usage and cost adjustments on finished runs. <!--hash:2a537d63-->
 - `test_run_limits.py` — Tests run limits: the 80 percent heads-up, budget pings and their answers, and the ceiling stop. <!--hash:93910222-->
@@ -633,8 +641,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_services.py` — Tests the library service catalog, its unit and hourly pricing and service key handling. <!--hash:ae4e140f-->
 - `test_spec.py` — Tests validation of library node specs: pinned packages, allowed names and secret and input rules. <!--hash:9d957332-->
 - `test_store.py` — Tests the library store's versioning: adding versions, reading the latest and deleting a single version. <!--hash:22cb86ab-->
+- `test_super_tester_unpriced.py` — Tests that a draft test in a budgeted workflow is refused while a service it uses has no price. <!--hash:5b1cb09d-->
 - `test_test_storage.py` — Tests test-run storage: a named port reads a real storage folder read-only, other ports get capped scratch space. <!--hash:78d49118-->
-- `test_tester.py` — Tests the node tester: submitting test requests, running draft and library nodes and sites checks. <!--hash:aa76bbc9-->
+- `test_tester.py` — Tests the node tester: submitting test requests, running draft and library nodes and sites checks. <!--hash:b8f4f427-->
 - `test_versions_carry_no_agents.py` — Tests that library versions carry no box agents, so agents stay tied to one workflow's box. <!--hash:c1fc24ea-->
 
 ## backend/tests/nodes/
@@ -650,7 +659,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_expressions.py` — Tests the safe expression evaluator used by conditions and guards, and that unsafe expressions are refused. <!--hash:6ebacda1-->
 - `test_guard.py` — Tests the guard node's rules, which check values and stop the run with a message when one fails. <!--hash:eec26908-->
 - `test_hosts_only.py` — Tests hosts-only runs, which reach the internet only through the host proxy and have no network of their own. <!--hash:00829da2-->
-- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:a0cc1b7b-->
+- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:df2925a2-->
 - `test_llm_call.py` — Tests the LLM call node: prompt building from the goal, provider streaming, usage recording and errors. <!--hash:20f77c0b-->
 - `test_llm_tools.py` — Tests tool use in the LLM call node, including tool specs sent to the provider and refused tool calls. <!--hash:3faa48f9-->
 - `test_local_runs.py` — Tests python runs that reach local services through relay sockets forwarded on loopback inside the sandbox. <!--hash:11ec0d09-->
@@ -662,7 +671,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_subprocess_runner.py` — Tests the python subprocess runner, masking secrets in logs and outputs and handling the secrets namespace. <!--hash:a2d920a5-->
 - `test_subprocess_spend.py` — Tests that spend reported by python code is recorded as it arrives, even when the code then crashes. <!--hash:924835d5-->
 - `test_unhost.py` — Tests the unhost node, which removes a hosted clip when the owner's display action matches its keep label. <!--hash:6c3ffd8f-->
-- `test_video_render.py` — Tests the paid video render node: pricing, single submission per approval and mocked provider calls. <!--hash:f62172c1-->
+- `test_video_render.py` — Tests the paid video render node: pricing, single submission per approval and mocked provider calls. <!--hash:17ba9544-->
 - `test_webhook_input.py` — Tests the webhook input node, which outputs the sample body on a hand run and an empty object by default. <!--hash:9a0c80f6-->
 - `test_webhook_post.py` — Tests the webhook post node: signed POST delivery to an endpoint and post id handling. <!--hash:caa0ae83-->
 
@@ -678,11 +687,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_codex_client.py` — Tests the Codex app-server client against the fake codex server, including error classification. <!--hash:7b9e3229-->
 - `test_codex_config.py` — Tests the Codex configuration overrides generated for each Operator mode. <!--hash:aecdb91c-->
 - `test_deploy_tools.py` — Tests the Operator's deployer tools: it lists servers and requests deploys but never reaches a server directly. <!--hash:8b34ab85-->
-- `test_escalation.py` — Tests escalation of Operator questions to the owner's Telegram chat, including text and pairing failures. <!--hash:81e668cd-->
+- `test_escalation.py` — Tests escalation of Operator questions to the owner's Telegram chat, including text and pairing failures. <!--hash:b53bb03d-->
 - `test_escalation_budget.py` — Tests budget escalations: their keep-running and stop buttons and hourly reminder text. <!--hash:caea4638-->
 - `test_fake_codex.py` — Tests that the fake codex stand-in behaves as its recorded shapes describe, for the Codex client tests. <!--hash:46293bdc-->
 - `test_fake_opencode.py` — Tests that the fake opencode stand-in serves the expected HTTP and pane behaviour for the OpenCode tests. <!--hash:f7a9812e-->
-- `test_files.py` — Tests the Operator's system prompt text and the files written for each workflow's Operator. <!--hash:097b0f7b-->
+- `test_files.py` — Tests the Operator's system prompt text and the files written for each workflow's Operator. <!--hash:025ad578-->
 - `test_handed.py` — Tests handed files: storing files given to the Operator per workflow, listing newest first and reading content. <!--hash:6f3c2fa5-->
 - `test_launcher.py` — Tests the launcher that starts Operator processes and streams their output and input. <!--hash:2f988101-->
 - `test_mcp_packages.py` — Tests the Operator MCP tools for installing and managing library packages. <!--hash:c219abcc-->
@@ -700,12 +709,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:f77b9b9b-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
 - `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, without changing the system. <!--hash:900e0cd8-->
-- `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:18313fa5-->
+- `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:07a14a45-->
 - `test_step_mcp.py` — Tests that the agent-step MCP tools map to the right step API routes and refuse unsafe run ids. <!--hash:8923ac95-->
 - `test_step_wakes.py` — Tests that a waiting agent step wakes the Operator until it is answered or its run ends. <!--hash:7a28d684-->
 - `test_super_incidents.py` — Tests that failed super-operator runs open incidents and notify the super-operator and the owner once. <!--hash:f4d166b6-->
-- `test_super_mcp.py` — Tests the super-operator's MCP tool list and routes, and that Operator messages arrive as channel messages. <!--hash:c429364f-->
-- `test_super_skill.py` — Checks that the super-operator skill document has its required sections and names every super tool. <!--hash:9f1db454-->
+- `test_super_mcp.py` — Tests the super-operator's MCP tool list and routes, and that Operator messages arrive as channel messages. <!--hash:17b57a62-->
+- `test_super_packet.py` — Tests the review packet: gutters, headings, facts, masked secrets, diffs, cuts and its digest. <!--hash:3f8e129c-->
+- `test_super_reviewer.py` — Tests the reviewer launch and verdict parsing against a fake claude, including timeouts and malformed answers. <!--hash:211f37ad-->
+- `test_super_reviews.py` — Tests the dogs-out switch: which requests are held, the money rule, verdicts applied, races and recovery. <!--hash:82caebbc-->
+- `test_super_scan.py` — Tests the mechanical code scan's rules, evasions and running time on hostile input. <!--hash:45ef6e9d-->
+- `test_super_skill.py` — Checks that the super-operator skill document has its required sections and names every super tool. <!--hash:cbcd6054-->
+- `test_super_subscription_env.py` — Tests that the super-operator and reviewer are launched without API keys or provider switches in their environment. <!--hash:973098b9-->
 - `test_telegram.py` — Tests the Telegram service's pairing, message sending, retry and file permissions against a fake Telegram API. <!--hash:ca47d65a-->
 - `test_wake.py` — Tests the wake queue that delivers pending Operator wakes, resends and ordering using a fake clock. <!--hash:7f6daeee-->
 
@@ -750,9 +764,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/providers/
 
 - `test_anthropic_provider.py` — Tests the Anthropic provider's streaming responses, stop reasons and error mapping using recorded event streams. <!--hash:f1d6396d-->
-- `test_catalog.py` — Tests model cost calculation from the model catalog, including unknown models and local-host detection. <!--hash:d7f945d7-->
+- `test_catalog.py` — Tests model cost calculation from the model catalog, including unknown models and local-host detection. <!--hash:452cf343-->
 - `test_catalog_media.py` — Tests cost calculation for image and video models priced per image, per second or by resolution. <!--hash:bbdd39a2-->
-- `test_catalog_store.py` — Tests editing of the shared and local model catalog files, including drift detection and edit errors. <!--hash:0e262ca0-->
+- `test_catalog_store.py` — Tests editing of the shared and local model catalog files, including drift detection and edit errors. <!--hash:55acefc4-->
 - `test_keys.py` — Tests provider API key lookup from the key store, environment and env file, and missing-key errors. <!--hash:dbd7c857-->
 - `test_openai_compat.py` — Tests the OpenAI-compatible provider's streaming chunks, usage reporting and request construction. <!--hash:135d28d4-->
 - `test_provider_registry.py` — Tests the provider registry that builds provider clients from the catalog and keys, including the fake provider. <!--hash:47e1d7ab-->
@@ -804,6 +818,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_runs.py` — Tests the run store: creating runs, reading run snapshots and recording run events. <!--hash:d86a5675-->
 - `test_runs_operator.py` — Tests the run store's Operator-related records such as sessions and wake-related run data. <!--hash:880d5d11-->
 - `test_secrets.py` — Tests the secret store: owner-only file permissions, set, get and delete, and rejection of bad names. <!--hash:e359dde0-->
+- `test_super_reviews_store.py` — Tests the run store's reviews table, held pages and the queries the dogs-out switch uses. <!--hash:676bc275-->
 - `test_ticket_preview.py` — Tests the ticket preview address rules that accept only the exact preview URL pattern for a ticket. <!--hash:2abc84c6-->
 - `test_tickets.py` — Tests the ticket store: filing tickets, unique numbering, file layout and revision history. <!--hash:18262354-->
 - `test_volumes.py` — Tests the volume record that maps each workflow storage to a unique volume name and survives reloads. <!--hash:18bc0e3c-->
@@ -818,7 +833,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## config/
 
 - `external-resources.yaml` — Shared, committed list of paid services and providers that workflows can use and price, with commented format notes. <!--hash:333b9569-->
-- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:60172727-->
+- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:3f375e47-->
 
 ## docs/guide/
 
@@ -829,7 +844,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
-- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:e39233fc-->
+- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:ab80ec29-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:01cf9daf-->
 - `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:60134be2-->
@@ -890,6 +905,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-01-server-services-and-folders.md` — Implementation plan for packages using services and read-only folders listed per deploy server. <!--hash:02f9174c-->
 - `2026-12-03-super-operator-part-1-eyes-hands-guide.md` — Implementation plan for the super-operator's read access, file and command handoffs, memory folders and guide. <!--hash:3973821f-->
 - `2026-12-04-super-operator-part-2-failed-runs.md` — Implementation plan for counting failed-run attempts per workflow and escalating to the owner after three. <!--hash:412cd211-->
+- `2026-12-04-super-operator-part-3-dogs-out.md` — Implementation plan for super-operator part 3: the dogs-out switch, the reviewer and the mechanical scan. <!--hash:2784c712-->
 
 ## docs/superpowers/specs/
 
@@ -920,7 +936,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-11-24-voice-activated-webcam-gestures-for-the-design.md` — Design spec for starting desktop webcam hand gestures by phone voice and using them to control the canvas. <!--hash:5bc0dda9-->
 - `2026-11-27-docker-volumes-design.md` — Design spec for Docker service nodes mounting Storage as persistent volumes so service data survives restarts. <!--hash:75cbb640-->
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
-- `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:999166ca-->
+- `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
 
 ## docs/superpowers/spikes/
 
@@ -951,12 +967,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:10df7908-->
 - `main.tsx` — Frontend entry point that mounts the React application into the page root <!--hash:ea13b2d3-->
-- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:5f66391b-->
-- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:48b2dc5a-->
+- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:22f0362e-->
+- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:bc2b9c5a-->
 
 ## frontend/src/api/
 
-- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:373f012d-->
+- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:942eaba7-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
 - `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:cb9f30ca-->
 
@@ -973,7 +989,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DeployApproval.tsx` — Approval view for deploy, update, settings push and remove proposals, with their one-line titles. <!--hash:d776aa2a-->
 - `DeviceWaiting.tsx` — Waiting screen shown in place of the app until the owner allows or denies this device. <!--hash:66097bcb-->
 - `DisplayWindow.tsx` — Floating windows that render Display node values as markdown, HTML, images or clips. <!--hash:88a0ac07-->
-- `FloatingWindow.tsx` — Reusable draggable floating window component layered above the canvas for panels and previews. <!--hash:92eca6be-->
+- `DogsBadge.tsx` — Badge shown in the top bar and phone header while the dogs-out switch is on. <!--hash:ab678b91-->
+- `FloatingWindow.tsx` — Reusable draggable floating window component layered above the canvas for panels and previews. <!--hash:7df1b59e-->
 - `GitHubDialog.tsx` — Settings panel for the write-only GitHub token and default ticket authorization mode. <!--hash:36b0f6c7-->
 - `HtmlFrame.tsx` — Sandboxed iframe that shows an HTML page with a content security policy and no network access. <!--hash:c03d3792-->
 - `HumanInputDialog.tsx` — Dialog and inline form that collects a value the run is waiting for from the owner. <!--hash:b3995e06-->
@@ -983,10 +1000,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `LimitBanner.tsx` — Non-dismissable canvas banner warning that a workflow has paid nodes but no budget or spending ceiling <!--hash:89568456-->
 - `LoginNeeded.tsx` — Placeholder page shown when the owner is not signed in, pointing to the login script <!--hash:35694455-->
 - `Markdown.tsx` — Component that renders a text string as sanitized markdown HTML <!--hash:7a8a29ca-->
-- `ModelDetails.tsx` — Panel under the model field showing a model's prices, provider key state and editable price inputs <!--hash:9c36b2e1-->
+- `ModelDetails.tsx` — Panel under the model field showing a model's prices, provider key state and editable price inputs <!--hash:d33fd59e-->
 - `NetworkLines.tsx` — Builds and renders the network-access lines shown in approval surfaces for nodes that ask for the network <!--hash:d8f4a2d2-->
 - `OutputView.tsx` — Displays one node output value, loading the full stored value on demand when it is a blob reference <!--hash:dccf2c5e-->
-- `Proposals.tsx` — Proposals window where the owner reviews, approves or rejects proposed node code, services and deployments <!--hash:ff6315ec-->
+- `Proposals.tsx` — Proposals window where the owner reviews, approves or rejects proposed node code, services and deployments <!--hash:22c8374a-->
 - `RoutineDialog.tsx` — Settings panel that configures the scheduled routine which builds approved plans, with a write-only token field <!--hash:884d984e-->
 - `RunPanel.tsx` — Bottom run panel with tabs for timeline, log, outputs, cost and history of the current run <!--hash:1717e5f8-->
 - `SandboxNotice.tsx` — Top-bar notice that appears when code or network nodes cannot run on this machine <!--hash:d307c3be-->
@@ -995,13 +1012,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `SecretFields.tsx` — Write-only fields for saving secret values, which are never shown again once stored <!--hash:69e265cd-->
 - `ServiceDetails.tsx` — Node-side card for a service showing its key state and an editable price for that service <!--hash:c3858d51-->
 - `StorageSettings.tsx` — Settings form for a Storage node choosing where its files live: managed, a local folder or a server <!--hash:36507117-->
-- `SuperOperator.tsx` — Owner's super-operator control panel listing Operators, their states and incident notes <!--hash:2aecd71f-->
+- `SuperOperator.tsx` — Owner's super-operator control panel listing Operators, their states and incident notes <!--hash:98cea43c-->
 - `TelegramDialog.tsx` — Settings panel for connecting the Telegram bot, showing its status and saving its token <!--hash:2cc50d55-->
 - `TerminalPane.tsx` — Floating terminal pane that attaches to the Operator's session and shows its scrollback <!--hash:bc7f63ee-->
 - `TestResults.tsx` — Displays the checks, reached nodes and written values of a node test record with folded long values <!--hash:90225b17-->
 - `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:f2d37b2f-->
 - `Toasts.tsx` — Stack of transient status messages shown in a corner until dismissed by a click <!--hash:c05060bd-->
-- `TopBar.tsx` — Top bar of the canvas with the workflow picker, run timer, file, ticket, Operator and settings controls <!--hash:7976fdd1-->
+- `TopBar.tsx` — Top bar of the canvas with the workflow picker, run timer, file, ticket, Operator and settings controls <!--hash:acb31bd1-->
 - `WorkflowPicker.tsx` — Top-bar menu that lists all workflows with live ones first and opens, renames or deletes them <!--hash:6262dfc8-->
 - `WriteApprovalDialog.tsx` — Dialog where the owner approves or denies a node's pending write, showing its config and reason field <!--hash:b38466b5-->
 - `XtermView.tsx` — Reusable xterm terminal in a box, exposing write, resize and fit controls to its owner <!--hash:d667e2b6-->
@@ -1036,7 +1053,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `Choices.tsx` — Phone footer that sends one keypress per choice of the operator's on-screen selection menu <!--hash:d32c4402-->
 - `DisplayButton.tsx` — Phone button that opens Display node windows, listing them when there are several <!--hash:16bea461-->
-- `PhoneView.tsx` — Phone layout showing the Operator's read-only terminal with picker, choices, replies and recorder <!--hash:fcdd6f2a-->
+- `PhoneView.tsx` — Phone layout showing the Operator's read-only terminal with picker, choices, replies and recorder <!--hash:f5028137-->
 - `Recorder.tsx` — Phone voice recorder that captures a clip, previews it and sends it to the Operator <!--hash:29bb7452-->
 - `Replies.tsx` — Phone list of Operator replies that reads new ones aloud and remembers which were heard <!--hash:e6dbde13-->
 - `StorageButton.tsx` — Phone button that opens Storage node file windows, listing them when there are several <!--hash:30494690-->
@@ -1066,7 +1083,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DeployedTab.tsx` — Settings tab listing deploy servers and their deployed packages, with add and forget actions <!--hash:91800bc5-->
 - `DevicesTab.tsx` — Settings tab for approving, naming or denying devices that ask to use TeamAI <!--hash:46222267-->
 - `LocalServicesSection.tsx` — Settings section for local services, parsing and formatting their name=value settings text <!--hash:0a70a23a-->
-- `ModelsTab.tsx` — Settings tab for model providers and models, with their keys, prices and editing controls <!--hash:315cc4ca-->
+- `ModelsTab.tsx` — Settings tab for model providers and models, with their keys, prices and editing controls <!--hash:4af5e824-->
 - `PackagesTab.tsx` — Settings tab for package builds and their instances, with build and remove actions <!--hash:b62ce2e9-->
 - `PriceInput.tsx` — Dollar price input that commits on Enter or blur and reports invalid values <!--hash:5eaf46f2-->
 - `ProviderEditor.tsx` — Form for adding or editing a model provider, including its kind, address and key <!--hash:df3ba813-->
@@ -1106,10 +1123,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `merge.ts` — Structural equality and change detection helpers for workflow nodes and edges during merges <!--hash:09355146-->
 - `models.ts` — Store of the settings model catalog and provider data, with loading and write handling <!--hash:a58d3264-->
 - `operator.ts` — Store for the Operator's status, mode, agent and cap, with start, stop and polling actions <!--hash:7ecab682-->
-- `run.ts` — Store for the live run: node states, events, logs, costs, pending inputs and write approvals <!--hash:fe55185c-->
+- `run.ts` — Store for the live run: node states, events, logs, costs, pending inputs and write approvals <!--hash:f7b23f5f-->
 - `runpanel.ts` — Store for the run panel's selected tab and whether it is collapsed <!--hash:c2fb345a-->
 - `services.ts` — Zustand store caching the paid services catalog and its load and save state. <!--hash:e17c7b0e-->
 - `shell.ts` — Zustand store and types for shell handoffs, their states, open windows and the device unlock token. <!--hash:c0fab3ba-->
+- `superStatus.ts` — Shared store that polls the super-operator's status once per page for every component that follows it. <!--hash:59699b60-->
 - `tickets.ts` — Zustand store for the support tickets list, with refresh and a GitHub sync that still loads on failure. <!--hash:755c76bf-->
 - `toasts.ts` — Zustand store for transient toast messages that dismiss themselves after four seconds. <!--hash:0c18ddf8-->
 - `windows.ts` — Zustand store tracking which floating windows are open: Display nodes, tickets and leftover storage. <!--hash:5cd8cfe1-->
@@ -1136,7 +1154,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DisplayButton.test.tsx` — Tests the phone Display button: hidden without a Display node, direct open or a picker for several. <!--hash:6ccf4e2b-->
 - `DisplayWindow.test.tsx` — Tests Display windows that show a Display node's last markdown output and update as runs finish. <!--hash:698715df-->
 - `Files.test.tsx` — Tests the handed-files list in the top bar and the files the Operator hands over. <!--hash:bb679354-->
-- `FloatingWindow.test.tsx` — Tests the draggable floating window: close button, header dragging and extra class names. <!--hash:9a936fc6-->
+- `FloatingWindow.test.tsx` — Tests the draggable floating window: close button, header dragging and extra class names. <!--hash:4fc901eb-->
 - `GitHubDialog.test.tsx` — Tests the GitHub settings panel: repo status, token-set display and configure or forget actions. <!--hash:8881d14f-->
 - `HistoryTab.test.tsx` — Tests the run history tab: run rows, cost display, spend limits and attaching a past run. <!--hash:e9673153-->
 - `HtmlFrame.test.tsx` — Tests the sandboxed HTML frame: scripts-only sandbox, srcdoc content and the injected content security policy. <!--hash:70482e78-->
@@ -1151,21 +1169,21 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `LocalServicesSection.test.tsx` — Tests the local services settings section: adding, editing and deleting local services and keys. <!--hash:fc1a5501-->
 - `LoginNeeded.test.tsx` — Tests the sign-in prompt panel shown when the owner is not signed in. <!--hash:3b706ec7-->
 - `Markdown.test.tsx` — Tests markdown rendering: raw HTML and scripts are dropped and only safe links are kept. <!--hash:a5e8228c-->
-- `ModelDetails.test.tsx` — Tests the model details panel: price fields, settings-window link and saving a model. <!--hash:d57f0a5e-->
-- `ModelsTab.test.tsx` — Tests the models settings tab: providers, models, keys, moves and reload actions. <!--hash:e78753c9-->
+- `ModelDetails.test.tsx` — Tests the model details panel: price fields, settings-window link and saving a model. <!--hash:3dfe9919-->
+- `ModelsTab.test.tsx` — Tests the models settings tab: providers, models, keys, moves and reload actions. <!--hash:0bacdf0f-->
 - `NodeNotices.test.tsx` — Tests node notices: library version mismatches, missing secrets and the retype action. <!--hash:d008e3ab-->
-- `OperatorBody.test.tsx` — Tests the Operator node body: its status, notes about keys and OS user, and start controls. <!--hash:730cd464-->
+- `OperatorBody.test.tsx` — Tests the Operator node body: its status, notes about keys and OS user, and start controls. <!--hash:3f00e074-->
 - `PackagesTab.test.tsx` — Tests the packages settings tab: built package versions, archives and instance add or delete. <!--hash:38d446c3-->
-- `PhoneView.test.tsx` — Tests the phone view: footer, Operator status, terminal pane and storage on a phone layout. <!--hash:e06c1af8-->
+- `PhoneView.test.tsx` — Tests the phone view: footer, Operator status, terminal pane and storage on a phone layout. <!--hash:cc64ed7e-->
 - `PickerWindow.test.tsx` — Tests the picker window that asks the owner to choose among options for a waiting node. <!--hash:4de592bb-->
-- `Proposals.test.tsx` — Tests the proposals panel: approving or rejecting proposed library changes and waiting tests. <!--hash:35eb2bb6-->
+- `Proposals.test.tsx` — Tests the proposals panel: approving or rejecting proposed library changes and waiting tests. <!--hash:b3f831e7-->
 - `Recorder.test.tsx` — Tests the phone voice recorder: microphone capture, MIME type choice and error handling. <!--hash:3e8cbca3-->
 - `Replies.test.tsx` — Tests the phone replies view: Operator replies over the socket and spoken playback. <!--hash:a9439634-->
 - `RoutineDialog.test.tsx` — Tests the routine settings panel: saving the routine id and token and never showing the token again. <!--hash:76933f92-->
 - `RunPanel.test.tsx` — Tests the run panel's apply button, enabled only when the canvas graph is newer than the run snapshot. <!--hash:2f5ffbde-->
 - `RunValue.test.tsx` — Tests the run value card shown on a node, displaying its latest run outputs or nothing before a run. <!--hash:9363b472-->
 - `SaveToLibrary.test.tsx` — Tests the save-to-library dialog: creating a new library version from a node's code and config. <!--hash:6c407f9d-->
-- `SchemaForm.test.tsx` — Tests the form generated from a node's config schema, including the code editor and model choices. <!--hash:ce0b9703-->
+- `SchemaForm.test.tsx` — Tests the form generated from a node's config schema, including the code editor and model choices. <!--hash:2ee4faf8-->
 - `SecretFields.test.tsx` — Tests the secret fields for library nodes: showing which secrets are set and saving new values. <!--hash:95ad559c-->
 - `ServerEntries.test.tsx` — Tests the deploy server entries in settings: services and folders on a server and their edits. <!--hash:83c29ed0-->
 - `ServiceDetails.test.tsx` — Tests the service details panel: price, key status and the link to set a service price. <!--hash:9b072e2f-->
@@ -1174,13 +1192,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ShellWindow.test.tsx` — Tests the shell window: handoff list, command states and the unlock flow for shell handoffs. <!--hash:73078f55-->
 - `StorageSettings.test.tsx` — Tests the storage node settings: storage kind choices, folder paths and server options. <!--hash:4c458def-->
 - `StorageView.test.tsx` — Tests the storage view: listing workflow storage files, uploading and deleting them. <!--hash:a7b0c38b-->
-- `SuperOperator.test.tsx` — Tests the super-operator panel: starting and stopping operators, incidents and handed files. <!--hash:41f355c6-->
+- `SuperOperator.test.tsx` — Tests the super-operator panel: starting and stopping operators, incidents and handed files. <!--hash:b662cffa-->
 - `TelegramDialog.test.tsx` — Tests the Telegram settings panel: configuration status, pairing and forgetting the bot. <!--hash:93ef624f-->
 - `TerminalPane.test.tsx` — Tests the terminal pane that shows the Operator's terminal, its resizing and the no-user note. <!--hash:f7a734d7-->
 - `TestResults.test.tsx` — Tests the library test results view: expected versus actual outputs and reached hosts. <!--hash:4efd4271-->
 - `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9d8f0761-->
 - `ToolEdges.test.tsx` — Tests the timeline tab and how tool-connection edges are validated on the canvas. <!--hash:448e441d-->
-- `TopBar.test.tsx` — Tests the top bar buttons and the windows they open, with settings and related dialogs stubbed. <!--hash:3b78b34f-->
+- `TopBar.test.tsx` — Tests the top bar buttons and the windows they open, with settings and related dialogs stubbed. <!--hash:37ddd456-->
 - `WebhooksTab.test.tsx` — Tests the webhooks settings tab: webhook entries, rotation, destinations and opening runs. <!--hash:41014808-->
 - `WorkflowPicker.test.tsx` — Tests the workflow picker: listing workflows and the new, open, export, rename and delete actions. <!--hash:701c2195-->
 - `WriteApprovalDialog.test.tsx` — Tests the write approval dialog: showing pending file writes and sending the owner's decision. <!--hash:fbf85fa1-->
@@ -1197,11 +1215,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `operatorStore.test.ts` — Tests the Operator store: status loading, start and stop, mode limits and the OS user note. <!--hash:f8567c17-->
 - `phoneDisplays.test.tsx` — Tests which displays the phone view shows, and the phone top panel height. <!--hash:defc11e7-->
 - `prepareGestureModel.test.ts` — Tests the script that downloads and verifies the gesture model file, checking size and checksum. <!--hash:039c9489-->
-- `runStore.test.ts` — Tests the run store: applying run events, per-node cost totals and run status changes. <!--hash:152fac1f-->
+- `runStore.test.ts` — Tests the run store: applying run events, per-node cost totals and run status changes. <!--hash:dae9cb9e-->
 - `servicesStore.test.ts` — Tests the services store: loading the services catalog and recording load errors. <!--hash:0fc117b6-->
 - `serving.test.tsx` — Tests the app shell render with panels stubbed and the run and handed-file sockets mocked. <!--hash:15417b5f-->
 - `setup.ts` — Vitest setup: loads the jest-dom matchers and opens the file request gate for component tests. <!--hash:baf14c01-->
 - `speech.test.ts` — Tests splitting markdown into spoken sentences and pauses for code blocks and tables. <!--hash:174c9a04-->
+- `superStatus.test.ts` — Tests the shared super-operator status store: one timer, clean stop and dropped stale answers. <!--hash:b4fd0da3-->
 - `viteGestureWasm.test.ts` — Tests the Vite dev middleware that serves the gesture WASM files. <!--hash:ce79819e-->
 - `workflowActions.test.ts` — Tests workflow actions: create, import, open, export, rename, delete and opening runs. <!--hash:fb20eaeb-->
 - `workflowStore.test.ts` — Tests the workflow store: saving nodes and edges, grouping and ungrouping box nodes. <!--hash:175c98f3-->
@@ -1222,8 +1241,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:edbf9eac-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->
-- `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:07159878-->
-- `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:91f55f33-->
+- `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
+- `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
 
 ## workflows/
 
