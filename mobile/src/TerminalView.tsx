@@ -1,11 +1,11 @@
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import type { FromPage, ToPage } from '../terminal-web/terminal';
-import { toBase64 } from './base64';
+import { createOutbox, parsePageMessage } from './terminalBridge';
 import { connect, type Feed } from './terminalFeed';
 import { TERMINAL_HTML } from './terminalHtml';
 import { colors } from './theme';
+import { allowsNavigation } from './webNavigation';
 
 export type TerminalViewHandle = {
   /** Writes bytes to the session; does nothing unless the view has `input`. */
@@ -21,71 +21,33 @@ type Props = {
   input?: boolean;
   /** The visible rows as text, when they change (at most 4 times a second). */
   onScreen?: (lines: string[]) => void;
-  /** The server refused the socket for good (4403, 4404, 4409, 4423). */
+  /** The feed ended for good (4401 signed out, 4403, 4404, 4409, 4423). */
   onClosed?: (code: number) => void;
   ref?: Ref<TerminalViewHandle>;
 };
 
-type Item = ToPage | Uint8Array;
-
-/** Collects what goes to the page and delivers it as one injected script per animation frame;
- * output bytes queued in a row become one base64 chunk. */
-function outbox(inject: (script: string) => void) {
-  let items: Item[] = [];
-  let frame: number | null = null;
-  const flush = () => {
-    frame = null;
-    const msgs: ToPage[] = [];
-    let run: Uint8Array[] = [];
-    const endRun = () => {
-      if (!run.length) return;
-      const all = new Uint8Array(run.reduce((n, b) => n + b.length, 0));
-      run.reduce((at, b) => (all.set(b, at), at + b.length), 0);
-      msgs.push({ type: 'data', data: toBase64(all) });
-      run = [];
-    };
-    for (const item of items) {
-      if (item instanceof Uint8Array) run.push(item);
-      else {
-        endRun();
-        msgs.push(item);
-      }
-    }
-    endRun();
-    items = [];
-    if (msgs.length) inject(`${msgs.map((m) => `window.__teamaiTerminal(${JSON.stringify(m)})`).join(';')};true;`);
-  };
-  return {
-    push(item: Item) {
-      items.push(item);
-      if (frame === null) frame = requestAnimationFrame(flush);
-    },
-    dispose() {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-      items = [];
-    },
-  };
-}
+const frames = { request: (cb: () => void) => requestAnimationFrame(cb), cancel: (id: number) => cancelAnimationFrame(id) };
 
 /** A live terminal session drawn by xterm in a web view. The app owns the socket; the page only draws
  * and never sees the token, the device id or the unlock. Read-only unless `input` is set. */
 export function TerminalView({ path, unlock = false, input = false, onScreen, onClosed, ref }: Props) {
   const web = useRef<WebView>(null);
   const feed = useRef<Feed | null>(null);
-  // Bumped each time the page (re)loads and says it is ready; the socket follows the page.
+  // Bumped each time the page says it is ready; 0 while no page is loaded. The socket follows the page.
   const [page, setPage] = useState(0);
-  const latest = useRef({ onScreen, onClosed });
+  // A new key mounts a fresh web view (after the OS killed the old one's content process).
+  const [webKey, setWebKey] = useState(0);
+  const latest = useRef({ onScreen, onClosed, input });
   useLayoutEffect(() => {
-    latest.current = { onScreen, onClosed };
+    latest.current = { onScreen, onClosed, input };
   });
 
   useEffect(() => {
     if (page === 0) return;
-    const out = outbox((script) => web.current?.injectJavaScript(script));
+    const out = createOutbox((script) => web.current?.injectJavaScript(script), frames);
     out.push({ type: 'reset' }); // the page may still show an earlier socket's output
     const f = connect(
-      { path, unlock, input },
+      { path, unlock, input: () => latest.current.input },
       {
         onSize: (cols, rows) => out.push({ type: 'size', cols, rows }),
         onData: (bytes) => out.push(bytes),
@@ -99,29 +61,35 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
       out.dispose();
       if (feed.current === f) feed.current = null;
     };
-  }, [path, unlock, input, page]);
+  }, [path, unlock, page]);
 
   useImperativeHandle(ref, () => ({ send: (bytes: Uint8Array) => feed.current?.send(bytes) }), []);
 
   const onMessage = (e: WebViewMessageEvent) => {
-    let msg: FromPage;
-    try {
-      msg = JSON.parse(e.nativeEvent.data) as FromPage;
-    } catch {
-      return;
-    }
-    if (msg.type === 'ready') setPage((p) => p + 1);
-    else if (msg.type === 'screen' && Array.isArray(msg.lines)) latest.current.onScreen?.(msg.lines);
+    const msg = parsePageMessage(e.nativeEvent.data);
+    if (msg?.type === 'ready') setPage((p) => p + 1);
+    else if (msg?.type === 'screen') latest.current.onScreen?.(msg.lines);
+  };
+
+  // The page is gone: stop the feed and mount a new web view; its `ready` starts the feed again.
+  const restart = () => {
+    setPage(0);
+    setWebKey((k) => k + 1);
   };
 
   return (
     <WebView
+      key={webKey}
       ref={web}
       style={styles.web}
       source={{ html: TERMINAL_HTML, baseUrl: 'about:blank' }}
-      originWhitelist={['about:blank']}
-      onShouldStartLoadWithRequest={(req) => req.url === 'about:blank'}
+      // '*' so that every navigation reaches our check: a URL failing the whitelist would be handed
+      // to the system browser by react-native-webview instead of being refused.
+      originWhitelist={['*']}
+      onShouldStartLoadWithRequest={(req) => allowsNavigation(req.url)}
       onMessage={onMessage}
+      onContentProcessDidTerminate={restart}
+      onRenderProcessGone={restart}
       // No files, no cookies, no storage, no windows: the page needs none of them.
       allowFileAccess={false}
       allowFileAccessFromFileURLs={false}

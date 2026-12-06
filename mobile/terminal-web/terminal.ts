@@ -3,16 +3,9 @@
 // hands over the bytes. No token reaches this page and it makes no network request.
 // Bundled by scripts/build-terminal-html.mjs into src/terminalHtml.ts.
 import { Terminal } from '@xterm/xterm';
+import type { FromPage, ToPage } from '../src/terminalBridge';
+import { validSize } from '../src/terminalSize';
 import { colors } from '../src/theme';
-
-/** App -> page, delivered by `window.__teamaiTerminal(msg)` through injectJavaScript. */
-export type ToPage =
-  | { type: 'size'; cols: number; rows: number }
-  | { type: 'data'; data: string } // base64
-  | { type: 'reset' };
-
-/** Page -> app, through window.ReactNativeWebView.postMessage. */
-export type FromPage = { type: 'ready' } | { type: 'screen'; lines: string[] };
 
 declare global {
   interface Window {
@@ -114,7 +107,7 @@ function scheduleScreen(): void {
 window.__teamaiTerminal = (msg: ToPage): void => {
   switch (msg.type) {
     case 'size':
-      if (msg.cols > 0 && msg.rows > 0 && (msg.cols !== term.cols || msg.rows !== term.rows)) {
+      if (validSize(msg.cols, msg.rows) && (msg.cols !== term.cols || msg.rows !== term.rows)) {
         term.resize(msg.cols, msg.rows);
         fitWidth();
       }

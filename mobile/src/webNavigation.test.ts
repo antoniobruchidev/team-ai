@@ -1,0 +1,20 @@
+import { allowsNavigation } from './webNavigation';
+
+it('allows only the inline page itself', () => {
+  expect(allowsNavigation('about:blank')).toBe(true);
+});
+
+it.each([
+  'https://203.0.113.5/',
+  'http://127.0.0.1:7440/',
+  'about:blank#x',
+  'about:blankx',
+  'about:srcdoc',
+  'javascript:alert(1)',
+  'data:text/html,hi',
+  'file:///etc/passwd',
+  'intent://x',
+  '',
+])('refuses %p', (url) => {
+  expect(allowsNavigation(url)).toBe(false);
+});

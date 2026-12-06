@@ -1258,12 +1258,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/scripts/
 
-- `build-terminal-html.mjs` — Bundles the terminal page and xterm with esbuild into one offline HTML string in src/terminalHtml.ts, with a source hash. <!--hash:53b5d626-->
+- `build-terminal-html.mjs` — Bundles the terminal page and xterm with esbuild into one offline HTML string in src/terminalHtml.ts, with a source hash. <!--hash:5d1e82be-->
 
 ## mobile/src/
 
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
-- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:e4910201-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
 - `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
@@ -1283,14 +1283,20 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
-- `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, refusal codes, close, input and background. <!--hash:007b12d3-->
-- `terminalFeed.ts` — Terminal WebSocket owner: size frame and output bytes to handlers, backoff reconnects, final refusal codes, pauses in the background. <!--hash:6ce9b61f-->
-- `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:5180086b-->
-- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:454c14ac-->
+- `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcb3c08d-->
+- `terminalBridge.ts` — Terminal page message types, the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:0a9d3fb8-->
+- `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, refusal codes, close, input and background. <!--hash:8622ddc9-->
+- `terminalFeed.ts` — Terminal WebSocket owner: size and output to handlers, backoff reconnects, final codes ending the feed (sign-out to the gate), background pause. <!--hash:e5fa755f-->
+- `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:7bad9add-->
+- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:ba7351b5-->
+- `terminalSize.test.ts` — Tests which terminal sizes are accepted and refused. <!--hash:1b0455ac-->
+- `terminalSize.ts` — Checks a terminal size is whole columns and rows from 1 to 1000; shared by the feed and the terminal page. <!--hash:296b92bd-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — In-memory holder of the shell unlock token; never stored. <!--hash:14d1bf56-->
+- `webNavigation.test.ts` — Tests the terminal web view refuses every URL but its inline page. <!--hash:f050d122-->
+- `webNavigation.ts` — The terminal web view's navigation check: only its own inline page may load. <!--hash:aa7c75e1-->
 
 ## mobile/src/stores/
 
@@ -1308,7 +1314,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/terminal-web/
 
-- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows. <!--hash:cc7b4875-->
+- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows. <!--hash:220c7bca-->
 
 ## scripts/
 

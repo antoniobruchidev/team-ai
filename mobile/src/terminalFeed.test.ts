@@ -1,12 +1,24 @@
 import { AppState } from 'react-native';
 import { connect, type FeedHandlers } from './terminalFeed';
 
-jest.mock('./api', () => ({
-  socketUrl: (path: string, opts: { unlock?: boolean } = {}) => ({
-    url: `wss://100.64.0.1:7443${path}?token=tok${opts.unlock ? '&unlock=u' : ''}`,
-    headers: { 'User-Agent': 'TeamAI-App/1.0 (Android)' },
-  }),
-}));
+const mockUrl = { signedOut: false };
+jest.mock('./api', () => {
+  const actual = jest.requireActual('./api');
+  return {
+    ApiError: actual.ApiError,
+    socketUrl: (path: string, opts: { unlock?: boolean } = {}) => {
+      if (mockUrl.signedOut) throw new actual.ApiError(401, null, 'Not signed in');
+      return {
+        url: `wss://100.64.0.1:7443${path}?token=tok${opts.unlock ? '&unlock=u' : ''}`,
+        headers: { 'User-Agent': 'TeamAI-App/1.0 (Android)' },
+      };
+    },
+  };
+});
+jest.mock('./authSignal', () => ({ reportFailure: jest.fn() }));
+import { reportFailure } from './authSignal';
+import { gateOf } from './gate';
+const needsGate = (e: unknown) => gateOf(e) !== null;
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -66,6 +78,8 @@ function recorder() {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  mockUrl.signedOut = false;
+  (reportFailure as jest.Mock).mockClear();
   FakeSocket.all = [];
   (global as { WebSocket: unknown }).WebSocket = FakeSocket;
   (AppState as { currentState: string }).currentState = 'active';
@@ -168,7 +182,7 @@ it('starts the backoff over once a reconnected socket delivers a frame', () => {
   feed.close();
 });
 
-it.each([4403, 4404, 4409, 4423])('calls onClosed(%i) and does not reconnect', (code) => {
+it.each([4401, 4403, 4404, 4409, 4423])('calls onClosed(%i) and does not reconnect', (code) => {
   const { log, handlers } = recorder();
   connect({ path: '/ws/operator/demo/terminal' }, handlers);
   last().open();
@@ -264,4 +278,80 @@ it('stays closed after a refusal even when the app returns to the foreground', (
   appListener!('background');
   appListener!('active');
   expect(FakeSocket.all).toHaveLength(1);
+});
+
+it('ignores a size that is not whole numbers from 1 to 1000', () => {
+  const { log, handlers } = recorder();
+  const feed = connect({ path: '/ws/operator/demo/terminal' }, handlers);
+  last().open();
+  for (const size of [[0, 24], [80, 1001], [80.5, 24], ['80', 24], [80], [80, 24, 1], null]) {
+    last().text(JSON.stringify({ size }));
+  }
+  last().text(JSON.stringify({ size: [80, 24] }));
+  expect(log).toEqual([['size', 80, 24]]);
+  feed.close();
+});
+
+it('reads input when sending, so it can change without a new socket', () => {
+  const { handlers } = recorder();
+  let input = false;
+  const feed = connect({ path: '/ws/shell/abc/terminal', input: () => input }, handlers);
+  last().open();
+  feed.send(Uint8Array.of(1));
+  input = true;
+  feed.send(Uint8Array.of(2));
+  expect(last().sent).toEqual([Uint8Array.of(2)]);
+  expect(FakeSocket.all).toHaveLength(1);
+  feed.close();
+});
+
+describe('signed out or refused device', () => {
+  it('ends with 4401 and sends the app back through the gate when there is no session', () => {
+    mockUrl.signedOut = true;
+    const { log, handlers } = recorder();
+    expect(() => connect({ path: '/ws/operator/demo/terminal' }, handlers)).not.toThrow();
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(log).toEqual([['closed', 4401]]);
+    expect(reportFailure).toHaveBeenCalledTimes(1);
+    expect(needsGate((reportFailure as jest.Mock).mock.calls[0][0])).toBe(true);
+  });
+
+  it('ends with 4401 when the session is gone by the time a retry fires', () => {
+    const { log, handlers } = recorder();
+    connect({ path: '/ws/operator/demo/terminal' }, handlers);
+    last().drop(1006);
+    mockUrl.signedOut = true;
+    expect(() => jest.advanceTimersByTime(1000)).not.toThrow();
+    expect(log).toEqual([['closed', 4401]]);
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(removeApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends with 4401 when the socket cannot be created', () => {
+    (global as { WebSocket: unknown }).WebSocket = class {
+      constructor() {
+        throw new Error('bad url');
+      }
+    };
+    const { log, handlers } = recorder();
+    expect(() => connect({ path: '/ws/operator/demo/terminal' }, handlers)).not.toThrow();
+    expect(log).toEqual([['closed', 4401]]);
+  });
+
+  it.each([4401, 4409])('reports a server close %i to the gate', (code) => {
+    const { handlers } = recorder();
+    connect({ path: '/ws/operator/demo/terminal' }, handlers);
+    last().drop(code);
+    expect(reportFailure).toHaveBeenCalledTimes(1);
+    expect(needsGate((reportFailure as jest.Mock).mock.calls[0][0])).toBe(true);
+  });
+
+  it.each([4403, 4404, 4423, 1006])('does not report close %i to the gate', (code) => {
+    const { handlers } = recorder();
+    const feed = connect({ path: '/ws/operator/demo/terminal' }, handlers);
+    last().drop(code);
+    expect(reportFailure).not.toHaveBeenCalled();
+    feed.close();
+  });
 });
