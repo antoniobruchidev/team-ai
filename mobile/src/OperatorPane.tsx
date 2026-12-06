@@ -6,13 +6,24 @@ import { paneState, shownMenu } from '@/operatorPane';
 import { useOperator } from '@/stores/operator';
 import { colors } from '@/theme';
 import { TerminalView } from '@/TerminalView';
+import { ReviewSheet } from '@/voice/ReviewSheet';
 
 const UNLOCK_MS = 1500;
 const sameMenu = (a: MenuChoice[] | null, b: MenuChoice[] | null) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The chosen workflow's Operator: its terminal, read-only, with a button per menu choice.
- * Mount it with `key={slug}` so a switch gives a fresh terminal. */
+/** The chosen workflow's Operator: its terminal, read-only, with a button per menu choice, and the
+ * voice text under review over its lower part (in every state: a gesture command works with the
+ * Operator stopped). Mount it with `key={slug}` so a switch gives a fresh terminal. */
 export function OperatorPane({ slug }: { slug: string | null }) {
+  return (
+    <View style={styles.fill}>
+      <OperatorBody slug={slug} />
+      <ReviewSheet kind="operator" />
+    </View>
+  );
+}
+
+function OperatorBody({ slug }: { slug: string | null }) {
   const { running, loaded, hasMenus, error, start } = useOperator(slug);
   const [menu, setMenu] = useState<MenuChoice[] | null>(null);
   const [answered, setAnswered] = useState<MenuChoice[] | null>(null);

@@ -10,13 +10,16 @@
       "supportsTablet": false,
       "bundleIdentifier": "dev.teamai.app",
       "infoPlist": {
-        "NSCameraUsageDescription": "TeamAI uses the camera to scan the Connect phone code."
+        "NSCameraUsageDescription": "TeamAI uses the camera to scan the Connect phone code.",
+        "NSMicrophoneUsageDescription": "TeamAI records your voice messages for the Operator.",
+        "NSSpeechRecognitionUsageDescription": "TeamAI can turn your voice into text on this phone."
       }
     },
     "android": {
       "package": "dev.teamai.app",
       "permissions": [
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
@@ -25,8 +28,28 @@
         "expo-camera",
         {
           "cameraPermission": "TeamAI uses the camera to scan the Connect phone code.",
-          "microphonePermission": false,
-          "recordAudioAndroid": false
+          "microphonePermission": "TeamAI records your voice messages for the Operator.",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "TeamAI records your voice messages for the Operator.",
+          "recordAudioAndroid": true,
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "TeamAI records your voice messages for the Operator.",
+          "speechRecognitionPermission": "TeamAI can turn your voice into text on this phone.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.tts"
+          ]
         }
       ]
     ]

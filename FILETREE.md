@@ -1239,17 +1239,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/
 
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, router plugin. <!--hash:a35b52d3-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, camera, microphone and speech permissions, router, camera, audio and speech plugins. <!--hash:adb051fe-->
 - `eas.json` — EAS build config with one internal preview profile (Android APK). <!--hash:30ef2519-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:e04859e9-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:e742a41c-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
 
 ## mobile/app/
 
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:b1ff341c-->
 - `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
-- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:319efff5-->
+- `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:fd694daa-->
 - `proposals.tsx` — Placeholder Proposals screen. <!--hash:2f586f52-->
 - `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
@@ -1263,7 +1263,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/
 
 - `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc; a tap posts the key. <!--hash:3fb4f39d-->
-- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal and menu choice buttons. <!--hash:b3d2258d-->
+- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:b11ca551-->
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
@@ -1313,6 +1313,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:e2326bfc-->
 - `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:e617b6e2-->
 - `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:bca0e2bd-->
+- `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:6e644262-->
+- `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, and the phone's recognition language. <!--hash:587f49c8-->
 - `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:fd414ecb-->
 - `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:aee70882-->
 - `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:3cb8951d-->
@@ -1320,6 +1322,18 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
 - `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:18a23f7a-->
 - `workflows.ts` — Workflow list and the chosen workflow, remembered across launches in secure storage. <!--hash:e42796cb-->
+
+## mobile/src/voice/
+
+- `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:7901960e-->
+- `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:9d99201c-->
+- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:dac36385-->
+- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:2d16739d-->
+- `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:71d09a71-->
+- `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:d6c3dda5-->
+- `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:0d34b5aa-->
+- `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:6f9726f0-->
+- `voice.ts` — The app's single voice flow wired to the recorder, transcribers, API and shell unlock, with its React hook. <!--hash:c2b452f9-->
 
 ## mobile/terminal-web/
 
