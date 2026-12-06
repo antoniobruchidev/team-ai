@@ -206,7 +206,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
-- `voice.py` — Routes that turn a voice clip into a command for a running Operator and send it key presses. <!--hash:b4b629a7-->
+- `voice.py` — Routes that turn a voice clip into a command for a running Operator and send it key presses. <!--hash:0c8baab0-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
 - `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:3a30f417-->
 - `ws.py` — WebSocket that streams a run's events to a client, answers pings, and limits operators to their own runs. <!--hash:03597832-->
@@ -543,7 +543,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
-- `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:4bf41b60-->
+- `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:f97b1449-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
 - `test_workflow_revision.py` — Tests workflow revision numbering, where a stale save gets a conflict and legacy files read as revision zero. <!--hash:ea407bb3-->
 - `test_workflows_api.py` — Tests the workflows API: node type listing, port validation, create and delete, and models endpoint. <!--hash:aa50b7e6-->

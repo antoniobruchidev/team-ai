@@ -739,3 +739,56 @@ def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, proc):
         gate.set()
         t2.join(10)
     assert out["dictation"].status_code == 200
+
+
+def test_transcribe_returns_the_text_and_sends_nothing(client, proc):
+    client.app.state.transcriber = FakeTranscriber("ciao mondo")
+    r = client.post("/api/voice/transcribe", files=_clip())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "ciao mondo"}
+    assert proc.writes == []
+    assert client.app.state.voice_busy == set()
+
+
+def test_transcribe_works_with_no_operator_running(client):
+    client.app.state.transcriber = FakeTranscriber("ciao")
+    r = client.post("/api/voice/transcribe", files=_clip())
+    assert r.status_code == 200 and r.json() == {"text": "ciao"}
+
+
+def test_transcribe_is_owner_only(client, operator):
+    client.app.state.transcriber = FakeTranscriber()
+    assert operator.post("/api/voice/transcribe", files=_clip()).status_code == 403
+
+
+def test_transcribe_refuses_a_second_clip_while_one_runs(client):
+    gate, entered = threading.Event(), threading.Event()
+    client.app.state.transcriber = FakeTranscriber(gate=gate, entered=entered)
+    first = {}
+    t = threading.Thread(target=lambda: first.update(r=client.post("/api/voice/transcribe", files=_clip())))
+    t.start()
+    try:
+        assert entered.wait(10)
+        r = client.post("/api/voice/transcribe", files=_clip())
+        assert r.status_code == 409 and r.json()["detail"] == "a clip is already being transcribed"
+    finally:
+        gate.set()
+        t.join(10)
+    assert first["r"].status_code == 200
+
+
+def test_transcribe_keeps_the_limits(client):
+    client.app.state.transcriber = FakeTranscriber()
+    assert client.post("/api/voice/transcribe", files=_clip(size=10 * 1024 * 1024 + 1)).status_code == 413
+    assert client.post("/api/voice/transcribe", files=_clip(name="a.txt", kind="text/plain")).status_code == 415
+    assert client.post("/api/voice/transcribe", files={"other": ("a.webm", b"x", "audio/webm")}).status_code == 422
+    assert not client.app.state.transcriber.paths
+    assert list(_voice_dir(client).iterdir()) == []
+
+
+def test_transcribe_deletes_the_clip_file_on_failure(client):
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError("transcriber failed: x"))
+    assert client.post("/api/voice/transcribe", files=_clip()).status_code == 502
+    assert list(_voice_dir(client).iterdir()) == []
+    client.app.state.transcriber = FakeTranscriber("ok")
+    assert client.post("/api/voice/transcribe", files=_clip()).status_code == 200
