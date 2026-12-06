@@ -151,6 +151,13 @@ export function viewerFor(kind: HandedFile['kind'], mime: string | null): Viewer
 
 export const TEXT_MAX = 2 * 1024 * 1024;
 
+/** The backend's cap on a handed file: FILE_MAX in backend/app/operator/handed.py. */
+export const HANDED_FILE_MAX = 2 * 1024 * 1024;
+
+/** The most bytes fetched for a file of this kind: text kinds are drawn only up to TEXT_MAX; an image
+ * may be as large as the backend lets a handed file be. */
+export const byteLimit = (kind: HandedFile['kind']): number => (kind === 'image' ? HANDED_FILE_MAX : TEXT_MAX);
+
 /** Text kinds over 2 MB are not drawn on the phone. */
 export const tooLarge = (kind: HandedFile['kind'], size: number): boolean => kind !== 'image' && size > TEXT_MAX;
 
@@ -163,20 +170,57 @@ export function sizeText(bytes: number): string {
 const CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ` +
   `img-src data:; font-src data:; base-uri 'none'; form-action 'none'">` +
-  `<meta http-equiv="x-dns-prefetch-control" content="off">`;
+  `<meta http-equiv="x-dns-prefetch-control" content="off">` +
+  `<meta charset="utf-8">` +
+  `<meta name="viewport" content="width=device-width, initial-scale=1">`;
 
 export const SAFE_HTML_LINE = 'Shown without scripts or network';
 
-/** The page with our policy as the first thing the parser sees (after a leading doctype only), and every
- * `<link`, `<meta` and `<base` of the page itself turned into text: the policy does not govern preconnect or
- * dns-prefetch links, and a refresh meta is a navigation. Nothing then loads from the network and no script
- * runs. The web view's JavaScript switch is the real control for script. */
+const OPENING = /<(link|meta|base)(?=[\s/>])/gi;
+
+/** The page without its link, meta and base tags, each removed up to its closing `>` (a quoted value may
+ * hold `>`; any quote is taken as opening one, which can only make a removal longer than the parser's tag).
+ * One pass, linear in the page: an unterminated tag stops the removal and is left for `withCsp` to turn into
+ * text, as is any new opening that a removal joined together. */
+function withoutTags(html: string): string {
+  const re = new RegExp(OPENING.source, 'gi');
+  const out: string[] = [];
+  let kept = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    let j = m.index + m[0].length;
+    let quote: string | null = null;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') break;
+    }
+    if (j >= html.length) break;
+    out.push(html.slice(kept, m.index));
+    kept = j + 1;
+    re.lastIndex = kept;
+  }
+  out.push(html.slice(kept));
+  return out.join('');
+}
+
+/** The page with our policy, charset and viewport first (after a leading doctype only), and every
+ * `<link`, `<meta` and `<base` of the page itself removed: the policy does not govern preconnect or
+ * dns-prefetch links, and a refresh meta is a navigation. Whatever opening is left (unterminated, or joined
+ * by a removal) becomes text. Nothing then loads from the network and no script runs. The web view's
+ * JavaScript switch is the real control for script. */
 export function withCsp(html: string): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   const at = doctype ? doctype[0].length : 0;
-  const rest = html.slice(at).replace(/<(link|meta|base)(?=[\s/>])/gi, '&lt;$1');
+  const rest = withoutTags(html.slice(at)).replace(OPENING, '&lt;$1');
   return html.slice(0, at) + CSP + rest;
 }
+
+/** Reads are numbered as they are made: an answer is applied only when its read was made after the one
+ * applied last, so a slow older answer never overwrites a newer state. */
+export const isNewerRead = (seq: number, applied: number | null): boolean => applied === null || seq > applied;
 
 /** A route parameter used in an API or socket path: only what the backend issues (workflow slugs are
  * lowercase letters, digits and hyphens; file and command ids are lowercase hex). Never `.`, `/`, `%`

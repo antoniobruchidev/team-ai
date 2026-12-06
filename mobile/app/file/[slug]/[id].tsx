@@ -6,7 +6,7 @@ import { WebView } from 'react-native-webview';
 import { api, ApiError, apiRaw } from '@/api';
 import { reportFailure } from '@/authSignal';
 import { toBase64 } from '@/base64';
-import { SAFE_HTML_LINE, TEXT_MAX, safeParam, sizeText, tooLarge, viewerFor, withCsp, type HandedFile, type Viewer } from '@/handed';
+import { SAFE_HTML_LINE, byteLimit, safeParam, sizeText, tooLarge, viewerFor, withCsp, type HandedFile, type Viewer } from '@/handed';
 import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
 import { colors } from '@/theme';
@@ -49,7 +49,7 @@ export default function FileScreen() {
         if (tooLarge(entry.kind, entry.size)) return setShown({ status: 'large', size: entry.size });
         let res: Response;
         try {
-          res = await apiRaw(`${base}/${id}`, { maxBytes: TEXT_MAX });
+          res = await apiRaw(`${base}/${id}`, { maxBytes: byteLimit(entry.kind) });
         } catch (e) {
           if (e instanceof ApiError && e.code === 'too_large') {
             if (live) setShown({ status: 'large', size: entry.size });

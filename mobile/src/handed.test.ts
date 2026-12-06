@@ -5,6 +5,9 @@ import {
   keepKnown,
   safeParam,
   SAFE_HTML_LINE,
+  HANDED_FILE_MAX,
+  byteLimit,
+  isNewerRead,
   keyBytes,
   merged,
   shellView,
@@ -164,48 +167,92 @@ describe('tooLarge and sizeText', () => {
 });
 
 describe('withCsp', () => {
-  const META = /^<meta http-equiv="Content-Security-Policy" content="default-src 'none'; [^"]*"><meta http-equiv="x-dns-prefetch-control" content="off">/;
-  it('puts the policy first, with no script and no network', () => {
+  const HEAD =
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">` +
+    '<meta http-equiv="x-dns-prefetch-control" content="off">' +
+    '<meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  const page = (html: string) => withCsp(html).replace(HEAD, '');
+  const live = /<(link|meta|base)(?=[\s/>])/i;
+
+  it('puts our policy, charset and viewport first, with no script and no network', () => {
     const out = withCsp('<p>hi</p>');
-    expect(out).toMatch(META);
-    expect(out).toContain("default-src 'none'");
+    expect(out).toBe(HEAD + '<p>hi</p>');
     expect(out).not.toContain('script-src');
-    expect(out).toContain("base-uri 'none'");
-    expect(out).toContain("form-action 'none'");
-    expect(out.endsWith('<p>hi</p>')).toBe(true);
   });
   it('keeps a leading doctype first', () => {
-    const out = withCsp('  <!DOCTYPE html><p>x</p>');
-    expect(out.startsWith('  <!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(withCsp('  <!DOCTYPE html><p>x</p>')).toBe('  <!DOCTYPE html>' + HEAD + '<p>x</p>');
   });
-  it('turns every link, meta and base of the page into text', () => {
-    const page = [
+  it('removes every link, meta and base of the page, whatever their spelling', () => {
+    const cases = [
       '<LINK rel=preconnect href="https://203.0.113.5/">',
       '<link rel="dns-prefetch" href="//203.0.113.5">',
       '<meta http-equiv=refresh content="0;url=https://203.0.113.5/">',
       '<meta http-equiv="&#114;efresh" content="0;url=https://203.0.113.5/">',
       '<base href="https://203.0.113.5/">',
       '<Meta/>',
-    ].join('\n');
-    const out = withCsp(page);
-    const rest = out.replace(META, '');
-    expect(rest).not.toMatch(/<(link|meta|base)(?=[\s/>])/i);
-    expect(rest).toContain('&lt;LINK rel=preconnect');
-    expect(rest).toContain('&lt;meta http-equiv=refresh');
-    expect(rest).toContain('&lt;meta http-equiv="&#114;efresh"');
-    expect(rest).toContain('&lt;base href=');
+      '<meta\nhttp-equiv=refresh content="0;url=https://203.0.113.5/">',
+      '<meta\thttp-equiv=refresh content="0;url=https://203.0.113.5/">',
+      '<meta/http-equiv=refresh content="0;url=https://203.0.113.5/">',
+      '<svg><link href="https://203.0.113.5/"></svg>',
+    ];
+    for (const c of cases) {
+      const out = page(`<p>a</p>${c}<p>b</p>`);
+      expect(out).not.toMatch(live);
+      expect(out).not.toContain('203.0.113.5');
+    }
   });
-  it("neutralises a page's own head and policy, keeping only ours", () => {
-    const out = withCsp('<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><title>t</title></head><body>b</body></html>');
-    expect(out.match(/<meta /gi)).toHaveLength(2);
-    expect(out).toContain('<head>&lt;meta http-equiv="Content-Security-Policy" content="default-src *">');
+  it('removes a whole tag even with > inside a quoted value', () => {
+    const out = page('<meta content="a>b" http-equiv=refresh><p>x</p>');
+    expect(out).toBe('<p>x</p>');
+    expect(page("<meta content='a>b' http-equiv=refresh><p>x</p>")).toBe('<p>x</p>');
+  });
+  it('leaves no live tag when removing one joins the text around it', () => {
+    const out = page('<<meta x>meta http-equiv=refresh content="0;url=https://203.0.113.5/">');
+    expect(out).not.toMatch(live);
+  });
+  it('leaves an unterminated tag at the end as text, not live', () => {
+    const out = page('<p>x</p><meta http-equiv=refresh content="0;url=https://203.0.113.5/"');
+    expect(out).not.toMatch(live);
+    expect(page('<p>x</p><meta content="a>b')).not.toMatch(live);
+  });
+  it('stays fast on a page full of unterminated openings', () => {
+    const doc = '<meta "'.repeat(100_000);
+    const t = Date.now();
+    expect(page(doc)).not.toMatch(live);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+  it('shows no stray text for a normal head', () => {
+    const out = page(
+      '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src *">' +
+        '<link rel="stylesheet" href="x.css"><title>t</title><style>p{color:red}</style></head><body><p>b</p></body></html>',
+    );
+    expect(out).toBe('<html><head><title>t</title><style>p{color:red}</style></head><body><p>b</p></body></html>');
+    expect(out).not.toContain('&lt;');
   });
   it('leaves ordinary content alone', () => {
-    const page = '<h1>Title</h1><table><tr><td style="color:red">1</td></tr></table><img src="data:image/png;base64,AAAA"><p>metadata <linker> <basement></p>';
-    expect(withCsp(page).replace(META, '')).toBe(page);
+    const doc = '<h1>Title</h1><table><tr><td style="color:red">1</td></tr></table><img src="data:image/png;base64,AAAA"><p>metadata <linker> <basement></p>';
+    expect(page(doc)).toBe(doc);
   });
   it('says what the viewer does', () => {
     expect(SAFE_HTML_LINE).toBe('Shown without scripts or network');
+  });
+});
+
+describe('byteLimit', () => {
+  it('caps text kinds at TEXT_MAX and images at the backend cap on a handed file', () => {
+    expect(HANDED_FILE_MAX).toBe(2 * 1024 * 1024);
+    for (const k of ['md', 'text', 'html'] as const) expect(byteLimit(k)).toBe(TEXT_MAX);
+    expect(byteLimit('image')).toBe(HANDED_FILE_MAX);
+  });
+});
+
+describe('isNewerRead', () => {
+  it('applies a read only when it was made after the one applied', () => {
+    expect(isNewerRead(1, null)).toBe(true);
+    expect(isNewerRead(3, 2)).toBe(true);
+    expect(isNewerRead(2, 3)).toBe(false);
+    expect(isNewerRead(3, 3)).toBe(false);
   });
 });
 

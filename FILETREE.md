@@ -1260,11 +1260,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/file/[slug]/
 
-- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off and no navigation. <!--hash:766d60eb-->
+- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off and no navigation. <!--hash:ef259848-->
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:87fa473f-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:be2b74bf-->
 
 ## mobile/scripts/
 
@@ -1290,8 +1290,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
-- `handed.test.ts` — Tests the merged list, safe parameters, kept rows, key bytes, UTF-8, viewer choice, size limit, HTML neutralising and shell screen states. <!--hash:47351e8a-->
-- `handed.ts` — Pure decisions for handed files and commands: merged list, safe route parameters, key bytes, viewer kind, HTML policy and shell screen states. <!--hash:cdd08673-->
+- `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML tag stripping, read order and shell screen states. <!--hash:94975e7a-->
+- `handed.ts` — Pure decisions for handed files and commands: merged list, safe parameters, byte limits, key bytes, viewer kind, HTML tag stripping, read order, shell states. <!--hash:9ec71934-->
 - `keyboardBehavior.test.ts` — Tests for the keyboard behaviour choice on each platform. <!--hash:e3eb6b17-->
 - `keyboardBehavior.ts` — Picks how the unlock sheet makes room for the keyboard on iPhone and Android. <!--hash:2a7eae0f-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->

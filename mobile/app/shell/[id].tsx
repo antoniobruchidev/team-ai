@@ -4,7 +4,7 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, ApiError } from '@/api';
 import { reportFailure } from '@/authSignal';
-import { KEY_ROW, keyBytes, safeParam, shellView, utf8, type Handoff, type KeyName } from '@/handed';
+import { KEY_ROW, isNewerRead, keyBytes, safeParam, shellView, utf8, type Handoff, type KeyName } from '@/handed';
 import { keyboardBehavior } from '@/keyboardBehavior';
 import { latest } from '@/latest';
 import { startPolling } from '@/polling';
@@ -64,6 +64,10 @@ export default function ShellScreen() {
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const term = useRef<TerminalViewHandle>(null);
   const ticket = useRef(latest()).current;
+  // Reads of the command and its state are numbered as made; only an answer newer than the applied one counts.
+  const readSeq = useRef(0);
+  const appliedSeq = useRef<number | null>(null);
+  const mounted = useRef(true);
 
   const view = shellView({ held, state: detail?.state ?? null, closedCode: bad ? 4404 : closed, ran, ready, sinceRun });
 
@@ -81,8 +85,10 @@ export default function ShellScreen() {
     if (held && !bad) setAsked(true);
   }, [held, bad]);
 
-  /** The state when a read made at `made` answered. */
-  const took = useCallback((h: Handoff, made: number) => {
+  /** The state from read number `seq`, made at `made`, unless a newer read was applied already. */
+  const took = useCallback((h: Handoff, seq: number, made: number) => {
+    if (!isNewerRead(seq, appliedSeq.current)) return;
+    appliedSeq.current = seq;
     setDetail((d) => (d && d.id === h.id ? { ...d, state: h.state, exit: h.exit } : d));
     setSinceRun(ranAt.current === null ? null : made - ranAt.current);
   }, []);
@@ -90,14 +96,15 @@ export default function ShellScreen() {
   /** Reads the state without the unlock: watching must not keep the unlock alive. */
   const readState = useCallback(async (): Promise<Handoff | null> => {
     if (bad) return null;
+    const seq = ++readSeq.current;
     const made = Date.now();
     try {
       const h = await api<Handoff>(path);
-      took(h, made);
+      if (mounted.current) took(h, seq, made);
       return h;
     } catch (e) {
       reportFailure(e);
-      if (isGone(e)) setClosed(4404);
+      if (isGone(e) && mounted.current) setClosed(4404);
       return null;
     }
   }, [bad, path, took]);
@@ -109,6 +116,7 @@ export default function ShellScreen() {
       return;
     }
     const current = ticket();
+    const seq = ++readSeq.current;
     const made = Date.now();
     api<Handoff>(path, { unlock: true }).then(
       (h) => {
@@ -118,8 +126,11 @@ export default function ShellScreen() {
           lapsed();
           return;
         }
-        setDetail(h);
-        setSinceRun(ranAt.current === null ? null : made - ranAt.current);
+        // The text is always taken; the state only when no newer read was applied.
+        const newest = isNewerRead(seq, appliedSeq.current);
+        if (newest) appliedSeq.current = seq;
+        setDetail((d) => (newest || !d ? h : { ...h, state: d.state, exit: d.exit }));
+        if (newest) setSinceRun(ranAt.current === null ? null : made - ranAt.current);
         setError('');
       },
       (e) => {
@@ -148,9 +159,13 @@ export default function ShellScreen() {
     setSession((n) => n + 1);
   }, [closed, held]);
 
-  useEffect(() => () => {
-    if (settle.current) clearTimeout(settle.current);
-    if (burst.current) clearInterval(burst.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (settle.current) clearTimeout(settle.current);
+      if (burst.current) clearInterval(burst.current);
+    };
   }, []);
 
   const onClosed = (code: number) => {
@@ -177,12 +192,14 @@ export default function ShellScreen() {
     if (ranOnce.current || !view.runEnabled) return;
     ranOnce.current = true;
     const now = await readState();
+    if (!mounted.current) return; // left meanwhile: nothing is sent and nothing started
     if (now?.state !== 'waiting') {
       // Changed meanwhile (the state now shows), or could not be checked: nothing is sent.
       if (!now) setError('Could not check the command: try Run again.');
       ranOnce.current = false;
       return;
     }
+    setError('');
     ranAt.current = Date.now();
     setSinceRun(null);
     setRan(true);
