@@ -3,7 +3,7 @@
 Date: 2026-12-06. Status: draft for the owner's review.
 
 Lines marked **(owner)** are what the owner said. Lines marked **(my call)** were decided by the
-writer and are open to change. Section 11 lists the decisions only the owner can make.
+writer and are open to change. Section 11 records what the owner decided on the open points.
 
 ## 1. Intent
 
@@ -38,8 +38,8 @@ over Tailscale.
 
 ## 4. Anti-goals
 
-- The app must never weaken a rule the backend enforces today without the owner deciding it (see
-  section 11, the super-operator from the phone).
+- The app must never weaken a rule the backend enforces today beyond what the owner decided in
+  11.2.
 - No audio or text leaves the tailnet, except when the owner picks the phone's built-in
   recognition, which may use the phone maker's service.
 - No secret in the app's code or in the repository: the token is typed or scanned at sign-in and kept
@@ -49,7 +49,7 @@ over Tailscale.
 
 - **Expo (React Native) with Expo Router, TypeScript** **(my call)**: the same stack as Eyeball's
   phone app (Expo 57), which the owner already builds and installs.
-- The app lives in `mobile/` in this repository **(my call, see 11.3)**.
+- The app lives in `mobile/` in this repository, which is private **(owner, 11.3)**.
 - It talks only to the TeamAI backend the owner already runs (port 7440 behind `tailscale serve`).
   It never calls another service itself **(my call, see section 8)**.
 - Tests: Jest for logic and stores, as in Eyeball's app. What is seen on the phone is checked by the
@@ -78,7 +78,7 @@ polled as the web's shared status store does.
 
 - Top 85% of the height below the bar: the Operator's pane. Bottom 15%: one round red record
   button **(owner)**.
-- Operator running: the pane shows the Operator's session (see 11.1 for what "transcript" means):
+- Operator running: the pane shows the Operator's session (11.1):
   a terminal drawn by xterm inside a web view, fed by `/ws/operator/{slug}/terminal`. The app
   never sends keystrokes on that socket. Size and scaling follow what the phone web page does today
   (`frontend/src/components/phone/PhoneView.tsx`, `TerminalPane.tsx`).
@@ -110,8 +110,9 @@ backend, as today.
   stays underneath and tapping the robot again closes it **(owner)**.
 - The pane's header says `Dogs out` or `Dogs in` **(owner)**.
 - While the pane is open the record button talks to the super-operator, not the Operator
-  **(my call; depends on 11.2)**.
-- Stopped: the pane says so. Whether it can be started from the phone is 11.2.
+  **(my call)**.
+- Stopped: the pane says so and offers `Start`. Running: `Stop`, and a `Dogs out` switch in the
+  header **(owner, 11.2)**.
 
 ### 6.5 Proposals
 
@@ -199,11 +200,10 @@ New, all owner-only:
   after transcription (gesture command check, paste and Enter into the same session, reply cause
   noted). Same escaping of control characters. Length limit: the builder picks one and states it.
 - A transcribe-service client used by both the new route and the existing voice route.
-- For the super-operator, if 11.2 is accepted as recommended, and nothing beyond it:
-  `/ws/super/terminal` also accepts an allowed remote device that has unlocked the shell, output
-  only (anything it sends is dropped); and a new `POST /api/super/text` pastes `{"text": ...}` into
-  the super-operator's session with Enter, owner-only, remote devices only when unlocked. Starting
-  it and letting the dogs out stay this-machine-only.
+- For the super-operator (11.2): `POST /api/super/start`, dogs on and `/ws/super/terminal` also
+  accept the owner on an allowed remote device; a new owner-only `POST /api/super/text` pastes
+  `{"text": ...}` into its session with Enter, under the same rule. The user guide and
+  `docs/guide/security.md` say so.
 
 The existing `POST /api/workflows/{slug}/operator/voice` stays for the phone web page.
 
@@ -219,48 +219,43 @@ guides (`docs/guide/phone-voice.md`, a new page for the app) are updated in the 
 - File and folder layout inside `mobile/`.
 - Reconnecting after the phone sleeps or changes network.
 
-## 11. Decisions for the owner
+## 11. Decided by the owner (2026-12-06)
 
-### 11.1 What the Operator's pane shows
+### 11.1 The Operator's pane is the live terminal
 
-The owner said "transcript". The backend has no transcript: it has the live terminal (what the phone
-web page shows today) and the last 20 final replies, kept in memory only.
+"Transcript" was loose wording. The pane shows the live terminal, read-only. A kept transcript of
+the conversation is future work, wanted for another feature (casting a live session), and is not
+part of this version.
 
-- **A. The live terminal, read-only (recommended).** Already works, shows progress and menus, costs
-  nothing new on the backend.
-- **B. A message list** (what you said, what the Operator answered). Easier to read on a phone, but
-  needs the backend to start keeping the conversation, and menus and progress need their own
-  display.
+### 11.2 A paired phone is not limited
 
-The document assumes A.
+"We pair the phone, no need to limit what I can do from it", starting the super-operator and letting
+the dogs out first of all. So, for an owner on an allowed (paired) remote device, the backend allows
+what it allows at the desk:
 
-### 11.2 The super-operator from the phone
+- starting the super-operator (`POST /api/super/start`);
+- letting the dogs out (`POST /api/super/dogs` with `on: true`);
+- its terminal (`/ws/super/terminal`), which the app only reads;
+- talking to it by voice (the new `POST /api/super/text`).
 
-Today, by the design of 2026-12-03, three things work from this machine only: the super-operator's
-terminal, starting it, and letting the dogs out. The reason given in the code: its terminal is a
-shell as the owner's own user. Its state, stopping it and bringing the dogs in already work from any
-device.
+The app's super pane has `Start` and `Stop`, and a `Dogs out` switch in its header.
 
-The owner's picture has the super pane on the phone. That needs a ruling on each:
+This is a change to the rule of the 2026-12-03 design ("from this machine only"), and it is made
+in the backend, so it holds for any allowed remote device, a phone browser included, not only for
+the app. The phone web page gets no new buttons. A device that is pending or denied gets nothing,
+as today. With device approval switched off there are no paired devices: these four stay
+this-machine-only then **(my call)**.
 
-- **See its terminal, read-only**: recommended yes, for a device that has unlocked the shell with
-  the password.
-- **Talk to it by voice** (text pasted into its session): recommended yes, same condition. This is
-  the real change: words from the phone become input to a session running as the owner.
-- **Start it**: recommended no; it stays at the desk.
-- **Let the dogs out**: recommended no; bringing them in stays allowed.
+The shell password for handed shell commands is an existing rule and stays as it is **(my call)**;
+the super pane does not ask for it.
 
-The document assumes these four recommendations.
+### 11.3 The code lives in `mobile/`, and the repository is private
 
-### 11.3 Where the app's code lives
-
-`mobile/` in this public AGPL repository (assumed), or a private repository because the app is the
-paid product. In this repository the app's source is public and under the same licence; selling
-builds in the stores is still allowed.
+The repository is private and stays private. Nothing in this work changes its visibility.
 
 ## 12. Done when
 
 On the owner's Android phone, over Tailscale: sign in by QR; pick a workflow; see its Operator;
 record, read the text, send, and see the Operator act on it, in both transcription modes; see the
-robot's three colours follow the super-operator; open its pane; approve a proposal; dismiss a ticket;
+robot's three colours follow the super-operator; open its pane, start it and let the dogs out from the phone; approve a proposal; dismiss a ticket;
 open a handed file; unlock and run a handed shell command.
