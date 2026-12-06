@@ -526,6 +526,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhook_taken = {}  # signed posts already taken, against replay (api/hooks.py)
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
+    app.state.delivery_locks = {}  # workflow slug -> asyncio.Lock: one text send at a time (api/voice.py)
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.volumes = VolumeRecord(settings.data_dir / "volumes.json")

@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import logging
 import os
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_CLIP = 10 * 1024 * 1024
+TEXT_MAX = 20_000  # characters of reviewed text sent to the Operator
 _ENVELOPE = 64 * 1024  # multipart framing around the clip
 _EXTENSIONS = {".webm", ".mp4", ".m4a", ".ogg", ".wav"}
 _TYPES = {
@@ -141,9 +143,32 @@ async def send_voice(slug: str, request: Request) -> dict:
     text = await _clip_text(request, slug)
     if not text:
         return {"text": ""}
+    return await _deliver(request, slug, text, proc, session)
+
+
+class TextRequest(BaseModel):
+    text: str
+
+
+@router.post("/workflows/{slug}/operator/text", dependencies=[Depends(require_owner)])
+async def send_text(slug: str, body: TextRequest, request: Request) -> dict:
+    """Text the owner has already read (the phone's transcript, possibly edited), sent as typed."""
+    if len(body.text) > TEXT_MAX:
+        raise HTTPException(413, f"the text is longer than {TEXT_MAX} characters")
+    if not body.text.strip():
+        raise HTTPException(422, "the text is empty")
+    # The session this request arrived for; `_Guarded` re-checks it at every write.
+    proc = request.app.state.operator.process(slug)
+    session = request.app.state.operator.session_for(slug) if proc is not None else None
+    return await _deliver(request, slug, body.text, proc, session)
+
+
+async def _deliver(request: Request, slug: str, text: str, proc, session) -> dict:
+    """Give non-empty text to the workflow: a gesture command goes to the desktop canvas, anything
+    else is typed into the Operator `proc`/`session` that was live when the request arrived."""
     if (action := parse_gesture_command(text)) is not None:
-        # The slot is already free, so a "stop gestures" said while this waits for the desktop
-        # gets through (and cancels or replaces this start).
+        # No slot is held, so a "stop gestures" said while this waits for the desktop gets
+        # through (and cancels or replaces this start).
         try:
             status = await request.app.state.canvas_gestures.dispatch(slug, action)
         except GestureRefused as e:
@@ -153,10 +178,14 @@ async def send_voice(slug: str, request: Request) -> dict:
         raise HTTPException(409, "the operator is not running")
     # The session can die or restart while a clip is transcribed.
     _same_session(request, slug, proc)
+    locks: dict[str, asyncio.Lock] = request.app.state.delivery_locks
     try:
-        await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
+        # One send at a time per workflow: a paste, its pause and its Enter must not interleave
+        # with another send's. A second send waits its turn.
+        async with locks.setdefault(slug, asyncio.Lock()):
+            await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
     except (OpenCodeError, CodexError) as e:  # the Operator's server refused or was unreachable: no cause
-        log.warning("voice text for %s not delivered: %s", slug, e)
+        log.warning("text for %s not delivered: %s", slug, e)
         raise HTTPException(502, "the operator did not accept the message") from None
     if not session.agent.writes_to_pane:
         # An HTTP send ignores the guarded proc, so a restart during it is caught here.
