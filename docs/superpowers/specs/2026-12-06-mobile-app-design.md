@@ -112,7 +112,8 @@ backend, as today.
 - While the pane is open the record button talks to the super-operator, not the Operator
   **(my call)**.
 - Stopped: the pane says so and offers `Start`. Running: `Stop`, and a `Dogs out` switch in the
-  header **(owner, 11.2)**.
+  header **(owner, 11.2)**. From the phone, `Start`, the switch turned on, the terminal and voice ask
+  for the shell password first.
 
 ### 6.5 Proposals
 
@@ -201,7 +202,7 @@ New, all owner-only:
   noted). Same escaping of control characters. Length limit: the builder picks one and states it.
 - A transcribe-service client used by both the new route and the existing voice route.
 - For the super-operator (11.2): `POST /api/super/start`, dogs on and `/ws/super/terminal` also
-  accept the owner on an allowed remote device; a new owner-only `POST /api/super/text` pastes
+  accept the owner on an allowed remote device that has unlocked the shell; a new owner-only `POST /api/super/text` pastes
   `{"text": ...}` into its session with Enter, under the same rule. The user guide and
   `docs/guide/security.md` say so.
 
@@ -230,8 +231,8 @@ part of this version.
 ### 11.2 A paired phone is not limited
 
 "We pair the phone, no need to limit what I can do from it", starting the super-operator and letting
-the dogs out first of all. So, for an owner on an allowed (paired) remote device, the backend allows
-what it allows at the desk:
+the dogs out first of all. So, for an owner on an allowed (paired) remote device that has unlocked
+with the shell password, the backend allows what it allows at the desk:
 
 - starting the super-operator (`POST /api/super/start`);
 - letting the dogs out (`POST /api/super/dogs` with `on: true`);
@@ -243,11 +244,15 @@ The app's super pane has `Start` and `Stop`, and a `Dogs out` switch in its head
 This is a change to the rule of the 2026-12-03 design ("from this machine only"), and it is made
 in the backend, so it holds for any allowed remote device, a phone browser included, not only for
 the app. The phone web page gets no new buttons. A device that is pending or denied gets nothing,
-as today. With device approval switched off there are no paired devices: these four stay
-this-machine-only then **(my call)**.
+as today. With device approval switched off there is no device to unlock, so these four stay
+this-machine-only then.
 
-The shell password for handed shell commands is an existing rule and stays as it is **(my call)**;
-the super pane does not ask for it.
+The shell password guards all four **(owner)**: it is the existing check for every paired device
+that is not this machine, the app and a phone browser alike (`shell_allowed` in
+`backend/app/shell/lock.py`). The app asks for it when the super pane first needs it and reuses the
+same unlock as the Files screen. With no password set, or with the device locked out, the four are
+refused with the same messages as a handed shell command. The super-operator's state, stopping it
+and bringing the dogs in need no unlock, as today.
 
 ### 11.3 The code lives in `mobile/`, and the repository is private
 
