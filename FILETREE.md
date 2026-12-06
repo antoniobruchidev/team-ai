@@ -1249,7 +1249,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:b1ff341c-->
 - `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
-- `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:fd694daa-->
+- `index.tsx` — Main screen: top bar, the chosen workflow's Operator pane and the red record button. <!--hash:a06a0aa5-->
 - `proposals.tsx` — Placeholder Proposals screen. <!--hash:2f586f52-->
 - `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
@@ -1265,6 +1265,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc; a tap posts the key. <!--hash:3fb4f39d-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:b11ca551-->
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
+- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:6817b043-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
 - `UnlockSheet.tsx` — Modal asking for the shell password with Unlock and Cancel, mounted once in the signed-in layout. <!--hash:f9c47f21-->
@@ -1292,6 +1293,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
+- `superPane.test.ts` — Tests for the super pane decisions. <!--hash:23f03754-->
+- `superPane.ts` — Pure decisions of the super pane: which view, dogs label and switch, voice target, error line. <!--hash:7bb49145-->
 - `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcb3c08d-->
 - `terminalBridge.ts` — Terminal page message types, the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:0a9d3fb8-->
 - `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, refusal codes, close, input and background. <!--hash:8622ddc9-->
@@ -1327,10 +1330,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/voice/
 
-- `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:7901960e-->
+- `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:8c47054e-->
 - `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:9d99201c-->
 - `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:dac36385-->
 - `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:2d16739d-->
+- `recordTap.test.ts` — Tests for the record-button tap target. <!--hash:b7bf0163-->
+- `recordTap.ts` — Which target a record-button tap hands the flow; a tap during recording always stops it. <!--hash:102e85cb-->
 - `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:71d09a71-->
 - `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:d6c3dda5-->
 - `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:0d34b5aa-->

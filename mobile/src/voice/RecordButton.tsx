@@ -5,6 +5,7 @@ import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from '
 import { colors } from '@/theme';
 import type { Target, VoiceState } from './flow';
 import { useClipRecorder } from './recorder';
+import { tapTarget } from './recordTap';
 import { bindRecorder, useVoice, voice } from './voice';
 
 const RED = '#d33';
@@ -27,7 +28,7 @@ function useElapsed(state: VoiceState): number {
 }
 
 /** The red record button: tap to record, tap to stop. `target` is where the text will go (captured at
- * the first tap); null disables it. */
+ * the first tap); null disables it, but a recording can always be stopped. */
 export function RecordButton({ target }: { target: Target | null }) {
   const state = useVoice();
   const recorder = useClipRecorder();
@@ -68,7 +69,10 @@ export function RecordButton({ target }: { target: Target | null }) {
         accessibilityLabel={recording ? 'Stop recording' : busy ? 'Working' : 'Record'}
         accessibilityState={{ disabled: !enabled, busy }}
         disabled={!enabled}
-        onPress={() => target && voice.tap(target)}
+        onPress={() => {
+          const t = tapTarget(state, target);
+          if (t) voice.tap(t);
+        }}
         style={[styles.button, !enabled && !busy && styles.dim]}
       >
         {busy ? (
