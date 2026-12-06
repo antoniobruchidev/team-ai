@@ -50,3 +50,15 @@ Press `Rotate phone token` in Settings → Devices (it asks first). The new toke
 - The phone gets its own layout: the workflow picker, the Operator's terminal full screen, and a record button to talk to the Operator by voice. See the phone voice page.
 - Display node windows open from the `Display` button in the top bar and fill the screen below the picker.
 - Telegram pages for approvals and escalations reach the phone too.
+
+## The super-operator from an allowed device
+
+The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. An allowed device that has unlocked the shell with the shell password may now also:
+
+- start the super-operator and let the dogs out;
+- watch its terminal. The terminal is output only from another device: what the device sends to it is dropped;
+- send it a line of text, which goes in as if you had typed it and pressed Enter.
+
+Seeing whether it is running, stopping it, bringing the dogs in, and listing or reading the files and commands it hands you need no unlock, as before. Attaching to a command's terminal does need it.
+
+This works only when shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), a shell password is set and device approval is on. Otherwise starting it, the dogs and typing to it stay on this machine. See Security.
