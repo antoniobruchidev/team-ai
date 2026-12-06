@@ -22,12 +22,22 @@ export function parseConnectLink(text: string): ConnectLink | null {
   return { base: `${m[1].toLowerCase()}://${m[2]}${m[3] ?? ''}`, token: params.token, pair: params.pair ?? '' };
 }
 
-/** What is wrong with a pasted or scanned link, or null when it can be used. iPhone refuses plain http. */
-export function linkProblem(link: string, os: string): string | null {
+/** What is wrong with a pasted or scanned link, or null when it can be used. Plain http is refused on both platforms. */
+export function linkProblem(link: string): string | null {
   const parsed = parseConnectLink(link);
   if (!parsed) return 'This is not a TeamAI connect link';
-  if (os === 'ios' && parsed.base.startsWith('http://')) return 'The address must start with https';
+  if (parsed.base.startsWith('http://')) return 'The address must start with https';
   return null;
+}
+
+/** What the sign-in screen shows after pair() returned (not threw): a problem, or null to carry on. */
+export function pairOutcome(result: Session | 'pending' | 'denied'): { problem: string } | null {
+  return result === 'denied' ? { problem: 'The owner denied this device' } : null;
+}
+
+/** A failed code is scanned again at once if the camera stays on: ignore the same data until the user asks again. */
+export function isRepeatScan(last: string | null, data: string): boolean {
+  return last !== null && last === data;
 }
 
 /** Redeems the one-use code. An allowed or pending device is saved so the app can use it or poll. */
@@ -45,6 +55,7 @@ export async function pair(link: ConnectLink): Promise<Session | 'pending' | 'de
   if (!res.ok) throw new ApiError(res.status, null, res.status === 403 ? 'The link was refused' : `Request failed (${res.status})`);
   const answer = (await res.json()) as { device: string | null; state: 'allowed' | 'pending' | 'denied' };
   if (answer.state === 'denied') return 'denied';
+  if (answer.state !== 'allowed' && answer.state !== 'pending') throw new ApiError(res.status, null, 'Unexpected answer from the server');
   const session: Session = { base: link.base, token: link.token, device: answer.device };
   await saveSession(session);
   return answer.state === 'pending' ? 'pending' : session;

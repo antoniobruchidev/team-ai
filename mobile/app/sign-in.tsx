@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
-import { linkProblem, pair, parseConnectLink } from '@/connectLink';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import { isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from '@/connectLink';
 import { colors } from '@/theme';
 
 export default function SignIn() {
@@ -15,21 +15,31 @@ export default function SignIn() {
     if (permission && !permission.granted && permission.canAskAgain) void requestPermission();
   }, [permission?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Scanning stops after the first valid link: `busy` stays set until the attempt fails.
-  const connect = async (raw: string) => {
+  const lastTried = useRef<string | null>(null);
+
+  const fail = (message: string) => {
+    busy.current = false;
+    setConnecting(false);
+    setText(''); // the field may hold the token
+    setProblem(message);
+  };
+
+  // Scanning stops after the first valid link: `busy` stays set while an attempt runs.
+  const connect = async (raw: string, scanned = false) => {
     if (busy.current) return;
-    const bad = linkProblem(raw, Platform.OS);
+    if (scanned && isRepeatScan(lastTried.current, raw)) return;
+    lastTried.current = raw;
+    const bad = linkProblem(raw);
     const link = parseConnectLink(raw);
     if (bad || !link) return setProblem(bad ?? 'This is not a TeamAI connect link');
     busy.current = true;
     setConnecting(true);
     setProblem(null);
     try {
-      await pair(link); // the root layout notices the saved session and moves on
+      const outcome = pairOutcome(await pair(link));
+      if (outcome) fail(outcome.problem); // otherwise the root layout notices the saved session and moves on
     } catch {
-      busy.current = false;
-      setConnecting(false);
-      setProblem('Could not sign in with this link. Show a new Connect phone code and try again.');
+      fail('Could not sign in with this link. Show a new Connect phone code and try again.');
     }
   };
 
@@ -44,7 +54,7 @@ export default function SignIn() {
         <CameraView
           style={{ height: 280, marginTop: 16, borderRadius: 8, overflow: 'hidden' }}
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={({ data }) => void connect(data)}
+          onBarcodeScanned={({ data }) => void connect(data, true)}
         />
       )}
       {permission && !permission.granted && (
@@ -58,6 +68,11 @@ export default function SignIn() {
             </Pressable>
           )}
         </View>
+      )}
+      {lastTried.current !== null && !connecting && (
+        <Pressable onPress={() => { lastTried.current = null; setProblem(null); }} style={{ paddingVertical: 8 }}>
+          <Text style={{ color: colors.accent }}>Scan again</Text>
+        </Pressable>
       )}
       <TextInput
         value={text}

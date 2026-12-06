@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { setUnlock } from './unlockToken';
 
 export type Session = { base: string; token: string; device: string | null };
 
@@ -54,6 +55,8 @@ export function cachedSession(): Session | null {
 
 export async function saveSession(s: Session): Promise<void> {
   await SecureStore.setItemAsync(KEY, JSON.stringify(s));
+  // A shell unlock belongs to one server and token: never carry it over to another.
+  if (cache?.base !== s.base || cache?.token !== s.token) setUnlock(null);
   cache = s;
   announce();
 }
@@ -61,5 +64,6 @@ export async function saveSession(s: Session): Promise<void> {
 export async function clearSession(): Promise<void> {
   await SecureStore.deleteItemAsync(KEY);
   cache = null;
+  setUnlock(null);
   announce();
 }

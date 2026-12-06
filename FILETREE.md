@@ -1256,12 +1256,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `api.test.ts` — Tests for request headers, errors and socket URLs. <!--hash:be7d7cbe-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError. <!--hash:10c1ec4d-->
-- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:c66fd412-->
-- `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:1b139a85-->
+- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:a0b27b8e-->
+- `connectLink.ts` — Parses and checks the Connect phone link (iPhone refuses http) and redeems its one-use pair code. <!--hash:659a80aa-->
 - `gate.test.ts` — Tests for gateOf, routeFor and waitingText. <!--hash:12b18ae3-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
-- `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:45282326-->
-- `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:7f5cfd17-->
+- `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
+- `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
+- `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
+- `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->

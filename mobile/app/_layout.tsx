@@ -3,7 +3,10 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api';
 import { gateOf, routeFor, type Gate } from '@/gate';
+import { latest } from '@/latest';
 import { loadSession, onSessionChange, type Session } from '@/session';
+
+const probe = latest();
 
 type Auth = { session: Session | null; gate: Gate | null };
 
@@ -11,13 +14,15 @@ export default function RootLayout() {
   const [auth, setAuth] = useState<Auth | null>(null);
 
   const check = useCallback(async () => {
+    const current = probe();
     const session = await loadSession();
+    if (!current()) return;
     if (!session) return setAuth({ session: null, gate: null });
     try {
       await api('/api/workflows');
-      setAuth({ session, gate: null });
+      if (current()) setAuth({ session, gate: null });
     } catch (e) {
-      setAuth({ session, gate: gateOf(e) });
+      if (current()) setAuth({ session, gate: gateOf(e) });
     }
   }, []);
 

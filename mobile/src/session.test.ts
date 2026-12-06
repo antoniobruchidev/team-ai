@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { getUnlock, setUnlock } from './unlockToken';
 import { clearSession, loadSession, onSessionChange, saveSession } from './session';
 
 jest.mock('expo-secure-store', () => {
@@ -44,5 +45,25 @@ it('treats a damaged stored value as no session', async () => {
     const fresh = require('./session') as typeof import('./session');
     await store.setItemAsync('teamai.session', '{nope');
     expect(await fresh.loadSession()).toBeNull();
+  });
+});
+
+describe('the shell unlock', () => {
+  it('is dropped by sign-out', async () => {
+    await saveSession(s);
+    setUnlock('u');
+    await clearSession();
+    expect(getUnlock()).toBeNull();
+  });
+  it('is dropped when another server or token is saved, kept when the same is saved again', async () => {
+    await saveSession(s);
+    setUnlock('u');
+    await saveSession({ ...s, device: 'other-device' });
+    expect(getUnlock()).toBe('u');
+    await saveSession({ ...s, base: 'https://192.168.1.10:7443' });
+    expect(getUnlock()).toBeNull();
+    setUnlock('u');
+    await saveSession({ ...s, base: 'https://192.168.1.10:7443', token: 'new' });
+    expect(getUnlock()).toBeNull();
   });
 });

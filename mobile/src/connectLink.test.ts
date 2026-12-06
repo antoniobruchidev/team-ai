@@ -1,4 +1,4 @@
-import { linkProblem, pair, parseConnectLink } from './connectLink';
+import { isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from './connectLink';
 import { loadSession, clearSession } from './session';
 
 jest.mock('expo-secure-store', () => {
@@ -51,17 +51,31 @@ describe('parseConnectLink', () => {
 
 describe('linkProblem', () => {
   it('says a non-link is not a connect link', () => {
-    expect(linkProblem('hello', 'android')).toBe('This is not a TeamAI connect link');
-    expect(linkProblem('hello', 'ios')).toBe('This is not a TeamAI connect link');
+    expect(linkProblem('hello')).toBe('This is not a TeamAI connect link');
   });
-  it('refuses http on iPhone only', () => {
-    const http = 'http://192.168.1.10:7440/login?token=t&pair=p';
-    expect(linkProblem(http, 'ios')).toBe('The address must start with https');
-    expect(linkProblem(http, 'android')).toBeNull();
+  it('refuses plain http', () => {
+    expect(linkProblem('http://192.168.1.10:7440/login?token=t&pair=p')).toBe('The address must start with https');
   });
-  it('accepts https on both', () => {
-    expect(linkProblem(LINK, 'ios')).toBeNull();
-    expect(linkProblem(LINK, 'android')).toBeNull();
+  it('accepts https', () => {
+    expect(linkProblem(LINK)).toBeNull();
+  });
+});
+
+describe('pairOutcome', () => {
+  it('reports a denied device', () => {
+    expect(pairOutcome('denied')).toEqual({ problem: 'The owner denied this device' });
+  });
+  it('has no problem for pending or a session', () => {
+    expect(pairOutcome('pending')).toBeNull();
+    expect(pairOutcome({ base: 'https://100.64.0.1', token: 't', device: null })).toBeNull();
+  });
+});
+
+describe('isRepeatScan', () => {
+  it('is a repeat only for the same data as the last attempt', () => {
+    expect(isRepeatScan(null, 'a')).toBe(false);
+    expect(isRepeatScan('a', 'b')).toBe(false);
+    expect(isRepeatScan('a', 'a')).toBe(true);
   });
 });
 
@@ -102,6 +116,13 @@ describe('pair', () => {
   it('throws on a bad token', async () => {
     answer(403, { detail: 'bad token' });
     await expect(pair(link)).rejects.toMatchObject({ status: 403 });
+    expect(await loadSession()).toBeNull();
+  });
+  it('throws when the state is missing or unknown, and saves nothing', async () => {
+    answer(200, { device: 'd4' });
+    await expect(pair(link)).rejects.toBeInstanceOf(Error);
+    answer(200, { device: 'd4', state: 'maybe' });
+    await expect(pair(link)).rejects.toBeInstanceOf(Error);
     expect(await loadSession()).toBeNull();
   });
 });
