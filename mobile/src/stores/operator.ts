@@ -27,13 +27,15 @@ interface OperatorState {
   running: boolean;
   agent: OperatorAnswer['agent'] | null;
   hasMenus: boolean;
+  /** True once the first answer for this slug has arrived. */
+  loaded: boolean;
   error: string | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
 }
 
-const idle = { running: false, agent: null, hasMenus: false, error: null } as const;
-const fromAnswer = (a: OperatorAnswer) => ({ running: a.state !== 'stopped', agent: a.agent, hasMenus: hasMenusFor(a) });
+const idle = { running: false, agent: null, hasMenus: false, loaded: false, error: null } as const;
+const fromAnswer = (a: OperatorAnswer) => ({ running: a.state !== 'stopped', agent: a.agent, hasMenus: hasMenusFor(a), loaded: true });
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Every poll takes a ticket; so does an action's answer and every change of the followed slug.
@@ -112,13 +114,20 @@ export function followOperator(slug: string): () => void {
   };
 }
 
-/** The chosen workflow's Operator: `{ running, agent, hasMenus, start(), stop() }`. */
+/** Whether the first answer for `slug` has arrived. */
+export function selectLoaded(slug: string | null): boolean {
+  const s = useOperatorStatus.getState();
+  return s.slug === slug && s.loaded;
+}
+
+/** The chosen workflow's Operator: `{ running, loaded, agent, hasMenus, error, start(), stop() }`. */
 export function useOperator(slug: string | null) {
   useEffect(() => (slug ? followOperator(slug) : undefined), [slug]);
   const s = useOperatorStatus();
   const mine = s.slug === slug;
   return {
     running: mine && s.running,
+    loaded: mine && s.loaded,
     agent: mine ? s.agent : null,
     hasMenus: mine && s.hasMenus,
     error: mine ? s.error : null,

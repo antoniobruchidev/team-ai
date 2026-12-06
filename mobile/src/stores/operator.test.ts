@@ -1,5 +1,5 @@
 import { api, ApiError } from '@/api';
-import { followOperator, hasMenusFor, useOperatorStatus } from './operator';
+import { followOperator, hasMenusFor, selectLoaded, useOperatorStatus } from './operator';
 
 jest.mock('@/api', () => {
   class ApiError extends Error {
@@ -23,7 +23,7 @@ const flush = async () => {
 beforeEach(() => {
   jest.useFakeTimers();
   mockApi.mockReset();
-  useOperatorStatus.setState({ slug: null, running: false, agent: null, hasMenus: false, error: null });
+  useOperatorStatus.setState({ slug: null, running: false, agent: null, hasMenus: false, loaded: false, error: null });
 });
 afterEach(() => jest.useRealTimers());
 
@@ -101,4 +101,20 @@ it('keeps an action failure as the error', async () => {
   await useOperatorStatus.getState().start();
   expect(useOperatorStatus.getState().error).toBe('no OS user');
   stop();
+});
+
+it('is loaded only after the first answer for the followed slug', async () => {
+  mockApi.mockResolvedValue(st({ state: 'stopped' }));
+  const stop = followOperator('wf');
+  expect(useOperatorStatus.getState().loaded).toBe(false);
+  await flush();
+  expect(useOperatorStatus.getState().loaded).toBe(true);
+  stop();
+  expect(useOperatorStatus.getState().loaded).toBe(false);
+});
+
+it('useOperator reports loaded false for another slug', () => {
+  useOperatorStatus.setState({ slug: 'a', loaded: true });
+  expect(selectLoaded('b')).toBe(false);
+  expect(selectLoaded('a')).toBe(true);
 });

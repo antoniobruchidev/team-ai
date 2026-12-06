@@ -1249,7 +1249,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `_layout.tsx` — Root layout: header-less Stack with a light status bar. <!--hash:18220e79-->
 - `files.tsx` — Placeholder Files screen. <!--hash:2ba663c2-->
-- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:0a43336b-->
+- `index.tsx` — Placeholder home screen showing the app name on the dark background. <!--hash:319efff5-->
 - `proposals.tsx` — Placeholder Proposals screen. <!--hash:2f586f52-->
 - `settings.tsx` — Placeholder Settings screen. <!--hash:39d115a3-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link. <!--hash:a00fc000-->
@@ -1262,6 +1262,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/
 
+- `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc; a tap posts the key. <!--hash:3fb4f39d-->
+- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal and menu choice buttons. <!--hash:b3d2258d-->
 - `Placeholder.tsx` — Stand-in screen with a title and Back button, used until each screen's own task replaces it. <!--hash:bd99daa2-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:8c2ab56e-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown and the Super, Proposals, Tickets, Files and Settings chips with badges. <!--hash:33a53a50-->
@@ -1277,6 +1279,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `gate.ts` — Maps API errors to sign-in, pending or denied states and picks which screen group to show. <!--hash:e1159fbc-->
 - `latest.test.ts` — Tests for the latest-call guard. <!--hash:1d429e01-->
 - `latest.ts` — Sequence guard so only the newest of overlapping async checks may apply its answer. <!--hash:cfae5f7d-->
+- `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
+- `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
+- `operatorPane.test.ts` — Tests the pane state and the answered-menu hiding rule. <!--hash:c9f85046-->
+- `operatorPane.ts` — Pure decisions for the Operator screen: which state the pane is in and which menu to offer. <!--hash:6a466f4c-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
@@ -1302,8 +1308,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:af38d3e0-->
 - `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:e2326bfc-->
-- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:404afd59-->
-- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:91b73aa9-->
+- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:e617b6e2-->
+- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:bca0e2bd-->
 - `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:fd414ecb-->
 - `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:4c8c90a9-->
 - `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:3cb8951d-->
