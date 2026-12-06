@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { api } from '@/api';
 import { useWorkflows } from './workflows';
 
-jest.mock('@/api', () => ({ api: jest.fn() }));
+jest.mock('@/api', () => ({ ...jest.requireActual('@/api'), api: jest.fn() }));
 jest.mock('expo-secure-store', () => {
   const store = new Map<string, string>();
   return {

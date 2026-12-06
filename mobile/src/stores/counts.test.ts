@@ -1,9 +1,14 @@
 import * as SecureStore from 'expo-secure-store';
 import { api } from '@/api';
-import { badgeText, loadCounts, markFilesSeen, useCounts } from './counts';
+import { reportFailure } from '@/authSignal';
+import { COUNTS_POLL_MS, badgeText, followCounts, loadCounts, markFilesSeen, useCounts } from './counts';
 import { useWorkflows } from './workflows';
 
-jest.mock('@/api', () => ({ api: jest.fn() }));
+jest.mock('@/api', () => ({ ...jest.requireActual('@/api'), api: jest.fn() }));
+jest.mock('@/authSignal', () => ({ reportFailure: jest.fn() }));
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
 jest.mock('expo-secure-store', () => {
   const store = new Map<string, string>();
   return {
@@ -30,6 +35,7 @@ function route(path: string): unknown {
 beforeEach(async () => {
   answers = {};
   mockApi.mockReset();
+  (reportFailure as jest.Mock).mockClear();
   mockApi.mockImplementation(async (path: string) => route(path));
   await SecureStore.deleteItemAsync('teamai.filesSeen');
   useCounts.setState({ proposals: 0, tickets: 0, filesNew: false, seen: null, newest: {} });
@@ -51,13 +57,106 @@ it('a new file or command id sets filesNew; markFilesSeen clears it until anothe
   expect(useCounts.getState().filesNew).toBe(false);
   await loadCounts();
   expect(useCounts.getState().filesNew).toBe(false);
-  answers.shell = { b: [{ id: 'c1', created_at: 5 }] };
+  answers.shell = { super: [{ id: 'c1', created_at: 5 }] };
   await loadCounts();
   expect(useCounts.getState().filesNew).toBe(true);
   await markFilesSeen();
   answers.files = { a: [{ id: 'f1', handed_at: 10 }, { id: 'f2', handed_at: 20 }] };
   await loadCounts();
   expect(useCounts.getState().filesNew).toBe(true);
+});
+
+it('a command under an unchosen workflow does not light the dot', async () => {
+  answers.shell = { b: [{ id: 'c1', created_at: 5 }] };
+  answers.files = { b: [{ id: 'f1', handed_at: 5 }] };
+  await loadCounts();
+  expect(useCounts.getState().filesNew).toBe(false);
+});
+
+it('asks only about the chosen workflow and super: two files lists and two shell lists', async () => {
+  await loadCounts();
+  const paths = mockApi.mock.calls.map((c) => c[0]).sort();
+  expect(paths).toEqual([
+    '/api/proposals?status=pending',
+    '/api/tickets',
+    '/api/workflows/a/files',
+    '/api/workflows/a/shell',
+    '/api/workflows/super/files',
+    '/api/workflows/super/shell',
+  ]);
+});
+
+it('switching workflow shows what is unseen there and not what was seen there', async () => {
+  answers.files = { a: [{ id: 'f1', handed_at: 10 }], b: [{ id: 'g1', handed_at: 7 }] };
+  await loadCounts();
+  await markFilesSeen(); // a's file seen
+  expect(useCounts.getState().filesNew).toBe(false);
+  useWorkflows.setState({ slug: 'b' });
+  await loadCounts();
+  expect(useCounts.getState().filesNew).toBe(true); // b's is unseen
+  await markFilesSeen();
+  useWorkflows.setState({ slug: 'a' });
+  await loadCounts();
+  expect(useCounts.getState().filesNew).toBe(false);
+});
+
+it('following reloads when the chosen workflow changes', async () => {
+  answers.files = { b: [{ id: 'g1', handed_at: 7 }] };
+  const stop = followCounts();
+  await flush();
+  expect(useCounts.getState().filesNew).toBe(false);
+  useWorkflows.setState({ slug: 'b' });
+  await flush();
+  expect(useCounts.getState().filesNew).toBe(true);
+  stop();
+});
+
+it('drops a slow older answer that arrives after a newer one', async () => {
+  let slow!: (v: unknown) => void;
+  mockApi.mockImplementationOnce(() => new Promise((r) => (slow = r))); // proposals of the first load
+  const first = loadCounts();
+  answers.proposals = [{ status: 'pending' }];
+  await loadCounts();
+  expect(useCounts.getState().proposals).toBe(1);
+  slow([]);
+  await first;
+  expect(useCounts.getState().proposals).toBe(1);
+});
+
+it('skips a timer tick while the previous load is in flight', async () => {
+  jest.useFakeTimers();
+  let release!: (v: unknown) => void;
+  mockApi.mockImplementation((path: string) =>
+    path === '/api/tickets' ? new Promise((r) => (release = r)) : Promise.resolve(route(path)),
+  );
+  const stop = followCounts();
+  await flush();
+  const calls = mockApi.mock.calls.length;
+  jest.advanceTimersByTime(COUNTS_POLL_MS * 2);
+  await flush();
+  expect(mockApi.mock.calls.length).toBe(calls);
+  release([]);
+  await flush();
+  jest.advanceTimersByTime(COUNTS_POLL_MS);
+  await flush();
+  expect(mockApi.mock.calls.length).toBeGreaterThan(calls);
+  stop();
+  jest.useRealTimers();
+});
+
+it('treats a non-array answer as an empty list', async () => {
+  mockApi.mockImplementation(async (path: string) => (path === '/api/tickets' ? { oops: true } : route(path)));
+  await expect(loadCounts()).resolves.toBeUndefined();
+  expect(useCounts.getState().tickets).toBe(0);
+});
+
+it('reports a gate failure to the app', async () => {
+  const { ApiError } = jest.requireActual('@/api') as typeof import('@/api');
+  mockApi.mockImplementation(async () => {
+    throw new ApiError(401, null, 'x');
+  });
+  await loadCounts();
+  expect(reportFailure).toHaveBeenCalled();
 });
 
 it('remembers what was seen across launches', async () => {

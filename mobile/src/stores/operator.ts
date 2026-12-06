@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { api } from '@/api';
 import { latest } from '@/latest';
+import { reportFailure } from '@/authSignal';
 import { startPolling } from '@/polling';
 
 export const OPERATOR_POLL_MS = 5_000;
@@ -49,6 +50,7 @@ export const useOperatorStatus = create<OperatorState>((set, get) => {
       ticket();
       set({ ...fromAnswer(answer), error: null });
     } catch (e) {
+      reportFailure(e);
       if (get().slug === slug) set({ error: message(e) });
     }
   };
@@ -56,6 +58,7 @@ export const useOperatorStatus = create<OperatorState>((set, get) => {
 });
 
 let followers = 0;
+let epoch = 0;
 let followed: string | null = null;
 let stopTimer: (() => void) | null = null;
 
@@ -64,8 +67,8 @@ async function load(slug: string): Promise<void> {
   try {
     const answer = await api<OperatorAnswer>(`/api/workflows/${slug}/operator`);
     if (current() && followed === slug) useOperatorStatus.setState({ ...fromAnswer(answer), error: null });
-  } catch {
-    // keep the last state; the next poll tries again
+  } catch (e) {
+    reportFailure(e); // else keep the last state; the next poll tries again
   }
 }
 
@@ -84,6 +87,13 @@ function end(): void {
   useOperatorStatus.setState({ slug: null, ...idle });
 }
 
+/** Ends the poll whatever the followers say (sign-out). Their later unsubscribes do nothing. */
+export function stopOperatorPolling(): void {
+  epoch += 1;
+  followers = 0;
+  end();
+}
+
 /** Polls the Operator of one workflow (only the chosen one) while followed. The app follows one
  * slug at a time; following another slug moves the poll there. */
 export function followOperator(slug: string): () => void {
@@ -92,9 +102,10 @@ export function followOperator(slug: string): () => void {
     stopTimer?.();
     begin(slug);
   }
+  const mine = epoch;
   let done = false;
   return () => {
-    if (done) return;
+    if (done || mine !== epoch) return;
     done = true;
     followers -= 1;
     if (followers === 0) end();

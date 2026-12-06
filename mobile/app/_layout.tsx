@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api';
 import { gateOf, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
+import { resetStores } from '@/stores/reset';
 import { loadSession, onSessionChange, type Session } from '@/session';
 
 const probe = latest();
@@ -32,6 +33,11 @@ export default function RootLayout() {
   }, [check]);
 
   const route = auth ? routeFor(auth.session, auth.gate) : null;
+
+  // Leaving the app screens (signed out, waiting, denied) ends all polling and forgets the server's state.
+  useEffect(() => {
+    if (route && route !== 'app') void resetStores();
+  }, [route]);
   return (
     <>
       <StatusBar style="light" />

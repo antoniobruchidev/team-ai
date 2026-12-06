@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api, ApiError } from '@/api';
 import { latest } from '@/latest';
+import { reportFailure } from '@/authSignal';
 import { startPolling } from '@/polling';
 
 export const SUPER_POLL_MS = 5_000;
@@ -50,6 +51,7 @@ export const useSuperStatus = create<SuperState>((set) => {
       ticket(); // polls sent before this answer are now stale
       set({ ...fromAnswer(answer), error: null });
     } catch (e) {
+      reportFailure(e);
       set({ error: failure(e) });
     }
   };
@@ -66,15 +68,27 @@ export const useSuperStatus = create<SuperState>((set) => {
 });
 
 let followers = 0;
+let epoch = 0;
 let stopTimer: (() => void) | null = null;
+
+/** Ends the poll whatever the followers say (sign-out). Their later unsubscribes do nothing. */
+export function stopSuperPolling(): void {
+  epoch += 1;
+  followers = 0;
+  stopTimer?.();
+  stopTimer = null;
+  ticket();
+}
+
+export const initialSuperStatus = { running: false, dogs: false, dogsBlocked: null, loaded: false, error: null };
 
 async function load(): Promise<void> {
   const current = ticket();
   try {
     const answer = await api<SuperAnswer>('/api/super');
     if (current() && followers > 0) useSuperStatus.setState(fromAnswer(answer));
-  } catch {
-    // the chip keeps its last state; actions show their own errors
+  } catch (e) {
+    reportFailure(e); // else the chip keeps its last state; actions show their own errors
   }
 }
 
@@ -83,9 +97,10 @@ async function load(): Promise<void> {
 export function followSuperStatus(): () => void {
   followers += 1;
   if (followers === 1) stopTimer = startPolling(() => void load(), SUPER_POLL_MS);
+  const mine = epoch;
   let done = false;
   return () => {
-    if (done) return;
+    if (done || mine !== epoch) return;
     done = true;
     followers -= 1;
     if (followers > 0) return;
