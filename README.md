@@ -298,10 +298,10 @@ To run commands or a preview of a pull request in a GitHub Codespace, or to buil
 
 ## Licence
 
-TeamAI is licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`, see [LICENSE](LICENSE)), with one additional term under section 7(b): every interactive user interface of the program, modified or not, must show the attribution "Built on TeamAI by Antonio Bruchi" as a working link to https://antoniobruchi.dev (see [LICENSE-ADDITIONAL-TERMS.md](LICENSE-ADDITIONAL-TERMS.md)). The frontend shows it in a footer line, on the desktop and on the phone.
+The backend, the web frontend and the rest of this repository outside `mobile/` are licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`, see [LICENSE](LICENSE)), with one additional term under section 7(b): every interactive user interface of the program, modified or not, must show the attribution "Built on TeamAI by Antonio Bruchi" as a working link to https://antoniobruchi.dev (see [LICENSE-ADDITIONAL-TERMS.md](LICENSE-ADDITIONAL-TERMS.md)). The frontend shows it in a footer line, on the desktop and on the phone.
 
-Commercial licences without these terms are available on request via https://antoniobruchi.dev.
+The phone app in `mobile/` is source-available under the [PolyForm Noncommercial License 1.0.0](mobile/LICENSE.md): you can read it, build it and change it for noncommercial use, but not sell it.
+
+Commercial licences to either part are available on request via https://antoniobruchi.dev.
 
 Versions up to and including commit `2eb95e5` were released under the MIT licence, and anyone who already has them keeps those rights.
-
-A future mobile app will be licensed separately.
