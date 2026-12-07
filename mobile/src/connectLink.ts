@@ -36,6 +36,16 @@ export function pairOutcome(result: Session | 'pending' | 'denied'): { problem: 
   return result === 'denied' ? { problem: 'The owner denied this device' } : null;
 }
 
+/** Why pairing failed, in words the owner can act on. A TeamAI from before the app has no pairing route
+ * and answers 404 or 405: that is the server's age, not the link's fault. */
+export function pairProblem(e: unknown): string {
+  const status = e instanceof ApiError ? e.status : null;
+  if (status === 404 || status === 405) return 'This TeamAI is too old for the app. Update it, restart it and show a new Connect phone code.';
+  if (status === 408) return 'TeamAI did not answer in time. Show a new Connect phone code and try again.';
+  if (status === null) return 'Cannot reach TeamAI at this address. Check the connection and that the phone trusts its certificate.';
+  return 'Could not sign in with this link. Show a new Connect phone code and try again.';
+}
+
 /** Asked before pairing, for a scan and a pasted link alike: which server the phone is about to trust.
  * Host and port only: never the token or the code. */
 export function connectQuestion(link: ConnectLink): string {

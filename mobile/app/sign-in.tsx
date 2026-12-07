@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Text, TextInput, View } from 'react-native';
-import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink, type ConnectLink } from '@/connectLink';
+import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, pairProblem, parseConnectLink, type ConnectLink } from '@/connectLink';
 import { colors } from '@/theme';
 
 export default function SignIn() {
@@ -32,8 +32,8 @@ export default function SignIn() {
     try {
       const outcome = pairOutcome(await pair(link));
       if (outcome) fail(outcome.problem); // otherwise the root layout notices the saved session and moves on
-    } catch {
-      fail('Could not sign in with this link. Show a new Connect phone code and try again.');
+    } catch (e) {
+      fail(pairProblem(e));
     }
   };
 

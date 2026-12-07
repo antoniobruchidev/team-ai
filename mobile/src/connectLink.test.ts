@@ -1,4 +1,4 @@
-import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, parseConnectLink } from './connectLink';
+import { connectQuestion, isRepeatScan, linkProblem, pair, pairOutcome, pairProblem, parseConnectLink } from './connectLink';
 import { loadSession, clearSession } from './session';
 
 jest.mock('expo-secure-store', () => {
@@ -152,5 +152,19 @@ describe('connectQuestion', () => {
     expect(q).toBe('Connect to 100.64.0.1:7443?');
     expect(q).not.toContain('secret');
     expect(q).not.toContain('code');
+  });
+});
+
+describe('pairProblem', () => {
+  const { ApiError } = require('./api');
+  it.each([404, 405])('says the server is too old when it has no pairing route (%i)', (status) => {
+    expect(pairProblem(new ApiError(status, null, 'x'))).toMatch(/too old for the app/);
+  });
+  it('blames the link for a refusal', () => {
+    expect(pairProblem(new ApiError(403, null, 'x'))).toMatch(/^Could not sign in with this link/);
+  });
+  it('says so when nothing answered', () => {
+    expect(pairProblem(new ApiError(408, 'timeout', 'x'))).toMatch(/did not answer in time/);
+    expect(pairProblem(new Error('fetch failed'))).toMatch(/^Cannot reach TeamAI at this address/);
   });
 });

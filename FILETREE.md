@@ -1255,7 +1255,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator and Super panes while shown, the voice review sheet and the red record button. <!--hash:e1c03415-->
 - `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:e114653c-->
 - `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:a56d0bb1-->
-- `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link, asking Connect to <host>? before pairing. <!--hash:31a05c07-->
+- `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link, asking Connect to <host>? before pairing. <!--hash:d37519ac-->
 - `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:c78bbc35-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: looks every 3 s while pending, stays through network failures, Check again, Sign out. <!--hash:20afd55a-->
 
@@ -1286,8 +1286,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `authSignal.ts` — Tells the root layout to re-check the session when a poll fails with 401 or a device pending/denied 403. <!--hash:dab2aadf-->
 - `base64.test.ts` — Tests base64 against the standard encoding and round trips arbitrary bytes. <!--hash:11ef848a-->
 - `base64.ts` — Pure base64 encode and decode for terminal bytes crossing into the web view. <!--hash:6c90ae43-->
-- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:3e2b271f-->
-- `connectLink.ts` — Parses and checks the Connect phone link (http refused), words the connect question, and redeems its one-use pair code once. <!--hash:4525ece0-->
+- `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:5dbcea8f-->
+- `connectLink.ts` — Parses and checks the Connect phone link (http refused), words the connect question, and redeems its one-use pair code once. <!--hash:278c0a34-->
 - `gate.test.ts` — Tests gateOf, routeFor, gateAfter keeping the gate through network failures, waitingStep and waitingText. <!--hash:e417f659-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied, keeps the gate through network failures, picks the screen group and the waiting screen's step. <!--hash:a2bd4e32-->
 - `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:b8dfd3a8-->
