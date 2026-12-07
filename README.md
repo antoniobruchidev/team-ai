@@ -2,31 +2,57 @@
 
 A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Python, loop and human-input nodes into a graph and watch runs execute live. A FastAPI backend (port 7440) runs the graph; a Vite/React frontend (port 7441 in dev) edits and observes it.
 
-## Prerequisites
+## Install
 
-- Python 3.13.13 (pyenv)
-- Node 24 via nvm (`source ~/.nvm/nvm.sh`)
+These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
 
-## Setup
+### 1. Requirements
+
+- **Linux with systemd.** Code nodes run in a sandbox built on bubblewrap and a systemd user session, and there is no unsandboxed fallback. macOS and Windows are untested, and code nodes cannot run there.
+- **Python 3.11 or newer** (developed on 3.13) and **Node 24** (for example through [nvm](https://github.com/nvm-sh/nvm)).
+- **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
+- Docker is not needed to run TeamAI.
+
+### 2. Clone, install, start
 
 ```bash
-python -m venv backend/.venv
+git clone https://github.com/antoniobruchidev/team-ai.git
+cd team-ai
+python3 -m venv backend/.venv
 backend/.venv/bin/pip install -e "backend[dev]"
-cd frontend && source ~/.nvm/nvm.sh && npm ci
-```
-
-Copy `.env.example` to `.env` and fill in the provider keys you need (all optional; the `fake` provider needs none):
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `OPENROUTER_API_KEY`.
-
-## Run
-
-Development (backend with reload on 7440, Vite on 7441):
-
-```bash
+(cd frontend && npm ci)
+cp .env.example .env
 scripts/dev.sh
 ```
 
-Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+`scripts/dev.sh` starts the backend on port 7440 and the frontend on port 7441, and keeps your data in `data/` inside the clone. In a second terminal, print the sign-in link and open it once in the browser (nothing is served without a token, on localhost too):
+
+```bash
+scripts/login.sh
+```
+
+Then open `http://localhost:7441/?workflow=example-loop`.
+
+### 3. First run
+
+- **Try the example first.** `example-loop` uses the built-in `fake` provider, so it runs with no key and no account: press Run, and type `ok` when the run pauses at `Approve?`. It is described under [Example workflow](#example-workflow-example-loop).
+- **Model keys** are all optional. Paste them in Settings → Models, or put them in `.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `OPENROUTER_API_KEY`) and restart. A key saved in Settings wins over `.env`. Local providers are set up in the same tab; see [docs/guide/settings.md](docs/guide/settings.md).
+- **The Operator** (the resident agent that owns a workflow) is a Claude Code session, so it needs [Claude Code](https://claude.com/claude-code) installed and a Claude login. It always runs as its own OS user: run `sudo scripts/setup-operator-user.sh` once and follow [Operator as its own OS user](#operator-as-its-own-os-user) before the first Start.
+- **If code nodes fail** with `sandbox unavailable`, the canvas notice gives the reason; the checks are in the setup guide's "Sandbox requirements".
+
+### 4. Optional
+
+- **Serve the built UI from the backend** instead of the dev servers: see [Production](#production).
+- **Phone access** over Tailscale, and voice messages to the Operator: [docs/guide/phone-access.md](docs/guide/phone-access.md), [docs/guide/phone-voice.md](docs/guide/phone-voice.md). Voice transcription needs a Whisper environment of your own (see [Phone access](#phone-access) below).
+- **Telegram** notifications through a bot of your own: [docs/guide/telegram.md](docs/guide/telegram.md).
+- **Packages and the deployer**, to run a workflow on a server: [docs/guide/packages.md](docs/guide/packages.md), [docs/guide/deployer.md](docs/guide/deployer.md).
+- **Eyeball** is a separate tool used while developing TeamAI itself. TeamAI runs without it.
+
+### 5. Licence
+
+AGPL-3.0-only with one additional attribution term; see [Licence](#licence).
+
+## Workflows and the picker
 
 Your workflows save themselves on every edit into `data/workflows/` (gitignored). `workflows/` in the repo holds the shipped examples and is never written: editing an example saves your copy into `data/workflows/` under the same name, and from then on your copy is the one opened (delete it to get the example back). Set `HARNESS_USER_WORKFLOWS_DIR` to keep them elsewhere.
 
