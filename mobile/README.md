@@ -56,3 +56,7 @@ The iPhone build needs an Apple developer account and the phone registered with 
 ## Signing in
 
 Sign in with the link TeamAI shows under `Connect phone` in Settings → Devices (scan its QR code or paste the link). The link must start with `https`: the app refuses plain `http`. See `docs/guide/phone-access.md` for reaching TeamAI over Tailscale. Examples in this repository use `100.64.0.1` and port `7440`.
+
+## Licence
+
+The app is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you can read it, build it and change it for noncommercial use, but not sell it. The rest of the repository is under the AGPL (see the root `README.md`). For a commercial licence, get in touch through https://antoniobruchi.dev.

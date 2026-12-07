@@ -16,6 +16,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- The phone app in `mobile/` has its own licence, PolyForm Noncommercial 1.0.0: read, build and change it for noncommercial use. The rest of TeamAI stays under the AGPL.
 - A workflow's Operator asks you what the workflow is for when its goal is empty, before it builds or proposes anything.
 - The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
 - A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
