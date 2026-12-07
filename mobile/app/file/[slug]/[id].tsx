@@ -11,7 +11,7 @@ import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
 import { MONO } from '@/mono';
 import { colors } from '@/theme';
-import { allowsNavigation, mustReset } from '@/webNavigation';
+import { allowsNavigation, mustReset, NO_DETECTORS } from '@/webNavigation';
 
 
 type Shown =
@@ -192,7 +192,7 @@ function HtmlView({ html }: { html: string }) {
       javaScriptCanOpenWindowsAutomatically={false}
       mixedContentMode="never"
       allowsLinkPreview={false}
-      dataDetectorTypes="none"
+      dataDetectorTypes={NO_DETECTORS}
       mediaPlaybackRequiresUserAction
       allowsInlineMediaPlayback={false}
     />

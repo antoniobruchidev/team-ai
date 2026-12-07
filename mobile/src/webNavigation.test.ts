@@ -31,3 +31,8 @@ describe('mustReset', () => {
     },
   );
 });
+
+test('link detection is switched off with a list, never a bare string (a string aborts the app on Android)', () => {
+  const { NO_DETECTORS } = require('./webNavigation');
+  expect(NO_DETECTORS).toEqual(['none']);
+});

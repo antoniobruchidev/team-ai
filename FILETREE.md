@@ -1261,7 +1261,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/file/[slug]/
 
-- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off, no navigation, reset if it navigates. <!--hash:6e358005-->
+- `[id].tsx` — One handed file: markdown, monospace text, an image from memory, or HTML with JavaScript off, no navigation, reset if it navigates. <!--hash:cf7b9fa6-->
 
 ## mobile/app/shell/
 
@@ -1277,7 +1277,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:b747f8cf-->
-- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:bb105054-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:c9186eea-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown, Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:b7c42c61-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
 - `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:8be398fe-->
@@ -1335,8 +1335,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlock.ts` — Holds the shell unlock: ensure with a reason, submit password, cancel, lapsed, lock, refusal sentences, sheet text; zustand store useUnlock. <!--hash:93c4bc2d-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
-- `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:ba6e55dc-->
-- `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:e5d3ca39-->
+- `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->
+- `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:279b380f-->
 
 ## mobile/src/stores/
 

@@ -12,3 +12,7 @@ export function allowsNavigation(url: string): boolean {
 export function mustReset(url: string): boolean {
   return url !== '' && url !== 'about:blank';
 }
+
+/** No phone numbers or addresses turned into links (an iPhone setting). Always a list: on Android the
+ * library hands the value to native code as it is, and a bare string aborts the app there. */
+export const NO_DETECTORS: ['none'] = ['none'];

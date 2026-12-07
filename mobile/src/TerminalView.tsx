@@ -5,7 +5,7 @@ import { createOutbox, parsePageMessage } from './terminalBridge';
 import { connect, type Feed } from './terminalFeed';
 import { TERMINAL_HTML } from './terminalHtml';
 import { colors } from './theme';
-import { allowsNavigation, mustReset } from './webNavigation';
+import { allowsNavigation, mustReset, NO_DETECTORS } from './webNavigation';
 
 export type TerminalViewHandle = {
   /** Writes bytes to the session; does nothing unless the view has `input`. */
@@ -110,7 +110,7 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
       mixedContentMode="never"
       // A read-only screen: no link previews, no detected phone numbers, no system text zoom.
       allowsLinkPreview={false}
-      dataDetectorTypes="none"
+      dataDetectorTypes={NO_DETECTORS}
       textZoom={100}
       hideKeyboardAccessoryView
       bounces={false}
