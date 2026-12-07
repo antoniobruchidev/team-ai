@@ -1,6 +1,6 @@
 # Talking to the Operator from the phone
 
-TeamAI lets you talk to a workflow's Operator by voice from a phone. You record a message, it is transcribed on your own machine and typed into the Operator's session, and the reply comes back on screen and, on request, read aloud. This page covers the phone layout, recording, menus, replies and the transcription settings. To reach the UI from a phone first, see the phone access page. To control the desktop canvas with your hands, started and stopped by voice, see [Hand gestures on the canvas](gestures.md).
+TeamAI lets you talk to a workflow's Operator by voice from a phone. You record a message, it is transcribed on your own machine and typed into the Operator's session, and the reply comes back on screen and, on request, read aloud. This page covers the phone layout, recording, menus, replies and the transcription settings. To reach the UI from a phone first, see the phone access page. To control the desktop canvas with your hands, started and stopped by voice, see [Hand gestures on the canvas](gestures.md). The phone app, which can also transcribe on the phone itself, is described in [The phone app](mobile-app.md).
 
 ## The phone layout
 
@@ -16,7 +16,7 @@ If the Operator is stopped, a `Start operator` button takes the terminal's place
 
 Tap the button to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing leaves the phone before `Send`.
 
-The clip is transcribed on the machine that runs TeamAI, never by a third-party service, and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
+The clip is transcribed on the machine that runs TeamAI, never by a third-party service (this page is about the web page; the phone app can instead use the phone's own speech service, see [The phone app](mobile-app.md)), and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
 
 Speak Italian, English or a mix of the two. The Operator always answers in English: the rule is in its system prompt as well as in its skill.
 

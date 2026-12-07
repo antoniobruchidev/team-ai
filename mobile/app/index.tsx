@@ -1,0 +1,36 @@
+import { useIsFocused } from 'expo-router';
+import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { OperatorPane } from '@/OperatorPane';
+import { SuperPane } from '@/SuperPane';
+import { useSuperStatus } from '@/stores/superStatus';
+import { useUi } from '@/stores/ui';
+import { voiceTarget } from '@/superPane';
+import { TopBar } from '@/TopBar';
+import { useWorkflows } from '@/stores/workflows';
+import { colors } from '@/theme';
+import { ReviewSheet } from '@/voice/ReviewSheet';
+import { RecordButton } from '@/voice/RecordButton';
+
+export default function Index() {
+  const slug = useWorkflows((s) => s.slug);
+  const superOpen = useUi((s) => s.superOpen);
+  const superRunning = useSuperStatus((s) => s.running);
+  const insets = useSafeAreaInsets();
+  // The panes' terminals and the Operator's poll run only while this screen is shown. The review sheet
+  // stays: a heard text waiting for Send survives a visit to another screen.
+  const focused = useIsFocused();
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.bg, paddingBottom: insets.bottom }}>
+      <TopBar />
+      <View style={{ flex: 85 }}>
+        {focused && <OperatorPane key={slug ?? ''} slug={slug} />}
+        {focused && <SuperPane />}
+        <ReviewSheet />
+      </View>
+      <View style={{ flex: 15, alignItems: 'center', justifyContent: 'center' }}>
+        <RecordButton target={voiceTarget({ superOpen, running: superRunning, slug })} />
+      </View>
+    </View>
+  );
+}

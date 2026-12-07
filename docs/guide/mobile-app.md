@@ -1,0 +1,96 @@
+# The phone app
+
+TeamAI has a phone app for Android and iPhone, in `mobile/` in the repository. It is a companion to the canvas on your machine, not a replacement: you talk to the Operators, decide the simple proposals and tickets, and look at what an agent handed you. This page says what it does, how to sign in and what asks for the shell password.
+
+The app is new. It has been written and its logic tested, but nobody has run it on a phone yet, so treat this page as what the code is meant to do. Building and installing it is described in `mobile/README.md`.
+
+## Signing in
+
+Open `Connect phone` in Settings → Devices on your machine. It shows a QR code and a link. In the app, scan the code or paste the link. Before it connects, the app asks "Connect to <address>?" with the address the link points at: check it is your machine, then press `Connect`; `Cancel` sends nothing. The link works once and expires after 10 minutes. The link must start with `https`: the app refuses plain `http` on both platforms, and empties the field when it does. Reach TeamAI through your Tailscale address (see the phone access page).
+
+If device approval is on, a phone that is not yet allowed shows "Waiting for the owner" and checks again every few seconds. Press `Allow` for it in Settings → Devices. A denied phone says so and stops checking: `Check again` looks once more, and `Sign out` lets you try another link. While TeamAI cannot be reached, the waiting screen stays as it is.
+
+The token and the device id are kept in the phone's secure storage. The app never displays them, except that a link you paste stays visible in the sign-in field until it is used. On Android, the secure storage is left out of the phone's cloud backup and device transfer.
+
+A link from outside the app (a `teamai:` link on a web page, for example) cannot open any screen: if it launches the app, the app opens on its home screen; if the app is already open, the link is ignored.
+
+## The screen
+
+The top bar holds the workflow picker and five buttons: the super-operator (the robot icon), proposals, tickets, files and settings. Proposals and tickets show a count, and files shows a dot when something new was handed to you. Under the bar is the pane for the chosen workflow's Operator, and a record button at the bottom.
+
+## When TeamAI cannot be reached
+
+At launch the app shows "Connecting…" until TeamAI answers or a request gives up. A request gives up after 15 seconds (30 for the shell password and starting the super-operator, about 4 and a half minutes for a voice clip sent to the machine). While TeamAI cannot be reached, the top bar says "Cannot reach TeamAI, retrying", the Operator's menu buttons are hidden, and once it answers again both terminals reopen and the workflow list is read again. The app never sends anything a second time by itself: a voice message that got no answer says "No answer from TeamAI: it may have arrived. Check the session before sending again.", and an approve, reject, dismiss or return that got no answer says it may have been applied and to pull to refresh before trying again.
+
+## The Operator pane
+
+The pane shows the Operator's terminal, read-only. If the Operator is stopped, a `Start operator` button takes its place. When the session shows a numbered menu, such as a permission prompt, the pane shows one button per choice plus `Esc`. The buttons become pressable a moment after the menu appears, and a tap sends that key once.
+
+The app sends no other keys to the Operator. You talk to it by voice.
+
+## Voice
+
+Tap the record button to record and tap again to stop. A recording stops by itself at 5 minutes, and with `On this phone` also when the phone's recognition ends by itself (the iPhone stops it after about a minute): you then review the text heard so far. An error under the record button goes after a few seconds, or at once when you tap it. You see the text and can `Send` or `Cancel` it (the text is shown, not editable); nothing is sent to TeamAI as text until you press Send. The text goes to the Operator of the chosen workflow, or to the super-operator while its pane is open and it is running. Settings → Transcription decides where the audio is turned into text.
+
+- **On my machine** (the default). Your recording goes to your TeamAI and is turned into text there.
+- **On this phone**. Your phone's own speech service turns your voice into text. Apple or Google may process the audio on their servers. Nothing goes to TeamAI until you press Send. A language picker (Italian or English) appears for this choice.
+
+If the phone has no speech recognition, Settings says so and `On this phone` is disabled. The microphone, and for `On this phone` speech recognition, each ask for permission the first time. The app does not offer an "on-device only" recognition switch.
+
+## The super-operator and the shell password
+
+The robot icon in the top bar opens the super-operator's pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The password sheet names the server it is for and what it is about to do (for example "Type it to start the super-operator."), and it closes by itself, doing nothing, if the app goes to the background. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out first ends the unlock on the server, as `Lock now` does, then forgets it on the phone; if the server cannot be reached then, its copy lapses after 10 idle minutes.
+
+Need the shell password:
+
+- starting the super-operator;
+- letting the dogs out;
+- watching its terminal;
+- speaking to it (a voice message sent to it);
+- the text of a handed shell command, and running it.
+
+Do not need it:
+
+- reading whether it is running;
+- stopping it;
+- bringing the dogs in;
+- reading the list of files and of handed commands (a command's text shows only after you unlock).
+
+For the super-operator to be usable from the phone, the machine needs shell handoffs on (`HARNESS_SHELL_HANDOFF=1`), a shell password set (`scripts/shell-password.sh`) and device approval on, because the unlock belongs to an approved device. Otherwise starting it, the dogs and typing to it stay on your machine (see Security and Phone access).
+
+## Proposals
+
+The Proposals screen lists what waits for you, newest first, and shows the facts of each one. Approving is offered only for these kinds: code, node, limits, registry, sites, group, stop service, box agent and profile. Approving a node or code proposal lets that code run in the workflow. For a node or code proposal that replaces an existing version, the phone shows the whole new code but not the difference from the old one: it says "The full diff is on the desktop".
+
+Only `Reject` is offered, with the line "Decide this one on the desktop", for:
+
+- deploy, update, settings push, remove and master-node proposals, and any kind the app does not know;
+- a node or code proposal that adds new providers, or uses a service whose keys the phone cannot see (any service from a provider other than RunPod, or a conflict that names a provider);
+- a proposal of any kind with text too long for the phone to show in full (text is cut at 20 000 characters).
+
+Only `Reject` is offered, with a line saying to pull to try again, when:
+
+- a node proposal's test result could not be read;
+- a limits proposal's current limits could not be read (while they are being read, the line says "Reading the current limits…").
+
+Neither button is offered while the reviewer holds a proposal, or when the phone could not read the reviewer's list ("Could not check the reviewer: pull to try again").
+
+## Tickets
+
+The Tickets screen lists open tickets and shows one as text. You can dismiss a ticket (the phone sends the fixed reason "Dismissed on the phone") or return it to the Operator with a note you type. Editing a ticket, and sending it to Claude, stay on the desktop.
+
+## Files and handed commands
+
+The Files screen lists what the Operator and the super-operator handed you: files and shell commands. A file opens on the phone: markdown and text as text, an image as an image, and HTML in a view that says "Shown without scripts or network": the app blocks scripts, loading from the network, links and frames. A file too large for the phone says so.
+
+A handed command opens on its own screen with its reason, where it would run and the command itself. Seeing it needs the shell password. It runs only when you press `Run`: opening the screen never runs it, and Run is offered once. Read all of it first: it runs as you, on your machine.
+
+After `Run`, a row of keys (Enter, Ctrl-C, Tab and the four arrows) and a text field with `Send` appear, greyed until the command is running; once it has ended they go. What you type goes to the command, which runs as you on your machine. If the command has not started a moment after `Run`, the screen says "It has not started: press Enter below" and offers the same keys. `Close` (asks first) closes the command. If the unlock lapses, the screen offers `Unlock to continue`.
+
+## What stays on the desktop
+
+The canvas and building workflows, deploys, Settings (providers, models, devices, secrets), approving device requests, editing tickets and sending them to Claude, and the proposals listed above as desktop-only. The app has no "Say it" for menus and does not read replies aloud: both are on the phone web page.
+
+## Settings
+
+Settings in the app has four parts: Server (its address, whether the phone is registered as a device, `Sign out`), Transcription, Shell and About. Signing out asks first, ends the shell unlock on the server, forgets the session and the unlock on the phone, and returns to the sign-in screen. The transcription choice stays on the phone after signing out.
