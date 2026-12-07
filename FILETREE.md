@@ -1241,11 +1241,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:7084b6e1-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins. <!--hash:676a91ce-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins. <!--hash:a86b170b-->
 - `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:10aefc8c-->
-- `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:63eaf295-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:85cfe636-->
+- `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:900feb08-->
 
 ## mobile/app/
 

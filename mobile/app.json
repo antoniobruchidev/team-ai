@@ -63,7 +63,8 @@
             "com.google.android.tts"
           ]
         }
-      ]
+      ],
+      "expo-asset"
     ]
   }
 }
