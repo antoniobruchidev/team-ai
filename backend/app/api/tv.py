@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel
 
+from app.api import handed, runs, storage
 from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
 
@@ -45,3 +46,37 @@ def issue_token(body: IssueBody, request: Request, _: Principal = Depends(requir
 def revoke_token(body: RevokeBody, request: Request, _: Principal = Depends(require_owner)) -> Response:
     request.app.state.tv_tokens.revoke(body.token)
     return Response(status_code=204)
+
+
+def _slug(request: Request) -> str:
+    slug = tv_slug(request)
+    if slug is None:
+        raise HTTPException(401, "not authorised")
+    return slug
+
+
+@tv_router.get("/tv/storage/{node_id}/files/{path:path}")
+async def tv_download(node_id: str, path: str, request: Request):
+    return await storage.download(_slug(request), node_id, path, request)
+
+
+@tv_router.get("/tv/storage/{node_id}/thumbs/{path:path}")
+async def tv_thumb(node_id: str, path: str, request: Request):
+    return await storage.thumb(_slug(request), node_id, path, request)
+
+
+@tv_router.get("/tv/files/{file_id}")
+async def tv_file(file_id: str, request: Request):
+    return await handed.get_file(_slug(request), file_id, request)
+
+
+@tv_router.get("/tv/runs/{run_id}/blobs/{blob_id}")
+async def tv_blob(run_id: str, blob_id: str, request: Request) -> dict:
+    slug = _slug(request)
+    try:
+        run = await request.app.state.run_store.get_run(run_id)
+    except KeyError:
+        raise HTTPException(404, "run not found")
+    if run.workflow_slug != slug:
+        raise HTTPException(404, "run not found")
+    return await runs.get_blob(run_id, blob_id, request)
