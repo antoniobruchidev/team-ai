@@ -152,7 +152,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
-- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:99a054bf-->
+- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
 - `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:c8e22f8f-->
@@ -463,7 +463,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/tv/
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
-- `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:ecc13053-->
+- `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:4bad3c45-->
 - `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:17f4480c-->
 - `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:8e5e57e1-->
 
@@ -551,7 +551,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
-- `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:ac901b54-->
+- `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
 - `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:28439fe4-->
 - `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, renewal chains and their 12-hour limit, the renew route, and refusal by every ordinary route. <!--hash:57c67f36-->
@@ -1281,7 +1281,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `LICENSE.md` — PolyForm Noncommercial License 1.0.0 for the phone app, with the required copyright notice. <!--hash:945c704b-->
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, cast to a TV with your own receiver, and (owner only) build and install it on Android and iPhone. <!--hash:c752e05e-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, cast to a TV with your own receiver, and (owner only) build and install it on Android and iPhone. <!--hash:7f5f5745-->
 - `app.config.js` — Expo dynamic config: app.json plus the Google Cast plugin and the receiver app id (CAST_APP_ID or cast.json), also exposed to the app as extra. <!--hash:fbb274c3-->
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:3b029b7e-->
 - `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:0b7f73dc-->

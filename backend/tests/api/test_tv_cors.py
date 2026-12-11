@@ -35,6 +35,47 @@ def test_the_setting_reads_comma_separated_origins(monkeypatch, tmp_path):
     assert Settings(env_file=None, _env_file=None).tv_origins == []
 
 
+@pytest.mark.parametrize("given, kept", [
+    ("HTTPS://TV.Example.COM", ["https://tv.example.com"]),
+    ("https://tv.example.com:8443", ["https://tv.example.com:8443"]),
+    ("http://localhost, http://localhost:7441, http://127.0.0.1:5173", ["http://localhost", "http://localhost:7441",
+                                                                       "http://127.0.0.1:5173"]),
+    ("null", []),
+    ("*", []),
+    ("https://*.example.com", []),
+    ("http://tv.example.com", []),  # plain http only for a local preview
+    ("https://tv.example.com/tv", []),  # an origin has no path
+    ("tv.example.com", []),
+    ("https://user@tv.example.com", []),
+    ("http://localhost.example.com", []),
+    ("https://tv.example.com, *, https://b.example.com", ["https://tv.example.com", "https://b.example.com"]),
+])
+def test_the_setting_keeps_only_exact_origins(monkeypatch, given, kept):
+    monkeypatch.setenv("HARNESS_TV_ORIGINS", given)
+    assert Settings(env_file=None, _env_file=None).tv_origins == kept
+
+
+def test_a_dropped_origin_is_logged(monkeypatch, caplog):
+    monkeypatch.setenv("HARNESS_TV_ORIGINS", "https://tv.example.com,*,null")
+    with caplog.at_level("WARNING"):
+        assert Settings(env_file=None, _env_file=None).tv_origins == ["https://tv.example.com"]
+    dropped = [r.getMessage() for r in caplog.records if "HARNESS_TV_ORIGINS" in r.getMessage()]
+    assert len(dropped) == 2 and any("'*'" in m for m in dropped) and any("'null'" in m for m in dropped)
+
+
+@pytest.mark.parametrize("origin", [None, TV, "https://evil.example.com"])
+def test_every_tv_response_varies_by_origin_once_origins_are_listed(client, tv_token, origin):
+    _listed(client, TV)
+    headers = {"Origin": origin} if origin else {}
+    r = _bare(client).get(f"/api/tv/files/nope?tv={tv_token}", headers=headers)
+    assert "Origin" in r.headers.get("vary", "")
+
+
+def test_no_vary_header_is_added_while_no_origin_is_listed(client, tv_token):
+    r = _bare(client).get(f"/api/tv/files/nope?tv={tv_token}", headers={"Origin": TV})
+    assert "Origin" not in r.headers.get("vary", "")
+
+
 def test_empty_setting_gives_no_cross_origin_access(client, tv_token):
     assert client.app.state.settings.tv_origins == []
     r = _bare(client).get(f"/api/tv/nodes/n/last-run?tv={tv_token}", headers={"Origin": TV})
