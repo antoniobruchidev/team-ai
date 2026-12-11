@@ -13,6 +13,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Super window has the dogs-out switch and lists every decision the reviewer made, with its reasons. The top bar says when the dogs are out.
 - Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
+- A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
 
 ### Changed
 

@@ -972,10 +972,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.oxlintrc.json` — Lint configuration for the frontend, enabling React hook and component export rules. <!--hash:6fa991da-->
 - `index.html` — HTML entry page that loads the React app into the root element and sets the page title. <!--hash:3b45f2b4-->
 - `package.json` — Frontend package manifest declaring the React app's scripts, runtime dependencies and build steps. <!--hash:c80bb707-->
+- `tv.html` — HTML entry page of the TV build: loads the Cast receiver framework and the TV page into the root element. <!--hash:00000000-->
 - `tsconfig.app.json` — TypeScript compiler settings for the frontend app and its test sources. <!--hash:9705b950-->
 - `tsconfig.json` — Root TypeScript project file that references the app and node tsconfig files, compiling nothing itself. <!--hash:1ffef600-->
 - `tsconfig.node.json` — TypeScript settings for the Vite config file, with strict unused-code checks and Node module resolution. <!--hash:8455dcbc-->
 - `vite.config.ts` — Vite dev and build config: React plugin, MediaPipe gesture WASM serving, dev port and API proxies to the backend. <!--hash:2ca5a2ea-->
+- `vite.tv.config.ts` — Vite build config of the TV page: `tv.html` built under the `/tv/` base into `dist-tv`. <!--hash:00000000-->
 - `vitest.config.ts` — Vitest config for frontend tests: jsdom environment, global test APIs, and the shared test setup file. <!--hash:73776d3c-->
 
 ## frontend/public/assets/gestures/
@@ -1139,9 +1141,19 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/tv/
 
+- `TvApp.test.tsx` — Tests the TV page's dimming, too-old and gone frames, Display windows opening and closing with runs, and no selection. <!--hash:00000000-->
+- `TvApp.tsx` — The TV page's root: the read-only canvas, Display, input and handed-file windows, dimming and status frames, fed by a source. <!--hash:00000000-->
+- `TvCanvas.test.tsx` — Tests that the TV canvas draws a snapshot's nodes without minimap or controls and glows changed nodes for two seconds. <!--hash:00000000-->
+- `TvCanvas.tsx` — Read-only React Flow canvas for the TV, with the fit-all camera hook and the glow on added or changed nodes. <!--hash:00000000-->
 - `applyFeed.test.ts` — Tests that TV feed messages become workflow and run store state, and inline media resolves. <!--hash:00000000-->
 - `applyFeed.ts` — Applies TV feed messages to the workflow and run stores and resolves inline media for the TV page. <!--hash:00000000-->
+- `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:00000000-->
+- `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:00000000-->
+- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:00000000-->
 - `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:00000000-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait and direct_failed. <!--hash:00000000-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff, and the Cast channel with relayed chunks and control messages. <!--hash:00000000-->
+- `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:00000000-->
 
 ## frontend/src/store/
 

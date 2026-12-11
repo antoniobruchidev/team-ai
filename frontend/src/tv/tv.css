@@ -1,0 +1,17 @@
+/* The TV page: the canvas full screen, nothing that takes input, and the dimmed state. */
+html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #191b21; }
+/* A TV is a screen, never an input: nothing reacts to a pointer, the windows' layer included. */
+*, *::before, *::after { pointer-events: none !important; cursor: none !important; user-select: none !important; }
+.tv-root { position: fixed; inset: 0; }
+body { transition: opacity 600ms ease; }
+body.tv-dimmed { opacity: 0.4; }
+.tv-frame {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--txt, #d6d9e0); font-size: 2.2rem; text-align: center; padding: 0 10vw;
+}
+/* An added or changed node glows for a moment. */
+.react-flow__node.tv-glow > * { animation: tv-glow 2000ms ease-out; }
+@keyframes tv-glow {
+  0% { box-shadow: 0 0 0 3px #f5c542, 0 0 28px 8px rgba(245, 197, 66, 0.8); }
+  100% { box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; }
+}
