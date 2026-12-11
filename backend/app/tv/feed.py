@@ -34,16 +34,18 @@ def media_refs(node_type: str, inputs: dict) -> list[tuple[str, str]]:
         if not isinstance(item, dict):
             continue
         storage, path = item.get("storage"), item.get("path")
-        if not (isinstance(storage, str) and re.fullmatch(r"[A-Za-z0-9_-]+", storage) and isinstance(path, str)):
-            continue
-        if path.rpartition(".")[2].lower() not in _MEDIA_EXT or "." not in path:
-            continue
-        if path.startswith("/") or re.search(r"[\\\x00]", path) or re.match(r"[a-z][a-z0-9+.-]*:", path, re.I):
-            continue
-        if any(seg in ("", ".", "..") for seg in path.split("/")):
-            continue
-        out.append((storage, path))
+        if isinstance(storage, str) and re.fullmatch(r"[A-Za-z0-9_-]+", storage) and media_path_ok(path):
+            out.append((storage, path))
     return out
+
+
+def media_path_ok(path) -> bool:
+    """A relative path to a media file a Display window shows: the only storage files a TV may read."""
+    if not isinstance(path, str) or "." not in path or path.rpartition(".")[2].lower() not in _MEDIA_EXT:
+        return False
+    if path.startswith("/") or re.search(r"[\\\x00]", path) or re.match(r"[a-z][a-z0-9+.-]*:", path, re.I):
+        return False
+    return not any(seg in ("", ".", "..") for seg in path.split("/"))
 
 
 def event_refs(node_types: dict[str, str], event: dict) -> list[tuple[str, str]]:

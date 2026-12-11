@@ -40,11 +40,11 @@ const mockLog: string[] = [];
 let mockTokens = 0;
 jest.mock('@/api', () => ({
   api: jest.fn(async (path: string, init: { method?: string; json?: { slug?: string; token?: string } }) => {
-    if (path === '/api/tv/token' && init.method === 'POST') {
+    if (path === '/api/cast/token' && init.method === 'POST') {
       mockLog.push(`issue ${init.json?.slug}`);
       return { token: `t${++mockTokens}`, expires_in: 600 };
     }
-    if (path === '/api/tv/token' && init.method === 'DELETE') {
+    if (path === '/api/cast/token' && init.method === 'DELETE') {
       mockLog.push(`revoke ${init.json?.token}`);
       return undefined;
     }
@@ -155,7 +155,7 @@ test('a session with no TV address tells the TV to take the relay and relays the
   await act(async () => mockSetSession(cast.session));
   await flush();
   expect(cast.session.addChannel).toHaveBeenCalledWith('urn:x-cast:dev.teamai.tv');
-  expect(cast.control()).toEqual([{ type: 'relay' }]);
+  expect(cast.control()).toEqual([{ type: 'relay', v: 1 }]);
   expect(mockLog).toEqual(['issue a', 'open /ws/tv?tv=t1&media=inline']);
   expect(result.casting).toBe(true);
   FakeSocket.all[0].onmessage?.({ data: '{"type":"hello","slug":"a"}' });
@@ -168,7 +168,7 @@ test('with a TV address the TV is sent there with a token, and nothing is relaye
   await mount();
   await act(async () => mockSetSession(cast.session));
   await flush();
-  expect(cast.control()).toEqual([{ type: 'direct', base: 'teamai.example.com', token: 't1' }]);
+  expect(cast.control()).toEqual([{ type: 'direct', v: 1, base: 'teamai.example.com', token: 't1' }]);
   expect(mockLog).toEqual(['issue a']);
 });
 
@@ -181,7 +181,7 @@ test('picking another workflow switches the relay to it', async () => {
   await act(async () => useWorkflows.setState({ slug: 'b' }));
   await flush();
   expect(mockLog).toEqual(['close /ws/tv?tv=t1&media=inline', 'revoke t1', 'issue b', 'open /ws/tv?tv=t2&media=inline']);
-  expect(cast.control()).toEqual([{ type: 'relay' }]);
+  expect(cast.control()).toEqual([{ type: 'relay', v: 1 }]);
 });
 
 test('the session ending stops the relay and revokes its token', async () => {
@@ -207,7 +207,7 @@ test('direct_failed from the TV drops the direct link and moves to the relay', a
   await act(async () => cast.fromTv('{"type":"direct_failed"}'));
   await flush();
   expect(mockLog).toEqual(['revoke t1', 'issue a', 'open /ws/tv?tv=t2&media=inline']);
-  expect(cast.control()).toEqual([{ type: 'direct', base: 'teamai.example.com', token: 't1' }, { type: 'relay' }]);
+  expect(cast.control()).toEqual([{ type: 'direct', v: 1, base: 'teamai.example.com', token: 't1' }, { type: 'relay', v: 1 }]);
 });
 
 test('a refused relay token is replaced once; a second refusal in a row ends the relay', async () => {
@@ -240,4 +240,39 @@ test('a refusal after the feed flowed again counts as a first one', async () => 
   await act(async () => FakeSocket.all[1].onclose?.({ code: 4401 }));
   await flush();
   expect(mockLog).toEqual(['revoke t2', 'issue a', 'open /ws/tv?tv=t3&media=inline']);
+});
+
+test('direct_refused from the TV issues a fresh token once; a second refusal in a row moves to the relay', async () => {
+  usePrefs.setState({ tvAddress: 'https://teamai.example.com' });
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  mockLog.length = 0;
+  await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
+  await flush();
+  expect(mockLog).toEqual(['revoke t1', 'issue a']);
+  expect(cast.control().at(-1)).toEqual({ type: 'direct', v: 1, base: 'teamai.example.com', token: 't2' });
+  mockLog.length = 0;
+  await act(async () => cast.fromTv('{"type":"direct_refused"}'));
+  await flush();
+  expect(mockLog).toEqual(['revoke t2', 'issue a', 'open /ws/tv?tv=t3&media=inline']);
+  expect(cast.control().at(-1)).toEqual({ type: 'relay', v: 1 });
+});
+
+test('a direct refusal after another workflow was picked counts as a first one', async () => {
+  usePrefs.setState({ tvAddress: 'https://teamai.example.com' });
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
+  await flush();
+  await act(async () => useWorkflows.setState({ slug: 'b' }));
+  await flush();
+  mockLog.length = 0;
+  await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
+  await flush();
+  expect(mockLog).toEqual(['revoke t3', 'issue b']);
+  expect(cast.control().at(-1)).toEqual({ type: 'direct', v: 1, base: 'teamai.example.com', token: 't4' });
 });

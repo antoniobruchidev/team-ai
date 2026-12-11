@@ -9,24 +9,37 @@ export function chooseMode(tvAddress: string | null): CastMode {
   return m ? { mode: 'direct', base: m[1] } : { mode: 'relay' };
 }
 
-/** Reads a message from the TV page; `direct_failed` calls `switchToRelay`. Returns true when it did. */
-export function onTvMessage(data: unknown, switchToRelay: () => void): boolean {
+/** Control messages carry the feed protocol's version; their readers take them with or without it. */
+export const CONTROL_V = 1;
+
+export interface TvMessageHandlers {
+  /** The TV could not reach TeamAI itself: move to the relay. */
+  directFailed: () => void;
+  /** TeamAI refused the TV's token (expired or revoked): issue a fresh one. */
+  directRefused: () => void;
+}
+
+/** Reads a message from the TV page and calls its handler. Returns true when it was one. */
+export function onTvMessage(data: unknown, on: TvMessageHandlers): boolean {
+  let type: unknown;
   try {
     const m = typeof data === 'string' ? JSON.parse(data) : data;
-    if (m && typeof m === 'object' && (m as { type?: unknown }).type === 'direct_failed') {
-      switchToRelay();
-      return true;
-    }
+    type = m && typeof m === 'object' ? (m as { type?: unknown }).type : undefined;
   } catch {
-    // not for us
+    return false; // not for us
   }
-  return false;
+  if (type === 'direct_failed') on.directFailed();
+  else if (type === 'direct_refused') on.directRefused();
+  else return false;
+  return true;
 }
 
 export interface DirectLinkDeps {
   send: (json: string) => void;
   issue: (slug: string) => Promise<TvToken>;
   revoke: (token: string) => Promise<void>;
+  /** A renewed token went to the TV. */
+  onRenewed?: () => void;
 }
 
 /** The TV reads the feed itself; the phone only issues the token, tells the TV where to go and keeps the token fresh. */
@@ -45,7 +58,7 @@ export class DirectLink {
     if (run !== this.run) return void (await this.revokeQuietly(issued.token));
     this.token = issued.token;
     this.base = base;
-    this.deps.send(JSON.stringify({ type: 'direct', base, token: issued.token }));
+    this.deps.send(JSON.stringify({ type: 'direct', v: CONTROL_V, base, token: issued.token }));
     this.schedule(issued.expires_in, slug);
   }
 
@@ -73,7 +86,8 @@ export class DirectLink {
         if (run !== this.run) return void (await this.revokeQuietly(next.token));
         const old = this.token;
         this.token = next.token;
-        this.deps.send(JSON.stringify({ type: 'token', token: next.token }));
+        this.deps.send(JSON.stringify({ type: 'token', v: CONTROL_V, token: next.token }));
+        this.deps.onRenewed?.();
         if (old) await this.revokeQuietly(old);
         this.schedule(next.expires_in, slug);
       } catch {

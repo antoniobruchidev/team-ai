@@ -154,3 +154,16 @@ test('a 4401 on the current token after a renewal is reported', async () => {
   sockets[1].drop(4401);
   expect(log).toEqual(['refused']);
 });
+
+test('chunk ids carry a prefix of their own per relay, so two relays never share an id', async () => {
+  const a = setup();
+  const b = setup();
+  await a.relay.start('demo');
+  await b.relay.start('demo');
+  a.sockets[0].say('{"type":"keepalive","v":1}');
+  b.sockets[0].say('{"type":"keepalive","v":1}');
+  const idA = JSON.parse(a.sent[0]).id as string;
+  const idB = JSON.parse(b.sent[0]).id as string;
+  expect(idA).not.toBe(idB);
+  expect(idA).toMatch(/^[a-z0-9]+-m1$/);
+});

@@ -15,7 +15,7 @@ from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
 from app.tv import feed
 
-router = APIRouter()  # owner routes: mounted behind `principal`
+router = APIRouter()  # owner routes: mounted behind `principal`, outside /api/tv/ (the part a proxy may expose)
 tv_router = APIRouter()  # TV-token routes: mounted WITHOUT `principal`, each guarded by tv_slug
 ws_router = APIRouter()
 
@@ -41,7 +41,7 @@ class RevokeBody(BaseModel):
     token: str
 
 
-@router.post("/tv/token")
+@router.post("/cast/token")
 def issue_token(body: IssueBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
     if body.slug == KEY:  # super's files never reach a TV
         raise HTTPException(404, "workflow not found")
@@ -53,7 +53,7 @@ def issue_token(body: IssueBody, request: Request, _: Principal = Depends(requir
     return {"token": token, "expires_in": left}
 
 
-@router.delete("/tv/token", status_code=204)
+@router.delete("/cast/token", status_code=204)
 def revoke_token(body: RevokeBody, request: Request, _: Principal = Depends(require_owner)) -> Response:
     request.app.state.tv_tokens.revoke(body.token)
     return Response(status_code=204)
@@ -66,14 +66,23 @@ def _slug(request: Request) -> str:
     return slug
 
 
+def _media_path(path: str) -> str:
+    """Only the media files a Display shows (the feed's own rule): a TV never reads notes or secrets."""
+    if not feed.media_path_ok(path):
+        raise HTTPException(404, "file not found")
+    return path
+
+
 @tv_router.get("/tv/storage/{node_id}/files/{path:path}")
 async def tv_download(node_id: str, path: str, request: Request):
-    return await storage.download(_slug(request), node_id, path, request)
+    slug = _slug(request)
+    return await storage.download(slug, node_id, _media_path(path), request)
 
 
 @tv_router.get("/tv/storage/{node_id}/thumbs/{path:path}")
 async def tv_thumb(node_id: str, path: str, request: Request):
-    return await storage.thumb(_slug(request), node_id, path, request)
+    slug = _slug(request)
+    return await storage.thumb(slug, node_id, _media_path(path), request)
 
 
 @tv_router.get("/tv/files/{file_id}")

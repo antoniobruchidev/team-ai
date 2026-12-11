@@ -18,13 +18,13 @@ def workflow(client, settings):
 
 @pytest.fixture
 def tv_token(client, workflow):
-    r = client.post("/api/tv/token", json={"slug": "example-loop"})
+    r = client.post("/api/cast/token", json={"slug": "example-loop"})
     assert r.status_code == 200
     return r.json()["token"]
 
 
 def test_issue_resolves_to_slug(client, workflow):
-    r = client.post("/api/tv/token", json={"slug": "example-loop"})
+    r = client.post("/api/cast/token", json={"slug": "example-loop"})
     assert r.status_code == 200
     body = r.json()
     assert body["expires_in"] == TTL_S
@@ -32,15 +32,15 @@ def test_issue_resolves_to_slug(client, workflow):
 
 
 def test_unknown_workflow_is_404(client):
-    assert client.post("/api/tv/token", json={"slug": "nope"}).status_code == 404
+    assert client.post("/api/cast/token", json={"slug": "nope"}).status_code == 404
 
 
 def test_super_slug_is_404(client, workflow):
-    assert client.post("/api/tv/token", json={"slug": KEY}).status_code == 404
+    assert client.post("/api/cast/token", json={"slug": KEY}).status_code == 404
 
 
 def test_operator_cannot_issue(client, operator, workflow):
-    assert operator.post("/api/tv/token", json={"slug": "example-loop"}).status_code == 403
+    assert operator.post("/api/cast/token", json={"slug": "example-loop"}).status_code == 403
 
 
 def test_expired_token_resolves_none():
@@ -129,7 +129,7 @@ def test_threads_issue_while_others_revoke_and_resolve():
 
 
 def test_delete_revokes(client, tv_token):
-    r = client.request("DELETE", "/api/tv/token", json={"token": tv_token})
+    r = client.request("DELETE", "/api/cast/token", json={"token": tv_token})
     assert r.status_code == 204
     assert client.app.state.tv_tokens.resolve(tv_token) is None
 
@@ -169,3 +169,10 @@ def test_tv_router_sits_outside_principal(client, tv_token):
     # 404 (no such route), not 401: the owner login is not in front of the TV routes
     client.headers.pop("Authorization")
     assert client.get("/api/tv/nothing-here", headers={"Authorization": f"Bearer {tv_token}"}).status_code == 404
+
+
+def test_token_routes_are_not_under_the_tv_prefix(client, tv_token):
+    # /api/tv/ is reachable from the internet through the owner's proxy: issuing lives elsewhere
+    assert client.post("/api/tv/token", json={"slug": "example-loop"}).status_code in (404, 405)
+    assert client.request("DELETE", "/api/tv/token", json={"token": tv_token}).status_code in (404, 405)
+    assert client.app.state.tv_tokens.resolve(tv_token) == "example-loop"

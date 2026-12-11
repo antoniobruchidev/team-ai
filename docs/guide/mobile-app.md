@@ -89,7 +89,7 @@ After `Run`, a row of keys (Enter, Ctrl-C, Tab and the four arrows) and a text f
 
 ## Cast to your TV
 
-You can show a workflow's canvas on a Chromecast or Google TV. Pick a workflow in the Operator pane and tap `Cast` (the button appears only when the app was built with a receiver app ID), then choose a Chromecast or Google TV on the same network.
+You can show a workflow's canvas on a Chromecast or Google TV. Pick a workflow with the picker in the top bar and tap `Cast` next to it (the button appears only when the app was built with a receiver app ID), then choose a Chromecast or Google TV on the same network.
 
 The TV shows only that workflow's canvas, full screen and fitted to the screen, and keeps it live: run states and edits made by the Operator, the super-operator or any open tab appear as they happen, and changed nodes glow briefly. Display, Picker and Human input windows and the files the Operator hands over appear too, view-only. The TV never takes input. Shell handoffs, approvals, settings, Operator replies and the super-operator's files never appear on it.
 
@@ -98,7 +98,7 @@ Picking another workflow on the phone switches the TV to it. Stopping the cast e
 Two ways to feed the TV:
 
 - **Relay** (the default): the phone passes the live feed to the TV. It needs no domain or certificate, but the app must stay open. If the phone stops, the TV dims after about 25 seconds. In this mode images show as small previews and clips as a still frame.
-- **Direct**: in Settings, set `TV address` to an https address the TV can reach TeamAI at. It must serve only the TV page and the TV routes. The TV then keeps updating while the phone sleeps, with full images and playable clips.
+- **Direct**: in Settings, set `TV address` to an https address the TV can reach TeamAI at. It must serve only the TV page and the TV routes. The TV then keeps updating while the phone is locked for a while (the phone renews access about every half hour while the app is running), with full images and playable clips. How to set up the server side is in "Cast to a TV" and "Cast with your own receiver" in `mobile/README.md`.
 
 To use your own receiver instead, see "Cast with your own receiver" in `mobile/README.md`. Apple TV and AirPlay are not supported yet.
 

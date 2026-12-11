@@ -105,6 +105,20 @@ test('directSource does not reconnect after the workflow is gone', () => {
   src.stop()
 })
 
+test('directSource stops on a refused token (4401) and says so, without retrying it', () => {
+  const closed = vi.fn()
+  const refused = vi.fn()
+  const src = directSource('h', 'tok', true, refused)
+  src.start(() => {}, closed)
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401)
+  expect(refused).toHaveBeenCalledTimes(1)
+  expect(closed).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(60_000)
+  expect(FakeSocket.all).toHaveLength(1)
+  src.stop()
+})
+
 function fakeCast() {
   let listener: ((e: { senderId?: string; data: unknown }) => void) | null = null
   const sent: { ns: string; sender: string | undefined; data: unknown }[] = []
@@ -126,9 +140,24 @@ test('castSource sends direct_failed to the phone when the direct feed never say
   phone(JSON.stringify({ type: 'direct', base: 'h', token: 'tok' }))
   expect(last().url).toBe('wss://h/ws/tv?tv=tok&media=url')
   vi.advanceTimersByTime(DIRECT_WAIT_MS)
-  expect(sent).toEqual([{ ns: NAMESPACE, sender: 'phone-1', data: '{"type":"direct_failed"}' }])
+  expect(sent).toEqual([{ ns: NAMESPACE, sender: 'phone-1', data: '{"type":"direct_failed","v":1}' }])
   vi.advanceTimersByTime(60_000)
   expect(FakeSocket.all).toHaveLength(1) // it gave up on direct
+  src.stop()
+})
+
+test.each([true, false])('castSource tells the phone direct_refused on 4401 (greeted first: %s) and reconnects no more', (greeted) => {
+  const { ctx, sent, phone } = fakeCast()
+  const src = castSource(ctx)
+  src.start(() => {}, () => {})
+  phone(JSON.stringify({ type: 'direct', base: 'h', token: 'tok' }))
+  if (greeted) last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401)
+  expect(sent.map((s) => s.data)).toEqual(['{"type":"direct_refused","v":1}'])
+  vi.advanceTimersByTime(60_000)
+  expect(FakeSocket.all).toHaveLength(1)
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'tok2' })) // the phone's fresh token
+  expect(last().url).toBe('wss://h/ws/tv?tv=tok2&media=url')
   src.stop()
 })
 
@@ -137,12 +166,12 @@ test('castSource in direct mode forwards the feed and renews its token', () => {
   const got: string[] = []
   const src = castSource(ctx)
   src.start((m) => got.push(m.type), () => {})
-  phone(JSON.stringify({ type: 'direct', base: 'h', token: 'tok' }))
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'tok' })) // with or without v
   last().feed({ type: 'hello', v: 1, slug: 'a' })
   vi.advanceTimersByTime(DIRECT_WAIT_MS)
   expect(sent).toEqual([])
   expect(got).toEqual(['hello'])
-  phone(JSON.stringify({ type: 'token', token: 'tok2' }))
+  phone(JSON.stringify({ type: 'token', v: 1, token: 'tok2' }))
   expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok2')
   last().drop()
   vi.advanceTimersByTime(1000)

@@ -1,5 +1,15 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { api, handedFileUrl, setMediaResolver, setReadOnly, setTvData, storageFileUrl, storageThumbUrl } from './client'
+import {
+  api,
+  gesturesApi,
+  handedFileUrl,
+  setMediaResolver,
+  setReadOnly,
+  setTvData,
+  storageFileUrl,
+  storageThumbUrl,
+  uploadStorage,
+} from './client'
 
 afterEach(() => {
   setMediaResolver(null)
@@ -21,15 +31,21 @@ test('a resolver answer is used, and a null falls back to the URL', () => {
   expect(handedFileUrl('wf', 'f1')).toBe('/api/workflows/wf/files/f1')
 })
 
-test('read-only: a write is refused without being sent, a read still goes out', async () => {
+test('read-only: no call reaches the owner API, reads and raw fetches included; TV data still answers', async () => {
   const fetch = vi.fn(async () => new Response('null', { status: 200 }))
   vi.stubGlobal('fetch', fetch)
   setReadOnly(true)
   await expect(api.provideInput('r1', 'n1', 'yes')).rejects.toThrow(/read-only/)
   await expect(api.saveWorkflow({ slug: 'a' } as never)).rejects.toThrow(/read-only/)
+  await expect(api.operator('wf')).rejects.toThrow(/read-only/)
+  await expect(api.nodeLastRun('wf', 'n1')).rejects.toThrow(/read-only/)
+  await expect(api.sendVoice('wf', new Blob())).rejects.toThrow(/read-only/)
+  await expect(uploadStorage('wf', 'n1', new File(['x'], 'x.txt'))).rejects.toThrow(/read-only/)
+  await expect(gesturesApi.poll('wf', 'tab', 'idle')).rejects.toThrow(/read-only/)
+  gesturesApi.disconnect('wf', 'tab')
   expect(fetch).not.toHaveBeenCalled()
-  await api.nodeLastRun('wf', 'n1')
-  expect(fetch).toHaveBeenCalledTimes(1)
+  setTvData({ nodeLastRun: async () => null, blob: async () => ({ value: 'tv' }) })
+  expect(await api.blob('r1', 'b1')).toEqual({ value: 'tv' })
 })
 
 test('TV data answers nodeLastRun and blob first; without it the owner API is called', async () => {

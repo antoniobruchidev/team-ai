@@ -10,7 +10,7 @@ from test_ws import _recv
 FORWARDED = {"X-Forwarded-For": "192.0.2.50", "User-Agent": "TvProxyTest/1.0"}
 
 
-@pytest.mark.parametrize("url", ["/api/workflows/x", "/api/tv/token"])
+@pytest.mark.parametrize("url", ["/api/workflows/x", "/api/cast/token"])
 def test_forwarded_owner_token_meets_the_device_gate(client, url):
     # The client's default Bearer is the owner token, sent here from loopback with a forwarded header.
     r = client.post(url, json={"slug": "x"}, headers=FORWARDED) if url.endswith("token") else client.get(url, headers=FORWARDED)
@@ -20,8 +20,8 @@ def test_forwarded_owner_token_meets_the_device_gate(client, url):
 def test_forwarded_operator_token_is_refused(client):
     save(client, "Flow", [], [])
     op = OperatorClient(client, "flow")
-    for url in ("/api/workflows/flow", "/api/tv/token"):
-        r = op.get(url, headers=FORWARDED) if url != "/api/tv/token" else op.request("POST", url, json={"slug": "flow"}, headers=FORWARDED)
+    for url in ("/api/workflows/flow", "/api/cast/token"):
+        r = op.get(url, headers=FORWARDED) if url != "/api/cast/token" else op.request("POST", url, json={"slug": "flow"}, headers=FORWARDED)
         assert r.status_code == 401, url
 
 

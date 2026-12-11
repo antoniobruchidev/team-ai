@@ -76,10 +76,14 @@ export function applyTvMessage(m: TvMessage, media: Map<string, string>): Applie
   }
 }
 
-/** Resolves media from the feed's inline previews (the cast relay cannot fetch URLs); null on a miss. */
+/** A 1×1 transparent GIF: what a relayed TV shows for media it has no preview of. */
+export const NO_MEDIA = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
+/** Resolves media from the feed's inline previews (the cast relay cannot fetch URLs). Never null: a miss is
+ * NO_MEDIA, so the API client never falls back to an owner URL. */
 export function inlineMediaResolver(media: Map<string, string>): MediaResolver {
   return (kind, _slug, a, b) => {
     const key = kind === 'handed' ? `file:${a}` : `storage:${a}:${b}`
-    return media.get(key) ?? null
+    return media.get(key) ?? NO_MEDIA
   }
 }

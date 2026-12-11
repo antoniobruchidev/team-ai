@@ -131,15 +131,17 @@ def test_revoking_the_token_closes_4401(client):
     token = _tv(client, "flow")
     with _connect(client, token) as ws:
         _opening(ws)
-        assert client.request("DELETE", "/api/tv/token", json={"token": token}).status_code == 204
+        assert client.request("DELETE", "/api/cast/token", json={"token": token}).status_code == 204
         _closed_with(ws, 4401, timeout=3)
 
 
-@pytest.mark.parametrize("token", ["", "junk", "owner"])
+@pytest.mark.parametrize("token", ["", "junk", "owner", "operator"])
 def test_a_bad_token_closes_4401(client, token):
     save(client, "Flow", [], [])
     if token == "owner":
         token = client.app.state.tokens.owner_token()
+    elif token == "operator":
+        token = client.app.state.tokens.issue_operator("flow")
     with _connect(client, token) as ws:
         _closed_with(ws, 4401)
 

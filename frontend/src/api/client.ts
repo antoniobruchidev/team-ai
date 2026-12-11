@@ -89,14 +89,18 @@ async function parse<T>(res: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-/** Read-only mode (the TV): every call that is not a GET or HEAD is refused before it is sent. */
+/** Read-only mode (the TV): no call to the owner's API is sent at all, reads included (a relayed TV would
+ * ask the owner's server for workflow paths). The TV reads through `TvData` and the media resolver instead. */
 let readOnly = false
 export const setReadOnly = (on: boolean) => {
   readOnly = on
 }
+function refuseReadOnly(method: string, path: string): void {
+  if (readOnly) throw new Error(`read-only: ${method} ${path} not sent`)
+}
 
 async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
-  if (readOnly && method !== 'GET' && method !== 'HEAD') throw new Error(`read-only: ${method} ${path} not sent`)
+  refuseReadOnly(method, path)
   const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
   const res = await fetch(path, {
     method,
@@ -353,6 +357,7 @@ export const api = {
   sendVoice: async (slug: string, blob: Blob) => {
     const form = new FormData()
     form.append('audio', blob, clipName(blob))
+    refuseReadOnly('POST', `/api/workflows/${enc(slug)}/operator/voice`)
     const res = await fetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
     return parse<VoiceReply>(res)
   },
@@ -417,6 +422,7 @@ export const listStorage = (slug: string, nodeId: string) => request<StorageList
 export async function uploadStorage(slug: string, nodeId: string, file: File): Promise<void> {
   const form = new FormData()
   form.append('file', file, file.name)
+  refuseReadOnly('POST', storageBase(slug, nodeId))
   await parse<unknown>(await fetch(storageBase(slug, nodeId), { method: 'POST', body: form }))
 }
 
@@ -641,6 +647,7 @@ const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/
  *  waiting command (the same id until it is acked). */
 export const gesturesApi = {
   poll: async (slug: string, tab: string, session: GestureSession, signal?: AbortSignal) => {
+    refuseReadOnly('POST', `${gestureBase(slug, tab)}/poll`)
     const res = await fetch(`${gestureBase(slug, tab)}/poll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -654,6 +661,7 @@ export const gesturesApi = {
   /** Drops the tab's lease now. Fire and forget; a beacon when the page is going away. */
   disconnect: (slug: string, tab: string, leaving = false) => {
     const url = `${gestureBase(slug, tab)}/disconnect`
+    if (readOnly) return
     if (leaving && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
     void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
   },

@@ -60,7 +60,7 @@ The Cast button in the top bar sends the picked workflow's live canvas to a Chro
 The TV gets the canvas in one of two ways:
 
 - **Relay** (the default): the phone reads the workflow's feed from TeamAI and passes it to the TV. When the phone sleeps or the app closes, the TV keeps the last frame, dimmed.
-- **Direct**: when Settings → TV address holds an HTTPS address the TV can reach TeamAI at (for example `https://teamai.example.com`), the phone gives the TV a short-lived token for that one workflow and the TV reads the feed itself, so it keeps updating while the phone is locked. If the TV cannot connect, the phone falls back to the relay.
+- **Direct**: when Settings → TV address holds an HTTPS address the TV can reach TeamAI at (for example `https://teamai.example.com`), the phone gives the TV a short-lived token for that one workflow and the TV reads the feed itself, so it keeps updating while the phone is locked for a while (the phone renews access about every half hour while the app is running). If the TV cannot connect, the phone falls back to the relay.
 
 The Cast button only appears in a build that has a receiver app ID (below). Expo Go has no Cast support: it needs your own build of the app.
 

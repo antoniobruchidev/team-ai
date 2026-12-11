@@ -7,7 +7,7 @@ import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { RunRecord, WfNode, Workflow } from '../types'
 import type { TvMessage } from './protocol'
-import { castSource, type CastReceiverContext, type TvSource } from './sources'
+import { castSource, directSource, type CastReceiverContext, type TvSource } from './sources'
 import TvApp, { DIM_MS } from './TvApp'
 
 beforeAll(() => {
@@ -149,4 +149,70 @@ test("relayed: a Display's finished run opens its window with its markdown, and 
   expect(useWindows.getState().displays).toEqual(['d1'])
   expect(await screen.findByRole('heading', { name: 'Hello TV' })).toBeInTheDocument()
   expect(fetch).not.toHaveBeenCalled()
+})
+
+/** Every URL the page fetched, as text. */
+const fetched = (fetch: ReturnType<typeof vi.fn>) =>
+  fetch.mock.calls.map(([u]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : (u as Request).url))
+
+/** An Operator node and a Display whose clip is not among the inline previews: neither may call the owner's API. */
+const operatorFeed = (send: (m: object) => void) => {
+  const nodes = [node('op', 'operator'), node('d1', 'display')]
+  const workflow = { ...wf(), nodes } as unknown as Workflow
+  const ev = (type: string, seq: number, payload = {}) =>
+    ({ type: 'run_event', v: 1, run_id: 'r1', event: { seq, run_id: 'r1', ts: seq, type, node_id: 'd1', iteration: 1, payload } })
+  send({ type: 'hello', v: 1, slug: 'a' })
+  send({ type: 'snapshot', v: 1, workflow, registry: [], ports: {}, run: run('r1'), events: [] })
+  send(ev('node_started', 1, { inputs: { markdown: '# Clip', clip: { storage: 'st', path: 'missing.png' } } }))
+  send(ev('node_finished', 2, { outputs: {} }))
+}
+
+test('relayed: an Operator node and an uncached Display clip make no request at all', async () => {
+  vi.useRealTimers()
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+  let phone: (data: string) => void = () => {}
+  const ctx: CastReceiverContext = {
+    addCustomMessageListener: (_ns, cb) => {
+      phone = (data) => act(() => cb({ senderId: 'p', data }))
+    },
+    sendCustomMessage: () => {},
+  }
+  render(<TvApp source={castSource(ctx)} media={new Map()} />)
+  operatorFeed((m) => phone(JSON.stringify(m)))
+  expect(await screen.findByRole('heading', { name: 'Clip' })).toBeInTheDocument()
+  await act(async () => new Promise((r) => setTimeout(r, 50)))
+  expect(fetched(fetch)).toEqual([])
+  for (const el of document.querySelectorAll('img, video, audio')) expect(el.getAttribute('src') ?? '').not.toContain('/api/')
+})
+
+test('direct: an Operator node and a Display clip reach only the TV routes', async () => {
+  vi.useRealTimers()
+  const fetch = vi.fn(async (u: string) =>
+    new Response(u.includes('/last-run') ? JSON.stringify(lastRun) : '{}', { status: 200 }))
+  const lastRun = {
+    run_id: 'r1', iteration: 1, status: 'completed', started_at: 1, finished_at: 2, outputs: {}, error: null,
+    inputs: { markdown: '# Clip', clip: { storage: 'st', path: 'missing.png' } }, logs: [], tool_calls: [], called_by: null,
+  }
+  vi.stubGlobal('fetch', fetch)
+  const sockets: { onmessage: ((e: { data: string }) => void) | null }[] = []
+  vi.stubGlobal('WebSocket', class {
+    onmessage: ((e: { data: string }) => void) | null = null
+    onclose: (() => void) | null = null
+    constructor() {
+      sockets.push(this)
+    }
+    close() {}
+  })
+  render(<TvApp source={directSource('tv.example', 'tok')} media={new Map()} />)
+  operatorFeed((m) => act(() => sockets[0].onmessage?.({ data: JSON.stringify(m) })))
+  expect(await screen.findByRole('heading', { name: 'Clip' })).toBeInTheDocument()
+  await act(async () => new Promise((r) => setTimeout(r, 50)))
+  const urls = fetched(fetch)
+  expect(urls.length).toBeGreaterThan(0)
+  for (const u of urls) expect(u).toMatch(/^https:\/\/tv\.example\/api\/tv\//)
+  for (const el of document.querySelectorAll('img, video, audio')) {
+    const src = el.getAttribute('src') ?? ''
+    if (src.includes('/api/')) expect(src).toMatch(/^https:\/\/tv\.example\/api\/tv\//)
+  }
 })

@@ -4,7 +4,7 @@ import { useCastSession, type CastChannel } from 'react-native-google-cast';
 import { api, socketUrl } from '@/api';
 import { usePrefs } from '@/stores/prefs';
 import { useWorkflows } from '@/stores/workflows';
-import { chooseMode, DirectLink, onTvMessage } from './mode';
+import { chooseMode, CONTROL_V, DirectLink, onTvMessage } from './mode';
 import { Relay, type TvToken, type WebSocketLike } from './relay';
 
 /** The channel the TV page listens on; every message on it is a JSON string. */
@@ -16,8 +16,9 @@ export function castAppId(): string {
   return typeof id === 'string' ? id : '';
 }
 
-const issue = (slug: string) => api<TvToken>('/api/tv/token', { method: 'POST', json: { slug } });
-const revoke = (token: string) => api<void>('/api/tv/token', { method: 'DELETE', json: { token } });
+// Not under /api/tv/: that prefix is what the owner's proxy may expose to a TV; issuing is the owner's.
+const issue = (slug: string) => api<TvToken>('/api/cast/token', { method: 'POST', json: { slug } });
+const revoke = (token: string) => api<void>('/api/cast/token', { method: 'DELETE', json: { token } });
 
 type SocketCtor = new (url: string, protocols: undefined, opts: { headers: Record<string, string> }) => WebSocketLike;
 
@@ -32,6 +33,8 @@ class CastLink {
   private mode: 'direct' | 'relay' | null = null;
   private slug: string | null = null;
   private refusals = 0;
+  /** Direct tokens the TV reported refused since the last good one (a renewal or a new workflow). */
+  private directRefusals = 0;
   private ended = false;
   private relay: Relay;
   private direct: DirectLink;
@@ -48,7 +51,7 @@ class CastLink {
       revoke,
       onRefused: () => void this.refused(),
     });
-    this.direct = new DirectLink({ send, issue, revoke });
+    this.direct = new DirectLink({ send, issue, revoke, onRenewed: () => (this.directRefusals = 0) });
   }
 
   /** Starts on the first workflow, switches on every later one. */
@@ -56,6 +59,7 @@ class CastLink {
     if (this.ended || slug === this.slug) return;
     const first = this.slug === null;
     this.slug = slug;
+    this.directRefusals = 0;
     try {
       if (!first) return void (await (this.mode === 'direct' ? this.direct.switchTo(slug) : this.relay.switchTo(slug)));
       const chosen = chooseMode(usePrefs.getState().tvAddress);
@@ -71,8 +75,16 @@ class CastLink {
   }
 
   onMessage(data: unknown): void {
-    onTvMessage(data, () => {
-      if (this.mode === 'direct') void this.toRelay().catch((e) => console.warn('Cast: could not start the relay', e));
+    const toRelay = () => void this.toRelay().catch((e) => console.warn('Cast: could not start the relay', e));
+    onTvMessage(data, {
+      directFailed: () => {
+        if (this.mode === 'direct') toRelay();
+      },
+      directRefused: () => {
+        if (this.mode !== 'direct' || !this.slug) return;
+        if (++this.directRefusals > 1) return toRelay(); // refused twice in a row: the relay goes on without it
+        void this.direct.switchTo(this.slug).catch((e) => console.warn('Cast: could not renew the TV token', e));
+      },
     });
   }
 
@@ -86,7 +98,7 @@ class CastLink {
     if (this.ended || !this.slug) return;
     this.mode = 'relay';
     await this.direct.stop();
-    this.send(JSON.stringify({ type: 'relay' }));
+    this.send(JSON.stringify({ type: 'relay', v: CONTROL_V }));
     await this.relay.start(this.slug);
   }
 

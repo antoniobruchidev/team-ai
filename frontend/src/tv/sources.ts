@@ -51,9 +51,10 @@ function parse(raw: unknown): TvMessage | null {
 }
 
 /** Opens `/ws/tv` at `base` (host[:port], no scheme) with a TV token, and reconnects with backoff after a drop
- * (not after `gone`). A connection that says no hello within DIRECT_WAIT_MS is closed. `secure` is false only
- * in a browser preview over plain http; a Cast device always uses wss and https. */
-export function directSource(base: string, token: string, secure = true): DirectSource {
+ * (not after `gone`, nor after a refused token: close code 4401 calls `onRefused`, then `onClosed`, and the
+ * token is not tried again). A connection that says no hello within DIRECT_WAIT_MS is closed. `secure` is false
+ * only in a browser preview over plain http; a Cast device always uses wss and https. */
+export function directSource(base: string, token: string, secure = true, onRefused?: () => void): DirectSource {
   let current = token
   let ws: WebSocket | null = null
   let handlers: { onMessage: (m: TvMessage) => void; onClosed: () => void } | null = null
@@ -77,12 +78,14 @@ export function directSource(base: string, token: string, secure = true): Direct
       if (m.type === 'gone') gone = true
       handlers?.onMessage(m)
     }
-    sock.onclose = () => {
+    sock.onclose = (e: CloseEvent) => {
       if (ws !== sock) return
       clearTimeout(watchdog)
       ws = null
+      const refused = e?.code === 4401
+      if (refused && handlers) onRefused?.()
       handlers?.onClosed()
-      if (!handlers || gone) return
+      if (!handlers || gone || refused) return
       retry = setTimeout(connect, BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)])
     }
   }
@@ -113,8 +116,10 @@ export function directSource(base: string, token: string, secure = true): Direct
   }
 }
 
-/** Feed messages the phone relays over the Cast channel (in chunks), and the phone's control messages:
- * `direct` hands the feed to a `directSource` (reporting `direct_failed` if it says no hello in time),
+/** Feed messages the phone relays over the Cast channel (in chunks), and the phone's control messages
+ * (taken with or without their `v`; the ones this page sends always carry `v: 1`):
+ * `direct` hands the feed to a `directSource` (reporting `direct_failed` if it says no hello in time, and
+ * `direct_refused` if TeamAI refuses its token),
  * `relay` goes back to the relayed feed, `token` renews the direct feed's token. `media` is the map
  * relayed previews are kept in, the same one the page applies messages with. Listens from creation, so
  * nothing the phone sends before `start` is lost. */
@@ -140,7 +145,12 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
   const startDirect = (base: string, token: string) => {
     stopDirect()
     let greeted = false
-    const d = directSource(base, token)
+    let refused = false
+    const d = directSource(base, token, true, () => {
+      if (direct !== d) return
+      refused = true
+      reply({ type: 'direct_refused', v: 1 }) // the phone issues a fresh token, or moves to the relay
+    })
     direct = d
     d.start(
       (m) => {
@@ -149,9 +159,9 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
       },
       () => {
         if (direct !== d) return
-        if (greeted) return handlers?.onClosed()
+        if (greeted || refused) return handlers?.onClosed()
         stopDirect()
-        reply({ type: 'direct_failed' })
+        reply({ type: 'direct_failed', v: 1 })
       },
     )
   }

@@ -44,6 +44,8 @@ export class Relay {
   private attempt = 0;
   private gone = false;
   private messages = 0;
+  /** Chunk ids start with this, so pieces of an earlier relay's message never join this one's on the TV. */
+  private readonly idPrefix = Math.random().toString(36).slice(2, 10) || 'r';
   /** Bumped by every start and stop, so work that was overtaken drops its result. */
   private run = 0;
 
@@ -94,7 +96,7 @@ export class Relay {
       if (this.ws !== sock || typeof e.data !== 'string') return;
       if (isGone(e.data)) this.gone = true;
       if (this.attempt) this.attempt = 0;
-      for (const piece of encodeChunks(e.data, `m${++this.messages}`)) this.deps.send(piece);
+      for (const piece of encodeChunks(e.data, `${this.idPrefix}-m${++this.messages}`)) this.deps.send(piece);
     };
     sock.onclose = (e) => {
       if (this.ws !== sock) return;

@@ -6,13 +6,20 @@ test('no TV address means relay; an https address means direct with host[:port]'
   expect(chooseMode('https://tv.example.com:7443')).toEqual({ mode: 'direct', base: 'tv.example.com:7443' });
 });
 
-test('direct_failed asks for the relay; anything else does not', () => {
-  const back = jest.fn();
-  expect(onTvMessage('{"type":"direct_failed"}', back)).toBe(true);
-  expect(back).toHaveBeenCalledTimes(1);
-  expect(onTvMessage({ type: 'hello' }, back)).toBe(false);
-  expect(onTvMessage('not json', back)).toBe(false);
-  expect(back).toHaveBeenCalledTimes(1);
+test('direct_failed asks for the relay, direct_refused for a fresh token; with or without v', () => {
+  const failed = jest.fn();
+  const refused = jest.fn();
+  const on = { directFailed: failed, directRefused: refused };
+  expect(onTvMessage('{"type":"direct_failed"}', on)).toBe(true);
+  expect(onTvMessage('{"type":"direct_failed","v":1}', on)).toBe(true);
+  expect(failed).toHaveBeenCalledTimes(2);
+  expect(onTvMessage({ type: 'direct_refused', v: 1 }, on)).toBe(true);
+  expect(onTvMessage('{"type":"direct_refused"}', on)).toBe(true);
+  expect(refused).toHaveBeenCalledTimes(2);
+  expect(onTvMessage({ type: 'hello' }, on)).toBe(false);
+  expect(onTvMessage('not json', on)).toBe(false);
+  expect(failed).toHaveBeenCalledTimes(2);
+  expect(refused).toHaveBeenCalledTimes(2);
 });
 
 function setup() {
@@ -35,7 +42,7 @@ afterEach(() => jest.useRealTimers());
 test('start tells the TV where to read the feed and with which token', async () => {
   const { link, log } = setup();
   await link.start('demo', 'tv.example.com');
-  expect(log).toEqual(['issue demo', 'send {"type":"direct","base":"tv.example.com","token":"t1"}']);
+  expect(log).toEqual(['issue demo', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t1"}']);
 });
 
 test('renewal at half the lifetime sends the new token, then revokes the old one', async () => {
@@ -43,7 +50,7 @@ test('renewal at half the lifetime sends the new token, then revokes the old one
   await link.start('demo', 'tv.example.com');
   log.length = 0;
   await jest.advanceTimersByTimeAsync(50_000);
-  expect(log).toEqual(['issue demo', 'send {"type":"token","token":"t2"}', 'revoke t1']);
+  expect(log).toEqual(['issue demo', 'send {"type":"token","v":1,"token":"t2"}', 'revoke t1']);
 });
 
 test('switchTo revokes the old token before issuing the new and sends a fresh direct message', async () => {
@@ -51,7 +58,7 @@ test('switchTo revokes the old token before issuing the new and sends a fresh di
   await link.start('a', 'tv.example.com');
   log.length = 0;
   await link.switchTo('b');
-  expect(log).toEqual(['revoke t1', 'issue b', 'send {"type":"direct","base":"tv.example.com","token":"t2"}']);
+  expect(log).toEqual(['revoke t1', 'issue b', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t2"}']);
 });
 
 test('stop revokes and ends renewal', async () => {

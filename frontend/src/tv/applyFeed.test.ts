@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from 'vitest'
 import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { RunEvent, RunRecord, WfNode, Workflow } from '../types'
-import { applyTvMessage, inlineMediaResolver } from './applyFeed'
+import { applyTvMessage, inlineMediaResolver, NO_MEDIA } from './applyFeed'
 import type { TvMessage } from './protocol'
 
 const node = (id: string, x = 0): WfNode =>
@@ -86,5 +86,6 @@ test('media is stored as a data URL and the inline resolver finds it', () => {
   expect(r('thumb', 'a', 'n1', 'a/b.png')).toBe('data:image/jpeg;base64,QQ==')
   expect(r('file', 'a', 'n1', 'a/b.png')).toBe('data:image/jpeg;base64,QQ==')
   expect(r('handed', 'a', 'f1')).toBe('data:text/plain;base64,Qg==')
-  expect(r('thumb', 'a', 'n1', 'missing.png')).toBeNull()
+  expect(r('thumb', 'a', 'n1', 'missing.png')).toBe(NO_MEDIA)
+  expect(r('handed', 'a', 'gone')).toBe(NO_MEDIA)
 })
