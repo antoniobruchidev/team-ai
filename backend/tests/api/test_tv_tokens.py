@@ -66,6 +66,68 @@ def test_revoke_and_revoke_slug():
     assert seen == [a, b]
 
 
+def test_a_raising_callback_stops_neither_listeners_nor_revocations():
+    tokens = TvTokens()
+    seen = []
+
+    def boom(token):
+        raise RuntimeError("listener broke")
+
+    tokens.on_revoke(boom)
+    tokens.on_revoke(seen.append)
+    a, _ = tokens.issue("a")
+    b, _ = tokens.issue("a")
+    tokens.revoke_slug("a")
+    assert sorted(seen) == sorted([a, b])
+    assert tokens.resolve(a) is None and tokens.resolve(b) is None
+
+
+def test_off_revoke_stops_the_callback():
+    tokens = TvTokens()
+    seen = []
+    tokens.on_revoke(seen.append)
+    tokens.off_revoke(seen.append)
+    a, _ = tokens.issue("a")
+    tokens.revoke(a)
+    assert seen == []
+
+
+def test_threads_issue_while_others_revoke_and_resolve():
+    """The token routes run in the threadpool while the feed resolves on the loop: the dict is locked."""
+    import sys
+    import threading
+
+    tokens = TvTokens()
+    errors = []
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads as often as possible, so an unlocked dict breaks
+
+    def issuer():
+        try:
+            for i in range(3000):
+                tokens.issue("a" if i % 2 else "b", now=float(i % 7))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def revoker():
+        try:
+            for _ in range(3000):
+                tokens.revoke_slug("a")
+                tokens.issue("c", now=100.0)  # purges everything issued at an earlier time
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=f) for f in (issuer, issuer, revoker, revoker)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old)
+    assert errors == []
+
+
 def test_delete_revokes(client, tv_token):
     r = client.request("DELETE", "/api/tv/token", json={"token": tv_token})
     assert r.status_code == 204

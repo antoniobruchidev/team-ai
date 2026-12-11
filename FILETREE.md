@@ -206,7 +206,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
-- `tv.py` — TV cast API: issue and revoke the short-lived tokens a TV reads one workflow with. <!--hash:00000000-->
+- `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV-token read routes, and the `/ws/tv` live feed of one workflow. <!--hash:00000000-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
 - `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:3a30f417-->
@@ -450,6 +450,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/tv/
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:00000000-->
+- `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:00000000-->
 - `tokens.py` — In-memory short-lived TV tokens bound to one workflow, with revoke callbacks. <!--hash:00000000-->
 
 ## backend/app/superop/
@@ -558,6 +559,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_workflows_api.py` — Tests the workflows API: node type listing, port validation, create and delete, and models endpoint. <!--hash:aa50b7e6-->
 - `test_write_approvals_api.py` — Tests write approvals: only the owner decides a write, including through the bot approve button. <!--hash:8b2d23c0-->
 - `test_ws.py` — Tests the run event WebSocket: event replay, live streaming, unknown-run closure and sequence ordering. <!--hash:c6ee6d11-->
+- `test_ws_tv.py` — Tests the TV feed socket: hello and snapshot, filtered workflow changes, following a new run, revoke and bad tokens closing 4401, and delete or rename sending gone. <!--hash:00000000-->
 - `test_ws_workflows.py` — Tests the workflows WebSocket: change notifications, ping replies and closing unauthenticated sockets. <!--hash:3f5ec5d1-->
 
 ## backend/tests/cloud_build/
@@ -834,6 +836,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_volumes.py` — Tests the volume record that maps each workflow storage to a unique volume name and survives reloads. <!--hash:18bc0e3c-->
 - `test_webhooks_store.py` — Tests webhook signing and the webhook store that saves, lists and retrieves webhook entries. <!--hash:c77b1d2a-->
 - `test_workflows.py` — Tests the workflow store: creating workflows with a goal node, saving, loading and listing them. <!--hash:fc031b9d-->
+
+## backend/tests/tv/
+
+- `test_feed.py` — Tests the TV feed's filters: which bus payloads and run events pass, and ports for each node. <!--hash:00000000-->
 
 ## backend/tests/voice/
 

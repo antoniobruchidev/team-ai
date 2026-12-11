@@ -1,25 +1,34 @@
 """Casting the canvas to a TV: tokens that read one workflow and nothing else."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+import asyncio
+import contextlib
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from app.api import handed, runs, storage
 from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
+from app.tv import feed
 
 router = APIRouter()  # owner routes: mounted behind `principal`
 tv_router = APIRouter()  # TV-token routes: mounted WITHOUT `principal`, each guarded by tv_slug
 ws_router = APIRouter()
 
 
-def tv_slug(conn: Request | WebSocket) -> str | None:
-    """The workflow a TV token names: Bearer header or `tv` query parameter only (never the owner
-    cookie, never `token=`)."""
+def _tv_token(conn: Request | WebSocket) -> str | None:
     auth = conn.headers.get("authorization", "")
     scheme, _, value = auth.partition(" ")
     token = value.strip() if scheme.lower() == "bearer" and value.strip() else conn.query_params.get("tv")
-    return conn.app.state.tv_tokens.resolve(token or None)
+    return token or None
+
+
+def tv_slug(conn: Request | WebSocket) -> str | None:
+    """The workflow a TV token names: Bearer header or `tv` query parameter only (never the owner
+    cookie, never `token=`)."""
+    return conn.app.state.tv_tokens.resolve(_tv_token(conn))
 
 
 class IssueBody(BaseModel):
@@ -80,3 +89,173 @@ async def tv_blob(run_id: str, blob_id: str, request: Request) -> dict:
     if run.workflow_slug != slug:
         raise HTTPException(404, "run not found")
     return await runs.get_blob(run_id, blob_id, request)
+
+
+# --- the feed ---------------------------------------------------------------------------------
+
+class _Gone(Exception):
+    pass
+
+
+async def _drain(ws: WebSocket) -> None:
+    """Runs until the TV goes away; whatever it sends is ignored (a TV only reads)."""
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass
+
+
+def _load(state, slug: str) -> dict:
+    try:
+        return state.workflow_store.load(slug).model_dump(mode="json")
+    except (FileNotFoundError, ValueError):
+        raise _Gone from None
+
+
+async def _current_run(manager, slug: str):
+    """The workflow's live run, else its newest."""
+    recent = await manager.run_store.list_runs(slug, limit=20)
+    return next((r for r in recent if manager.is_live(r.id)), recent[0] if recent else None)
+
+
+async def _newer_live_run(manager, slug: str, current: str | None):
+    """A live run to move to, as a desktop tab's follow does: never off a live one."""
+    if slug not in manager.live_by_slug() or (current is not None and manager.is_live(current)):
+        return None
+    newest = await manager.run_store.list_runs(slug, limit=1)
+    if newest and newest[0].id != current and manager.is_live(newest[0].id):
+        return newest[0]
+    return None
+
+
+class _Run:
+    """The run the TV shows: subscribed before its replay (if live), deduped by seq."""
+
+    def __init__(self, manager) -> None:
+        self.manager = manager
+        self.id: str | None = None
+        self.queue: asyncio.Queue | None = None
+        self.last = -1
+
+    async def attach(self, record) -> list[dict]:
+        self.detach()
+        self.id = record.id
+        self.queue = self.manager.subscribe(record.id) if self.manager.is_live(record.id) else None
+        events = await self.manager.run_store.events(record.id)
+        self.last = events[-1].seq if events else -1
+        return feed.tv_events(events)
+
+    def detach(self) -> None:
+        if self.queue is not None and self.id is not None:
+            self.manager.unsubscribe(self.id, self.queue)
+        self.queue = None
+
+
+@ws_router.websocket("/ws/tv")
+async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline mode comes with the cast relay
+    await ws.accept()
+    state = ws.app.state
+    tokens, bus, manager = state.tv_tokens, state.workflow_bus, state.run_manager
+    token = _tv_token(ws)
+    slug = tokens.resolve(token)
+    if slug is None:
+        await ws.close(code=4401)
+        return
+    loop = asyncio.get_running_loop()
+    revoked = asyncio.Event()
+
+    def on_revoke(gone: str) -> None:  # called on the revoking thread: the token route runs in the threadpool
+        if gone == token:
+            loop.call_soon_threadsafe(revoked.set)
+
+    tokens.on_revoke(on_revoke)
+    bus_q = bus.subscribe(slug)  # before the snapshot, so nothing saved in between is lost
+    run = _Run(manager)
+    receiver = revoked_t = bus_t = run_t = None
+
+    async def send(type_: str, **fields) -> None:
+        await ws.send_json(jsonable_encoder(feed.msg(type_, **fields)))
+
+    try:
+        if tokens.resolve(token) is None:  # revoked between the first check and on_revoke
+            await ws.close(code=4401)
+            return
+        await send("hello", slug=slug)
+        workflow = _load(state, slug)
+        record = await _current_run(manager, slug)
+        events = await run.attach(record) if record is not None else []
+        await send("snapshot", workflow=workflow,
+                   registry=state.registry.export(getattr(state, "service_catalog", None)),
+                   ports=feed.ports_for_workflow(state.registry, workflow),
+                   run=record.model_dump(mode="json") if record is not None else None, events=events)
+
+        receiver = asyncio.create_task(_drain(ws))
+        revoked_t = asyncio.create_task(revoked.wait())
+        bus_t = asyncio.create_task(bus_q.get())
+        run_t = asyncio.create_task(run.queue.get()) if run.queue is not None else None
+        next_follow = loop.time() + feed.FOLLOW_EVERY_S
+        next_keepalive = loop.time() + feed.KEEPALIVE_S
+        while True:
+            waiting = {receiver, revoked_t, bus_t} | ({run_t} if run_t is not None else set())
+            timeout = max(0.0, min(next_follow, next_keepalive) - loop.time())
+            done, _ = await asyncio.wait(waiting, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            if receiver in done:
+                return
+            if revoked_t in done:
+                await ws.close(code=4401)
+                return
+            if bus_t in done:
+                payload = bus_t.result()
+                if payload.get("type") == "eof":  # TeamAI is stopping
+                    await ws.close(code=1001)
+                    return
+                message = feed.tv_message(payload)
+                if message is not None and message["type"] == "workflow_changed":
+                    if message["workflow"].get("slug", slug) != slug:
+                        raise _Gone
+                    message["ports"] = feed.ports_for_workflow(state.registry, message["workflow"])
+                if message is not None:
+                    await ws.send_json(jsonable_encoder(message))
+                bus_t = asyncio.create_task(bus_q.get())
+            if run_t is not None and run_t in done:
+                event = run_t.result()
+                if event is None:  # the run ended
+                    run.detach()
+                    run_t = None
+                else:
+                    if event.seq > run.last:
+                        run.last = event.seq
+                        shown = feed.tv_event(event)
+                        if shown is not None:
+                            await send("run_event", run_id=run.id, event=shown)
+                    run_t = asyncio.create_task(run.queue.get())
+            now = loop.time()
+            if now >= next_follow:
+                next_follow = now + feed.FOLLOW_EVERY_S
+                if tokens.resolve(token) is None:  # expired while open
+                    await ws.close(code=4401)
+                    return
+                if not state.workflow_store._exists(slug):  # deleted, or renamed to another slug
+                    raise _Gone
+                newer = await _newer_live_run(manager, slug, run.id)
+                if newer is not None:
+                    if run_t is not None:
+                        run_t.cancel()
+                    events = await run.attach(newer)
+                    run_t = asyncio.create_task(run.queue.get()) if run.queue is not None else None
+                    await send("run_attached", run=newer.model_dump(mode="json"), events=events)
+            if now >= next_keepalive:
+                next_keepalive = now + feed.KEEPALIVE_S
+                await send("keepalive")
+    except _Gone:
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await send("gone")
+            await ws.close(code=4404)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        tasks = [t for t in (receiver, revoked_t, bus_t, run_t) if t is not None]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        run.detach()
+        bus.unsubscribe(slug, bus_q)
+        tokens.off_revoke(on_revoke)
