@@ -206,6 +206,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
+- `tv.py` — TV cast API: issue and revoke the short-lived tokens a TV reads one workflow with. <!--hash:00000000-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
 - `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:3a30f417-->
@@ -446,6 +447,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `webhook_secrets.py` — Per-webhook signing secrets with rotation grace, so deployments that still hold an older secret keep being accepted. <!--hash:d99b654d-->
 - `workflows.py` — Saved workflow store that reads and writes user workflow files, with shipped examples shadowed by user copies. <!--hash:1a8a3e76-->
 
+## backend/app/tv/
+
+- `__init__.py` — Package marker for the TV cast backend. <!--hash:00000000-->
+- `tokens.py` — In-memory short-lived TV tokens bound to one workflow, with revoke callbacks. <!--hash:00000000-->
+
 ## backend/app/superop/
 
 - `__init__.py` — Empty package marker for the super-operator, the owner's agent that oversees every workflow's Operator. <!--hash:e69de29b-->
@@ -543,6 +549,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
+- `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, and refusal by every ordinary route. <!--hash:00000000-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
 - `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:ef18ed6a-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
