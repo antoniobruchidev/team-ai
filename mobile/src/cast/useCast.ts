@@ -61,7 +61,17 @@ class CastLink {
     this.slug = slug;
     this.directRefusals = 0;
     try {
-      if (!first) return void (await (this.mode === 'direct' ? this.direct.switchTo(slug) : this.relay.switchTo(slug)));
+      if (!first) {
+        if (this.mode !== 'direct') return void (await this.relay.switchTo(slug));
+        try {
+          await this.direct.switchTo(slug);
+        } catch (e) {
+          // no token for the new workflow: the TV would go on showing the old one, so the relay takes over
+          console.warn('Cast: could not switch the TV, moving to the relay', e);
+          await this.toRelay();
+        }
+        return;
+      }
       const chosen = chooseMode(usePrefs.getState().tvAddress);
       if (chosen.mode === 'direct') {
         this.mode = 'direct';
@@ -83,7 +93,11 @@ class CastLink {
       directRefused: () => {
         if (this.mode !== 'direct' || !this.slug) return;
         if (++this.directRefusals > 1) return toRelay(); // refused twice in a row: the relay goes on without it
-        void this.direct.switchTo(this.slug).catch((e) => console.warn('Cast: could not renew the TV token', e));
+        void this.direct.switchTo(this.slug).catch((e) => {
+          // the TV reports a refusal once, so no second one would come: the relay takes over now
+          console.warn('Cast: could not renew the TV token, moving to the relay', e);
+          toRelay();
+        });
       },
     });
   }

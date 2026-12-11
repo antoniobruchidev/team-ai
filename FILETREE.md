@@ -1387,8 +1387,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:084217a1-->
 - `relay.test.ts` — Tests the relay's chunked forwarding, switching, revoking, reconnecting and token renewal. <!--hash:7ce0eb81-->
 - `relay.ts` — Holds the TeamAI feed socket for a workflow and forwards it to the TV over the Cast channel in chunks; reports a refused token. <!--hash:bb7235ad-->
-- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:679927b8-->
-- `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay, follows the picked workflow, renews a refused token once and falls back to the relay. <!--hash:c22910a7-->
+- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:b037f477-->
+- `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay, follows the picked workflow, renews a refused token once and falls back to the relay. <!--hash:c6ff972f-->
 
 ## mobile/src/stores/
 

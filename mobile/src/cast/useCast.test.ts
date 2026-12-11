@@ -38,10 +38,15 @@ jest.mock('react-native-google-cast', () => {
 
 const mockLog: string[] = [];
 let mockTokens = 0;
+let mockIssueFailures = 0; // the next this many token issues fail
 jest.mock('@/api', () => ({
   api: jest.fn(async (path: string, init: { method?: string; json?: { slug?: string; token?: string } }) => {
     if (path === '/api/cast/token' && init.method === 'POST') {
       mockLog.push(`issue ${init.json?.slug}`);
+      if (mockIssueFailures > 0) {
+        mockIssueFailures--;
+        throw new Error('TeamAI could not issue a token');
+      }
       return { token: `t${++mockTokens}`, expires_in: 600 };
     }
     if (path === '/api/cast/token' && init.method === 'DELETE') {
@@ -124,6 +129,7 @@ beforeEach(() => {
   mockAppId = 'ABCD1234';
   mockLog.length = 0;
   mockTokens = 0;
+  mockIssueFailures = 0;
   FakeSocket.all = [];
   (globalThis as { WebSocket?: unknown }).WebSocket = FakeSocket;
   mockSetSession(null);
@@ -276,4 +282,38 @@ test('a direct refusal after another workflow was picked counts as a first one',
   await flush();
   expect(mockLog).toEqual(['issue b']);
   expect(cast.control().at(-1)).toEqual({ type: 'direct', v: 1, base: 'teamai.example.com', token: 't4' });
+});
+
+test('a direct switch to another workflow that cannot get a token falls back to the relay', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  usePrefs.setState({ tvAddress: 'https://teamai.example.com' });
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  mockLog.length = 0;
+  mockIssueFailures = 1;
+  await act(async () => useWorkflows.setState({ slug: 'b' }));
+  await flush();
+  // the TV must not keep showing the old workflow: t1 is revoked and the relay carries b
+  expect(mockLog).toEqual(['issue b', 'revoke t1', 'issue b', 'open /ws/tv?tv=t2&media=inline']);
+  expect(cast.control().at(-1)).toEqual({ type: 'relay', v: 1 });
+  warn.mockRestore();
+});
+
+test('a direct refusal whose fresh token cannot be issued falls back to the relay', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  usePrefs.setState({ tvAddress: 'https://teamai.example.com' });
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  mockLog.length = 0;
+  mockIssueFailures = 1;
+  await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
+  await flush();
+  // the TV reports no second refusal, so waiting for one would leave it dark
+  expect(mockLog).toEqual(['issue a', 'revoke t1', 'issue a', 'open /ws/tv?tv=t2&media=inline']);
+  expect(cast.control().at(-1)).toEqual({ type: 'relay', v: 1 });
+  warn.mockRestore();
 });
