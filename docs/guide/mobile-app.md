@@ -87,10 +87,25 @@ A handed command opens on its own screen with its reason, where it would run and
 
 After `Run`, a row of keys (Enter, Ctrl-C, Tab and the four arrows) and a text field with `Send` appear, greyed until the command is running; once it has ended they go. What you type goes to the command, which runs as you on your machine. If the command has not started a moment after `Run`, the screen says "It has not started: press Enter below" and offers the same keys. `Close` (asks first) closes the command. If the unlock lapses, the screen offers `Unlock to continue`.
 
+## Cast to your TV
+
+You can show a workflow's canvas on a Chromecast or Google TV. Pick a workflow in the Operator pane and tap `Cast` (the button appears only when the app was built with a receiver app ID), then choose a Chromecast or Google TV on the same network.
+
+The TV shows only that workflow's canvas, full screen and fitted to the screen, and keeps it live: run states and edits made by the Operator, the super-operator or any open tab appear as they happen, and changed nodes glow briefly. Display, Picker and Human input windows and the files the Operator hands over appear too, view-only. The TV never takes input. Shell handoffs, approvals, settings, Operator replies and the super-operator's files never appear on it.
+
+Picking another workflow on the phone switches the TV to it. Stopping the cast ends the TV's access.
+
+Two ways to feed the TV:
+
+- **Relay** (the default): the phone passes the live feed to the TV. It needs no domain or certificate, but the app must stay open. If the phone stops, the TV dims after about 25 seconds. In this mode images show as small previews and clips as a still frame.
+- **Direct**: in Settings, set `TV address` to an https address the TV can reach TeamAI at. It must serve only the TV page and the TV routes. The TV then keeps updating while the phone sleeps, with full images and playable clips.
+
+To use your own receiver instead, see "Cast with your own receiver" in `mobile/README.md`. Apple TV and AirPlay are not supported yet.
+
 ## What stays on the desktop
 
 The canvas and building workflows, deploys, Settings (providers, models, devices, secrets), approving device requests, editing tickets and sending them to Claude, and the proposals listed above as desktop-only. The app has no "Say it" for menus and does not read replies aloud: both are on the phone web page.
 
 ## Settings
 
-Settings in the app has four parts: Server (its address, whether the phone is registered as a device, `Sign out`), Transcription, Shell and About. Signing out asks first, ends the shell unlock on the server, forgets the session and the unlock on the phone, and returns to the sign-in screen. The transcription choice stays on the phone after signing out.
+Settings in the app has five parts: Server (its address, whether the phone is registered as a device, `Sign out`), Transcription, TV address, Shell and About. Signing out asks first, ends the shell unlock on the server, forgets the session and the unlock on the phone, and returns to the sign-in screen. The transcription choice stays on the phone after signing out.
