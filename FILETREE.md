@@ -997,6 +997,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/api/
 
 - `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:942eaba7-->
+- `mediaResolver.test.ts` — Tests that media URL helpers use an installed resolver and fall back to the desktop URLs. <!--hash:00000000-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
 - `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:cb9f30ca-->
 
@@ -1135,6 +1136,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `canvasActions.ts` — Applies recognized hand gestures to the on-screen canvas as select, open, move and zoom actions <!--hash:19f06533-->
 - `recognizer.ts` — Pure state machine that turns per-frame hand positions into tap, drag and zoom gesture actions <!--hash:4dda3cf5-->
 - `useCameraGestures.ts` — Hook that opens the webcam and local hand tracker for gestures and reports tracked hand positions <!--hash:ee3b8a0d-->
+
+## frontend/src/tv/
+
+- `applyFeed.test.ts` — Tests that TV feed messages become workflow and run store state, and inline media resolves. <!--hash:00000000-->
+- `applyFeed.ts` — Applies TV feed messages to the workflow and run stores and resolves inline media for the TV page. <!--hash:00000000-->
+- `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:00000000-->
 
 ## frontend/src/store/
 

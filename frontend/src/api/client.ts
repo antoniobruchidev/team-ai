@@ -405,19 +405,29 @@ export async function uploadStorage(slug: string, nodeId: string, file: File): P
 export const deleteStorageFile = (slug: string, nodeId: string, path: string) =>
   request<void>('DELETE', `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`)
 
+/** Lets a page that cannot fetch media itself (the TV) answer media URLs; null falls back to the URL. */
+export type MediaResolver = (kind: 'file' | 'thumb' | 'handed', slug: string, a: string, b?: string) => string | null
+let mediaResolver: MediaResolver | null = null
+export const setMediaResolver = (r: MediaResolver | null) => {
+  mediaResolver = r
+}
+
 /** Where a stored file is served; the session cookie authenticates `<img>`, `<audio>` and links alike. */
 export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
+  mediaResolver?.('file', slug, nodeId, path) ??
   `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`
 
 /** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
+  mediaResolver?.('thumb', slug, nodeId, path) ??
   `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
 
 /** The reserved slug the super-operator's files and commands are stored under. */
 export const SUPER_SLUG = 'super'
 
 /** Where a file the Operator handed over is served. */
-export const handedFileUrl = (slug: string, id: string) => `/api/workflows/${enc(slug)}/files/${enc(id)}`
+export const handedFileUrl = (slug: string, id: string) =>
+  mediaResolver?.('handed', slug, id) ?? `/api/workflows/${enc(slug)}/files/${enc(id)}`
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')
