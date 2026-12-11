@@ -18,10 +18,10 @@ class TvTokens:
     """Thread-safe: the token routes run in the threadpool, the TV feed on the event loop.
     Revoke callbacks run outside the lock, on the revoking thread.
 
-    Every token belongs to a chain: `issue` (the phone) starts one, `renew` (the TV) adds to it, and
-    revoking any token of a chain ends all of it. A token is kept after it expires (it no longer
-    resolves) until its chain can hold no live token, so a phone that slept past its own token's hour
-    still ends the TV's renewals when it revokes that token."""
+    Every token belongs to a chain: `issue` (the phone) starts one, `renew` (the TV) adds to it, no
+    token outlives CHAIN_MAX_S after the chain's anchor, and revoking any token of a chain ends all of
+    it. A token is kept after it expires (it no longer resolves) until its chain is over, so a phone
+    that slept past its own token's hour still ends the TV's renewals when it revokes that token."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -41,8 +41,9 @@ class TvTokens:
         return token, TTL_S
 
     def renew(self, token: str | None, now: float | None = None) -> tuple[str, int] | None:
-        """A new token for the same workflow, in the same chain; None if `token` does not resolve or
-        the chain is older than CHAIN_MAX_S. `token` stays valid until its own expiry."""
+        """A new token for the same workflow, in the same chain, and its lifetime in whole seconds. It
+        never outlives the chain: its expiry is capped at the anchor + CHAIN_MAX_S. None if `token` does
+        not resolve or less than a second of the chain is left. `token` stays valid until its own expiry."""
         if not token:
             return None
         now = time.time() if now is None else now
@@ -52,11 +53,12 @@ class TvTokens:
             if found is None or now >= found[1]:
                 return None
             slug, _, chain = found
-            if now - self._chains[chain] > CHAIN_MAX_S:
+            expiry = min(now + TTL_S, self._chains[chain] + CHAIN_MAX_S)
+            if expiry - now < 1:
                 return None
             self._purge(now)
-            self._tokens[fresh] = (slug, now + TTL_S, chain)
-        return fresh, TTL_S
+            self._tokens[fresh] = (slug, expiry, chain)
+        return fresh, int(expiry - now)
 
     def resolve(self, token: str | None, now: float | None = None) -> str | None:
         if not token:
@@ -109,6 +111,6 @@ class TvTokens:
         return gone
 
     def _purge(self, now: float) -> None:  # caller holds the lock
-        """Drops chains that can hold no live token any more: past their renewal limit plus one lifetime."""
-        for chain in [c for c, anchor in self._chains.items() if now >= anchor + CHAIN_MAX_S + TTL_S]:
+        """Drops chains that can hold no live token any more: no token outlives anchor + CHAIN_MAX_S."""
+        for chain in [c for c, anchor in self._chains.items() if now >= anchor + CHAIN_MAX_S]:
             self._drop_chain(chain)

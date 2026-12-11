@@ -217,13 +217,38 @@ def test_renew_is_refused_past_chain_max_from_the_anchor():
     tokens = TvTokens()
     t, _ = tokens.issue("a", now=0)
     now = 0
-    while now + 1800 <= CHAIN_MAX_S:  # the TV renews every half hour, each from its newest token
+    while now + 1800 < CHAIN_MAX_S:  # the TV renews every half hour, each from its newest token
         now += 1800
         renewed = tokens.renew(t, now=now)
         assert renewed is not None, now
         t = renewed[0]
-    assert tokens.resolve(t, now=CHAIN_MAX_S + 1) == "a"  # still valid: only renewing ends
+    assert tokens.resolve(t, now=CHAIN_MAX_S - 1) == "a"
+    assert tokens.renew(t, now=CHAIN_MAX_S) is None
     assert tokens.renew(t, now=CHAIN_MAX_S + 1) is None
+
+
+def test_a_renewal_never_outlives_the_chain():
+    tokens = TvTokens()
+    t, _ = tokens.issue("a", now=0)
+    for step in range(1, 24):  # every half hour up to 11 h 30 min
+        t, _ = tokens.renew(t, now=step * 1800)
+    near_end = CHAIN_MAX_S - 600  # 11 h 50 min after the anchor
+    renewed = tokens.renew(t, now=near_end)
+    assert renewed is not None
+    last, left = renewed
+    assert left == 600
+    assert tokens.resolve(last, now=CHAIN_MAX_S - 0.001) == "a"
+    assert tokens.resolve(last, now=CHAIN_MAX_S) is None  # exactly 12 h after the phone's issue
+
+
+def test_renew_is_refused_with_less_than_a_second_left():
+    tokens = TvTokens()
+    t, _ = tokens.issue("a", now=0)
+    for step in range(1, 24):
+        t, _ = tokens.renew(t, now=step * 1800)
+    assert tokens.renew(t, now=CHAIN_MAX_S - 0.5) is None
+    renewed = tokens.renew(t, now=CHAIN_MAX_S - 1)
+    assert renewed is not None and renewed[1] == 1
 
 
 def test_revoking_any_token_of_a_chain_ends_the_whole_chain():
@@ -266,7 +291,7 @@ def test_a_new_issue_starts_a_fresh_anchor():
     t, _ = tokens.issue("a", now=CHAIN_MAX_S - 60)
     assert tokens.renew(old, now=CHAIN_MAX_S + 60) is None  # expired anyway
     renewed = tokens.renew(t, now=CHAIN_MAX_S + 60)
-    assert renewed is not None
+    assert renewed is not None and renewed[1] == TTL_S
     assert tokens.renew(renewed[0], now=CHAIN_MAX_S + 1800) is not None
 
 
@@ -309,16 +334,27 @@ def test_renew_route_refuses_bad_owner_and_operator_tokens(client, workflow):
     assert client.post("/api/tv/token/renew").status_code == 401  # nothing at all
 
 
-def test_renew_route_refuses_a_chain_past_twelve_hours(client, workflow):
+def test_renew_route_refuses_a_chain_at_its_twelve_hours(client, workflow):
     import time
 
     tokens = client.app.state.tv_tokens
-    anchor = time.time() - CHAIN_MAX_S - 60
+    anchor = time.time() - CHAIN_MAX_S + 0.5  # less than a second of the chain left
     t, _ = tokens.issue("example-loop", now=anchor)
-    for step in range(1, 25):  # every half hour, the last one at exactly CHAIN_MAX_S
+    for step in range(1, 24):  # every half hour; the last token runs to exactly anchor + 12 h
         t, _ = tokens.renew(t, now=anchor + step * 1800)
-    assert tokens.resolve(t) == "example-loop"  # the newest token itself is still valid
     assert _renew(client, t).status_code == 401
+
+
+def test_renew_route_gives_the_chains_remaining_time(client, workflow):
+    import time
+
+    tokens = client.app.state.tv_tokens
+    anchor = time.time() - CHAIN_MAX_S + 600.5
+    t, _ = tokens.issue("example-loop", now=anchor)
+    for step in range(1, 24):
+        t, _ = tokens.renew(t, now=anchor + step * 1800)
+    r = _renew(client, t)
+    assert r.status_code == 200 and r.json()["expires_in"] == 600
 
 
 def test_stop_ends_the_tokens_the_tv_renewed(client, tv_token):

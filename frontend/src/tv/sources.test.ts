@@ -344,3 +344,22 @@ test("castSource: the phone's token message replaces the token and restarts the 
   expect(fetch).toHaveBeenCalledTimes(1)
   src.stop()
 })
+
+test('near the end of the chain a short expires_in waits at least 30 s, and the closing 401 stops renewing', async () => {
+  const fetch = renewals(renewed('tok2', 600), renewed('tok3', 20), new Response('', { status: 401 }))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(300_000) // half of 600 s
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(10_000) // half of 20 s would be now: too soon
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch).toHaveBeenLastCalledWith(...renewCall('tok3'))
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS) // the chain is over: no more tries
+  expect(fetch).toHaveBeenCalledTimes(3)
+  src.stop()
+})

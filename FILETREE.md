@@ -464,7 +464,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
 - `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:17f4480c-->
-- `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:2a676149-->
+- `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:dd90ea1b-->
 
 ## backend/app/voice/
 
@@ -552,7 +552,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
 - `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:28439fe4-->
-- `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, renewal chains and their 12-hour limit, the renew route, and refusal by every ordinary route. <!--hash:fbbde45c-->
+- `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, renewal chains and their 12-hour limit, the renew route, and refusal by every ordinary route. <!--hash:06d0f617-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
 - `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:ef18ed6a-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
@@ -1271,8 +1271,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
 - `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:491f7687-->
 - `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:a79bea6a-->
-- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:1f8599a8-->
-- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:df1bec5e-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:f423f5d4-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:5a6348a0-->
 - `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:97289adc-->
 - `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
 

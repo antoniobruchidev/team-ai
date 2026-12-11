@@ -24,7 +24,7 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000]
 /** When a direct feed first renews its token: half the lifetime of a token the phone issues (1 h). After that,
  * half of each renewal's `expires_in`. */
 export const HALF_LIFE_MS = 30 * 60 * 1000
-/** The shortest wait before a failed renewal is tried again. */
+/** The shortest wait before the next renewal, after a success or a failure. */
 const RENEW_RETRY_MIN_MS = 30_000
 
 /** The part of the Cast receiver context this page uses. */
@@ -63,7 +63,8 @@ function parse(raw: unknown): TvMessage | null {
  * The TV renews its own token (POST /api/tv/token/renew), so it keeps going while the phone sleeps: first
  * HALF_LIFE_MS after a hello, then at half of each renewal's lifetime. The open socket keeps its old token; a
  * 4401 on a socket whose token is no longer the current one reconnects at once with the current one, quietly.
- * A refused renewal (401) stops renewing; a failed one (network, server) is tried again at half the wait. */
+ * A refused renewal (401: the token or its 12-hour chain is over) stops renewing; a failed one (network, server) is
+ * tried again at half the wait. No renewal comes sooner than RENEW_RETRY_MIN_MS. */
 export function directSource(base: string, token: string, secure = true, onRefused?: () => void): DirectSource {
   let current = token
   let ws: WebSocket | null = null
@@ -103,7 +104,9 @@ export function directSource(base: string, token: string, secure = true, onRefus
         return scheduleRenewal(Math.max(ms / 2, RENEW_RETRY_MIN_MS)) // a server error: try again sooner
       }
       current = body.token // media, TvData and the next reconnect read it; the open socket keeps going
-      scheduleRenewal((body.expires_in * 1000) / 2)
+      // near the chain's end (12 h after the phone's cast) expires_in shrinks: never sooner than the floor,
+      // and once the chain is over the renewal's 401 stops it
+      scheduleRenewal(Math.max((body.expires_in * 1000) / 2, RENEW_RETRY_MIN_MS))
     }, ms)
   }
   const stopRenewal = () => {
