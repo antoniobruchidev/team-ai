@@ -1377,6 +1377,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->
 - `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:279b380f-->
 
+## mobile/src/cast/
+
+- `chunks.test.ts` — Tests that the phone's chunk codec round-trips the TV page's literal 200 KB vector and keeps pieces under 64 KB. <!--hash:00000000-->
+- `chunks.ts` — Splits a feed message into Cast-sized pieces and joins them back; the same wire format as the TV page's. <!--hash:00000000-->
+- `mode.test.ts` — Tests direct or relay mode choice, direct_failed handling and the direct link's token renewal and switching. <!--hash:00000000-->
+- `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:00000000-->
+- `relay.test.ts` — Tests the relay's chunked forwarding, switching, revoking, reconnecting and token renewal. <!--hash:00000000-->
+- `relay.ts` — Holds the TeamAI feed socket for a workflow and forwards it to the TV over the Cast channel in chunks. <!--hash:00000000-->
+
 ## mobile/src/stores/
 
 - `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e3bd062b-->

@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cachedSession, clearSession, loadSession, type Session } from '@/session';
 import {
@@ -10,8 +10,11 @@ import {
   LANGUAGES,
   SHELL_IDLE_LINE,
   SIGN_OUT_QUESTION,
+  TV_ADDRESS_INVALID,
+  TV_ADDRESS_LINE,
   deviceLine,
   hostOf,
+  normaliseTvAddress,
   shellLine,
   signOut,
   showLanguagePicker,
@@ -66,7 +69,16 @@ export default function SettingsScreen() {
   const [session, setSession] = useState<Session | null>(cachedSession());
   // null until the phone says whether it has a speech recogniser.
   const [available, setAvailable] = useState<boolean | null>(null);
-  const { transcribeOn, phoneLanguage, set } = usePrefs();
+  const { transcribeOn, phoneLanguage, tvAddress, set } = usePrefs();
+  const [tvText, setTvText] = useState(tvAddress ?? '');
+  const [tvInvalid, setTvInvalid] = useState(false);
+  const saveTv = () => {
+    const next = normaliseTvAddress(tvText);
+    setTvInvalid(next === null && tvText.trim() !== '');
+    if (next === null && tvText.trim() !== '') return;
+    setTvText(next ?? '');
+    void set({ tvAddress: next });
+  };
   const { held, lock } = useUnlock();
 
   useEffect(() => {
@@ -125,6 +137,22 @@ export default function SettingsScreen() {
           )}
         </Section>
 
+        <Section title="TV address">
+          <TextInput
+            accessibilityLabel="TV address"
+            value={tvText}
+            onChangeText={setTvText}
+            onEndEditing={saveTv}
+            placeholder="https://tv.example.com"
+            placeholderTextColor={colors.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            style={styles.input}
+          />
+          <Text style={styles.muted}>{tvInvalid ? TV_ADDRESS_INVALID : TV_ADDRESS_LINE}</Text>
+        </Section>
+
         <Section title="Shell">
           <Text style={styles.line}>{shellLine(held)}</Text>
           <Pressable
@@ -179,6 +207,16 @@ const styles = StyleSheet.create({
   buttonText: { color: colors.text, fontSize: 16 },
   dangerText: { color: colors.danger, fontSize: 16 },
   disabled: { opacity: 0.4 },
+  input: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: colors.panel2,
+    borderWidth: 1,
+    borderColor: colors.border,
+    color: colors.text,
+    fontSize: 16,
+  },
   segments: { flexDirection: 'row', gap: 8 },
   segment: {
     flex: 1,
