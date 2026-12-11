@@ -19,6 +19,8 @@ export interface RelayDeps {
   open: (path: string) => WebSocketLike;
   issue: (slug: string) => Promise<TvToken>;
   revoke: (token: string) => Promise<void>;
+  /** The backend refused the token (4401: expired or revoked). The relay has stopped; the caller may start it again. */
+  onRefused?: () => void;
 }
 
 function isGone(raw: string): boolean {
@@ -97,7 +99,8 @@ export class Relay {
     sock.onclose = (e) => {
       if (this.ws !== sock) return;
       this.ws = null;
-      if (this.gone || !this.token || e?.code === 4401 || e?.code === 4404) return; // gone, or revoked: the token is no good any more
+      if (this.gone || !this.token || e?.code === 4404) return; // gone
+      if (e?.code === 4401) return void this.deps.onRefused?.(); // expired or revoked: the token is no good any more
       this.retryTimer = setTimeout(() => this.connect(), BACKOFF_MS[Math.min(this.attempt++, BACKOFF_MS.length - 1)]);
     };
   }

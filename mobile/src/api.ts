@@ -149,19 +149,21 @@ export async function api<T>(
 }
 
 /** The token goes in the query because that is the backend's WebSocket contract. The headers are for
- * `new WebSocket(url, undefined, { headers })`. Needs the session already loaded (the root layout does that). */
+ * `new WebSocket(url, undefined, { headers })`. Needs the session already loaded (the root layout does that).
+ * `ownerToken: false` leaves the phone's own token out, for a socket whose path carries another (a TV token). */
 export function socketUrl(
   path: string,
-  opts: { unlock?: boolean } = {},
+  opts: { unlock?: boolean; ownerToken?: boolean } = {},
 ): { url: string; headers: Record<string, string> } {
   const session = cachedSession();
   if (!session) throw new ApiError(401, null, 'Not signed in');
   const base = session.base.replace(/^http/i, 'ws');
-  const query = [`token=${encodeURIComponent(session.token)}`];
+  const query = opts.ownerToken === false ? [] : [`token=${encodeURIComponent(session.token)}`];
   const unlock = getUnlock();
   if (opts.unlock && unlock) query.push(`unlock=${encodeURIComponent(unlock)}`);
+  const rest = query.length ? `${path.includes('?') ? '&' : '?'}${query.join('&')}` : '';
   return {
-    url: `${base}${path}${path.includes('?') ? '&' : '?'}${query.join('&')}`,
+    url: `${base}${path}${rest}`,
     headers: { 'User-Agent': userAgent(), ...deviceCookie(session.device) },
   };
 }

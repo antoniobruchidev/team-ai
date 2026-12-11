@@ -14,6 +14,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
 - A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
+- The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked.
 
 ### Changed
 

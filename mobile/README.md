@@ -53,6 +53,29 @@ npx expo run:android
 
 The iPhone build needs an Apple developer account and the phone registered with it for internal distribution (EAS asks for the phone's identifier when you run the build).
 
+## Cast to a TV
+
+The Cast button in the top bar sends the picked workflow's live canvas to a Chromecast or Google TV on the same Wi-Fi. Pick another workflow on the phone and the TV follows it. The TV only shows the canvas: it takes no input and never changes anything in TeamAI.
+
+The TV gets the canvas in one of two ways:
+
+- **Relay** (the default): the phone reads the workflow's feed from TeamAI and passes it to the TV. When the phone sleeps or the app closes, the TV keeps the last frame, dimmed.
+- **Direct**: when Settings → TV address holds an HTTPS address the TV can reach TeamAI at (for example `https://teamai.example.com`), the phone gives the TV a short-lived token for that one workflow and the TV reads the feed itself, so it keeps updating while the phone is locked. If the TV cannot connect, the phone falls back to the relay.
+
+The Cast button only appears in a build that has a receiver app ID (below). Expo Go has no Cast support: it needs your own build of the app.
+
+## Cast with your own receiver
+
+A Cast receiver is a web page registered under an app ID in the Google Cast developer console. The app carries only the ID; the page's address lives in the console.
+
+1. Build the TV page: `cd frontend && npm run build:tv`. It writes `frontend/dist-tv`, built to be served under `/tv/`.
+2. Put `frontend/dist-tv` on any static HTTPS host under `/tv/`, for example `https://tv.example.com/tv/`. It serves files only, never data. For direct mode the same hostname must also pass TeamAI's `/api/tv/` routes and `/ws/tv` through to TeamAI, and nothing else.
+3. In your own Google Cast developer console account, add a Custom Receiver with that URL. Note the app ID it gives you (eight characters, for example `ABCD1234`).
+4. While the receiver is unpublished, register your Chromecast or Google TV as a test device in the console (by its serial number), then restart the TV.
+5. Give the build the ID: put it in `mobile/cast.json` (`{"receiverAppId": "ABCD1234"}`), or set `CAST_APP_ID=ABCD1234` when you build; the environment variable wins. Then build the app as below. With no ID the app has no Cast button.
+
+Once you publish the receiver in the console it loads on any Cast device, with no test-device step.
+
 ## Signing in
 
 Sign in with the link TeamAI shows under `Connect phone` in Settings → Devices (scan its QR code or paste the link). The link must start with `https`: the app refuses plain `http`. See `docs/guide/phone-access.md` for reaching TeamAI over Tailscale. Examples in this repository use `100.64.0.1` and port `7440`.

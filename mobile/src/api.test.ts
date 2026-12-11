@@ -136,6 +136,11 @@ describe('socketUrl', () => {
     expect(socketUrl('/s').url).not.toContain('unlock=');
     expect(socketUrl('/s', { unlock: true }).url).toBe('wss://100.64.0.1:7443/s?token=tok&unlock=u%201');
   });
+  it('leaves the owner token out when asked (a TV socket carries its own)', () => {
+    const { url, headers } = socketUrl('/ws/tv?tv=t1', { ownerToken: false });
+    expect(url).toBe('wss://100.64.0.1:7443/ws/tv?tv=t1');
+    expect(headers.Cookie).toBe('harness_device=dev1');
+  });
 });
 
 it('joins the problems of a refusal into its message', async () => {

@@ -1,0 +1,153 @@
+import Constants from 'expo-constants';
+import { useEffect, useState } from 'react';
+import { useCastSession, type CastChannel } from 'react-native-google-cast';
+import { api, socketUrl } from '@/api';
+import { usePrefs } from '@/stores/prefs';
+import { useWorkflows } from '@/stores/workflows';
+import { chooseMode, DirectLink, onTvMessage } from './mode';
+import { Relay, type TvToken, type WebSocketLike } from './relay';
+
+/** The channel the TV page listens on; every message on it is a JSON string. */
+export const CAST_NAMESPACE = 'urn:x-cast:dev.teamai.tv';
+
+/** The receiver this build casts to (app.config.js puts it in `extra`); empty until the owner registers one. */
+export function castAppId(): string {
+  const id = (Constants.expoConfig?.extra as { castReceiverAppId?: unknown } | undefined)?.castReceiverAppId;
+  return typeof id === 'string' ? id : '';
+}
+
+const issue = (slug: string) => api<TvToken>('/api/tv/token', { method: 'POST', json: { slug } });
+const revoke = (token: string) => api<void>('/api/tv/token', { method: 'DELETE', json: { token } });
+
+type SocketCtor = new (url: string, protocols: undefined, opts: { headers: Record<string, string> }) => WebSocketLike;
+
+function open(path: string): WebSocketLike {
+  const { url, headers } = socketUrl(path, { ownerToken: false });
+  return new (WebSocket as unknown as SocketCtor)(url, undefined, { headers });
+}
+
+/** One Cast session: tells the TV how it gets the feed (direct or relay), follows the picked workflow and
+ * drops to the relay when the TV cannot reach TeamAI itself. */
+class CastLink {
+  private mode: 'direct' | 'relay' | null = null;
+  private slug: string | null = null;
+  private refusals = 0;
+  private ended = false;
+  private relay: Relay;
+  private direct: DirectLink;
+
+  constructor(private channel: CastChannel) {
+    const send = (json: string) => this.send(json);
+    this.relay = new Relay({
+      send: (json) => {
+        this.refusals = 0; // the feed is flowing
+        send(json);
+      },
+      open,
+      issue,
+      revoke,
+      onRefused: () => void this.refused(),
+    });
+    this.direct = new DirectLink({ send, issue, revoke });
+  }
+
+  /** Starts on the first workflow, switches on every later one. */
+  async show(slug: string): Promise<void> {
+    if (this.ended || slug === this.slug) return;
+    const first = this.slug === null;
+    this.slug = slug;
+    try {
+      if (!first) return void (await (this.mode === 'direct' ? this.direct.switchTo(slug) : this.relay.switchTo(slug)));
+      const chosen = chooseMode(usePrefs.getState().tvAddress);
+      if (chosen.mode === 'direct') {
+        this.mode = 'direct';
+        await this.direct.start(slug, chosen.base);
+      } else {
+        await this.toRelay();
+      }
+    } catch (e) {
+      console.warn('Cast: could not start the TV feed', e);
+    }
+  }
+
+  onMessage(data: unknown): void {
+    onTvMessage(data, () => {
+      if (this.mode === 'direct') void this.toRelay().catch((e) => console.warn('Cast: could not start the relay', e));
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.ended = true;
+    this.mode = null;
+    await Promise.all([this.direct.stop(), this.relay.stop()]);
+  }
+
+  private async toRelay() {
+    if (this.ended || !this.slug) return;
+    this.mode = 'relay';
+    await this.direct.stop();
+    this.send(JSON.stringify({ type: 'relay' }));
+    await this.relay.start(this.slug);
+  }
+
+  /** The backend closed the relay socket with 4401: one fresh token, unless the last one was refused too. */
+  private async refused() {
+    if (this.ended || this.mode !== 'relay' || !this.slug) return;
+    if (++this.refusals > 1) {
+      console.warn('Cast: the TV token was refused twice in a row; the relay has stopped');
+      return;
+    }
+    try {
+      await this.relay.start(this.slug);
+    } catch (e) {
+      console.warn('Cast: could not restart the relay', e);
+    }
+  }
+
+  private send(json: string) {
+    if (this.ended) return;
+    this.channel.sendMessage(json).catch(() => {
+      // the session is going away; its end stops everything
+    });
+  }
+}
+
+/** Casting the picked workflow's canvas to a TV. `available` is false when this build has no receiver
+ * (the Cast button is hidden); `casting` while a session is connected and the TV is being fed. */
+export function useCast(): { available: boolean; casting: boolean } {
+  const available = castAppId() !== '';
+  // A locked iPhone suspends the session; keep it, so a direct TV goes on by itself and the relay picks up on return.
+  const session = useCastSession({ ignoreSessionUpdatesInBackground: true });
+  const slug = useWorkflows((s) => s.slug);
+  const [link, setLink] = useState<CastLink | null>(null);
+
+  useEffect(() => {
+    if (!available || !session) return;
+    let live = true;
+    let channel: CastChannel | null = null;
+    let made: CastLink | null = null;
+    session
+      .addChannel(CAST_NAMESPACE)
+      .then((c) => {
+        if (!live) return void c.remove().catch(() => undefined);
+        channel = c;
+        made = new CastLink(c);
+        const current = made;
+        c.onMessage((m) => current.onMessage(m));
+        setLink(current);
+      })
+      .catch((e) => console.warn('Cast: could not open the TV channel', e));
+    return () => {
+      live = false;
+      void made?.stop();
+      void channel?.remove().catch(() => undefined);
+      setLink(null);
+    };
+  }, [available, session]);
+
+  useEffect(() => {
+    if (link && slug) void link.show(slug);
+  }, [link, slug]);
+
+  return { available, casting: link !== null };
+}

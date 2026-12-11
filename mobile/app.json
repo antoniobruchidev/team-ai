@@ -12,7 +12,8 @@
       "infoPlist": {
         "NSCameraUsageDescription": "TeamAI uses the camera to scan the Connect phone code.",
         "NSMicrophoneUsageDescription": "TeamAI records your voice messages for the Operator.",
-        "NSSpeechRecognitionUsageDescription": "TeamAI can turn your voice into text on this phone."
+        "NSSpeechRecognitionUsageDescription": "TeamAI can turn your voice into text on this phone.",
+        "NSLocalNetworkUsageDescription": "TeamAI looks for a Chromecast or Google TV on your Wi-Fi to cast the canvas to."
       }
     },
     "android": {

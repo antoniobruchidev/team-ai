@@ -36,6 +36,7 @@ function setup() {
       return { token: `t${++n}`, expires_in: 100 };
     },
     revoke: async (t) => void log.push(`revoke ${t}`),
+    onRefused: () => void log.push('refused'),
   });
   return { relay, log, sent, sockets };
 }
@@ -103,12 +104,24 @@ test('gone is forwarded and the close after it is not retried', async () => {
   expect(sockets).toHaveLength(1);
 });
 
-test('a revoked token (4401) is not retried', async () => {
-  const { relay, sockets } = setup();
+test('a revoked token (4401) is not retried, and is reported', async () => {
+  const { relay, log, sockets } = setup();
   await relay.start('a');
   sockets[0].drop(4401);
   jest.advanceTimersByTime(60_000);
   expect(sockets).toHaveLength(1);
+  expect(log.filter((l) => l === 'refused')).toHaveLength(1);
+});
+
+test('other closes, gone and stop are not reported as refused', async () => {
+  const { relay, log, sockets } = setup();
+  await relay.start('a');
+  sockets[0].drop(1006);
+  await jest.advanceTimersByTimeAsync(1000);
+  sockets[1].say('{"type":"gone"}');
+  sockets[1].drop(4401);
+  await relay.stop();
+  expect(log).not.toContain('refused');
 });
 
 test('the token is renewed at half its lifetime and the old one revoked; a reconnect then uses the new one', async () => {
