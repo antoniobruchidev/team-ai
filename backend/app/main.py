@@ -558,6 +558,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.devices.on_forgotten = device_forgotten
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
+    app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

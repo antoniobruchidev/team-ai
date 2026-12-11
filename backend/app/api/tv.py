@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
 
-router = APIRouter()
+router = APIRouter()  # owner routes: mounted behind `principal`
+tv_router = APIRouter()  # TV-token routes: mounted WITHOUT `principal`, each guarded by tv_slug
 ws_router = APIRouter()
 
 

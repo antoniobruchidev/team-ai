@@ -101,3 +101,9 @@ def test_tv_token_refused_by_ordinary_routes(client, tv_token):
             with client.websocket_connect(url, **kw) as ws:
                 ws.receive_text()
         assert exc.value.code == 4401
+
+
+def test_tv_router_sits_outside_principal(client, tv_token):
+    # 404 (no such route), not 401: the owner login is not in front of the TV routes
+    client.headers.pop("Authorization")
+    assert client.get("/api/tv/nothing-here", headers={"Authorization": f"Bearer {tv_token}"}).status_code == 404
