@@ -12,6 +12,11 @@ log = logging.getLogger(__name__)
 
 TTL_S = 3600
 CHAIN_MAX_S = 12 * 3600  # a TV renews its own token for this long after the phone last issued one
+LIVE_PER_CHAIN = 3  # a renewal that would make a fourth unexpired token in one chain is refused
+
+
+class TooManyTokens(Exception):
+    """The chain already holds LIVE_PER_CHAIN unexpired tokens: renew again once one has expired."""
 
 
 class TvTokens:
@@ -27,6 +32,7 @@ class TvTokens:
         self._lock = threading.Lock()
         self._tokens: dict[str, tuple[str, float, int]] = {}  # token -> (slug, expiry, chain)
         self._chains: dict[int, float] = {}  # chain -> anchor (when the phone issued its first token)
+        self._chain_tokens: dict[int, set[str]] = {}  # chain -> its tokens, expired ones included
         self._next_chain = 0
         self._on_revoke: list[Callable[[str], None]] = []
 
@@ -37,13 +43,15 @@ class TvTokens:
             self._purge(now)
             self._next_chain += 1
             self._chains[self._next_chain] = now
+            self._chain_tokens[self._next_chain] = {token}
             self._tokens[token] = (slug, now + TTL_S, self._next_chain)
         return token, TTL_S
 
     def renew(self, token: str | None, now: float | None = None) -> tuple[str, int] | None:
         """A new token for the same workflow, in the same chain, and its lifetime in whole seconds. It
         never outlives the chain: its expiry is capped at the anchor + CHAIN_MAX_S. None if `token` does
-        not resolve or less than a second of the chain is left. `token` stays valid until its own expiry."""
+        not resolve or less than a second of the chain is left. Raises TooManyTokens when the chain already
+        holds LIVE_PER_CHAIN unexpired tokens. `token` stays valid until its own expiry."""
         if not token:
             return None
         now = time.time() if now is None else now
@@ -56,8 +64,12 @@ class TvTokens:
             expiry = min(now + TTL_S, self._chains[chain] + CHAIN_MAX_S)
             if expiry - now < 1:
                 return None
+            members = self._chain_tokens[chain]
+            if sum(1 for t in members if now < self._tokens[t][1]) >= LIVE_PER_CHAIN:
+                raise TooManyTokens
             self._purge(now)
             self._tokens[fresh] = (slug, expiry, chain)
+            members.add(fresh)
         return fresh, int(expiry - now)
 
     def resolve(self, token: str | None, now: float | None = None) -> str | None:
@@ -104,7 +116,7 @@ class TvTokens:
                     log.exception("TV token revoke callback failed")
 
     def _drop_chain(self, chain: int) -> list[str]:  # caller holds the lock
-        gone = [t for t, (_, _, c) in self._tokens.items() if c == chain]
+        gone = list(self._chain_tokens.pop(chain, ()))
         for token in gone:
             del self._tokens[token]
         self._chains.pop(chain, None)

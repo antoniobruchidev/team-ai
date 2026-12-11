@@ -63,8 +63,10 @@ function parse(raw: unknown): TvMessage | null {
  * The TV renews its own token (POST /api/tv/token/renew), so it keeps going while the phone sleeps: first
  * HALF_LIFE_MS after a hello, then at half of each renewal's lifetime. The open socket keeps its old token; a
  * 4401 on a socket whose token is no longer the current one reconnects at once with the current one, quietly.
- * A refused renewal (401: the token or its 12-hour chain is over) stops renewing; a failed one (network, server) is
- * tried again at half the wait. No renewal comes sooner than RENEW_RETRY_MIN_MS. */
+ * A refused renewal (any 4xx but 408 and 429; 401 when the token or its 12-hour chain is over) stops renewing; a
+ * failed one (network, 408, 429, 5xx) is tried again at half the wait, until the token's known expiry has passed.
+ * No renewal comes sooner than RENEW_RETRY_MIN_MS. `gone` and a refused token stop renewing too. A token from the
+ * phone after a refusal reconnects at once. */
 export function directSource(base: string, token: string, secure = true, onRefused?: () => void): DirectSource {
   let current = token
   let ws: WebSocket | null = null
@@ -76,6 +78,10 @@ export function directSource(base: string, token: string, secure = true, onRefus
   let renewal: ReturnType<typeof setTimeout> | undefined
   let renewing = false // a renewal is scheduled or in flight for `current`
   let generation = 0 // bumped by stop and by a token from the phone: a renewal answered after either is dropped
+  let expiresAt = 0 // when `current` expires, as far as the TV knows (Date.now() time)
+  const phoneToken = () => {
+    expiresAt = Date.now() + 2 * HALF_LIFE_MS // a token the phone issues lives an hour
+  }
 
   const scheduleRenewal = (ms: number) => {
     clearTimeout(renewal)
@@ -83,6 +89,10 @@ export function directSource(base: string, token: string, secure = true, onRefus
     const gen = generation
     const from = current
     renewal = setTimeout(async () => {
+      if (Date.now() >= expiresAt) {
+        renewing = false // too late: the token is gone, and with it the right to renew
+        return
+      }
       let res: Response
       try {
         res = await fetch(`${secure ? 'https' : 'http'}://${base}/api/tv/token/renew`, {
@@ -94,7 +104,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
         return
       }
       if (gen !== generation) return
-      if (res.status === 401 || res.status === 403) {
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
         renewing = false // refused: the token's 4401 tells the phone when it runs out
         return
       }
@@ -104,6 +114,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
         return scheduleRenewal(Math.max(ms / 2, RENEW_RETRY_MIN_MS)) // a server error: try again sooner
       }
       current = body.token // media, TvData and the next reconnect read it; the open socket keeps going
+      expiresAt = Date.now() + body.expires_in * 1000
       // near the chain's end (12 h after the phone's cast) expires_in shrinks: never sooner than the floor,
       // and once the chain is over the renewal's 401 stops it
       scheduleRenewal(Math.max((body.expires_in * 1000) / 2, RENEW_RETRY_MIN_MS))
@@ -129,7 +140,10 @@ export function directSource(base: string, token: string, secure = true, onRefus
         attempt = 0
         if (!renewing) scheduleRenewal(HALF_LIFE_MS)
       }
-      if (m.type === 'gone') gone = true
+      if (m.type === 'gone') {
+        gone = true
+        stopRenewal()
+      }
       handlers?.onMessage(m)
     }
     sock.onclose = (e: CloseEvent) => {
@@ -138,6 +152,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
       ws = null
       if (e?.code === 4401 && opened !== current && handlers) return connect() // a token we have since renewed
       const refused = e?.code === 4401
+      if (refused) stopRenewal()
       if (refused && handlers) onRefused?.()
       handlers?.onClosed()
       if (!handlers || gone || refused) return
@@ -150,6 +165,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
       handlers = { onMessage, onClosed }
       gone = false
       attempt = 0
+      phoneToken()
       const origin = `${secure ? 'https' : 'http'}://${base}`
       setMediaResolver(tvMediaResolver(origin, () => current))
       setTvData(directTvData(origin, () => current))
@@ -168,8 +184,15 @@ export function directSource(base: string, token: string, secure = true, onRefus
     },
     renew(next) {
       current = next
+      phoneToken()
       stopRenewal()
-      if (handlers) scheduleRenewal(HALF_LIFE_MS)
+      if (!handlers) return
+      scheduleRenewal(HALF_LIFE_MS)
+      if (!ws && !gone) {
+        // closed after a refusal (the phone's revoke beat this token) or waiting to retry: go now
+        clearTimeout(retry)
+        connect()
+      }
     },
   }
 }

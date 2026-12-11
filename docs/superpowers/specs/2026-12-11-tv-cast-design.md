@@ -81,7 +81,11 @@ with no domain, no certificate and no account on anyone's server.
 - Exposing TeamAI's API to the internet. In direct mode only the read-only
   feeds a TV needs are reachable, with a token that can do nothing else; the
   Operator, shell handoffs, settings, approvals and every write stay
-  tailnet-only exactly as today.
+  tailnet-only exactly as today. Accepted risk: since the TV renews its own
+  token, a leaked TV token gives up to 12 hours of read access to one
+  workflow; if the phone app no longer holds the token (so Stop casting cannot
+  revoke it), only renaming or deleting the workflow (or restarting TeamAI,
+  which keeps TV tokens in memory) ends it early.
 - Users' workflow data passing through the owner's server in relay mode. The
   owner's site serves a static page and nothing else.
 - The TV ever saving a workflow or answering a run. It is a watcher; it can
@@ -160,7 +164,9 @@ with no domain, no certificate and no account on anyone's server.
 5. **Backend**: a new principal kind for the TV token: one workflow, read-only,
    short-lived, minted by the owner's or phone's token, revocable. Accepted on
    the workflow feed, that workflow's run feeds, and the read-only GETs the TV
-   needs (workflow, run list, the media a Display window shows). Refused
+   needs (workflow, run list, the media a Display window shows), plus one POST,
+   `/api/tv/token/renew`, which mints only a token for the same workflow in the
+   same chain, capped at 12 hours from the phone's last issue. Refused
    everywhere else.
 6. **Owner's nginx** (separate repo): the snippet serves the TV page and
    proxies only the routes in point 5 to TeamAI; nothing else on that hostname

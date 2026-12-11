@@ -14,6 +14,7 @@ from app.api.thumbs import thumbnail
 from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
 from app.tv import feed
+from app.tv.tokens import TooManyTokens
 
 router = APIRouter()  # owner routes: mounted behind `principal`, outside /api/tv/ (the part a proxy may expose)
 tv_router = APIRouter()  # TV-token routes: mounted WITHOUT `principal`, each guarded by tv_slug
@@ -77,8 +78,11 @@ def _media_path(path: str) -> str:
 def tv_renew_token(request: Request) -> dict:
     """A direct-mode TV renews its own token, so it keeps going while the phone sleeps. Only a TV token
     renews (never the owner's or an Operator's), and only within its chain's limit from the phone's last
-    issue (tokens.CHAIN_MAX_S). Under /api/tv/ on purpose: the TV calls it through the proxy."""
-    renewed = request.app.state.tv_tokens.renew(_tv_token(request))
+    issue (tokens.CHAIN_MAX_S); 429 while the chain holds tokens.LIVE_PER_CHAIN unexpired tokens. Under /api/tv/ on purpose: the TV calls it through the proxy."""
+    try:
+        renewed = request.app.state.tv_tokens.renew(_tv_token(request))
+    except TooManyTokens:  # renewing in a loop: try again once one has expired
+        raise HTTPException(429, "too many live tokens") from None
     if renewed is None:
         raise HTTPException(401, "not authorised")
     token, left = renewed

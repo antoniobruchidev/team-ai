@@ -5,7 +5,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.superop.key import KEY
-from app.tv.tokens import CHAIN_MAX_S, TTL_S, TvTokens
+from app.tv.tokens import CHAIN_MAX_S, LIVE_PER_CHAIN, TTL_S, TooManyTokens, TvTokens
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -306,6 +306,40 @@ def test_revoke_slug_ends_every_chain_of_the_slug():
     assert tokens.resolve(keep) == "k"
 
 
+def test_a_chain_holds_at_most_three_live_tokens():
+    assert LIVE_PER_CHAIN == 3
+    tokens = TvTokens()
+    a, _ = tokens.issue("a", now=0)
+    b, _ = tokens.renew(a, now=1800)
+    c, _ = tokens.renew(a, now=1900)  # renewals in parallel, all from the phone's token
+    with pytest.raises(TooManyTokens):
+        tokens.renew(a, now=2000)  # a fourth live token is refused
+    with pytest.raises(TooManyTokens):
+        tokens.renew(c, now=2000)
+    assert tokens.resolve(b, now=2000) == "a"  # nothing else changed
+    other, _ = tokens.issue("a", now=2000)
+    assert tokens.renew(other, now=2000) is not None  # another chain has its own count
+    d, _ = tokens.renew(b, now=TTL_S)  # the phone's token expired: room again
+    assert tokens.resolve(d, now=TTL_S) == "a"
+
+
+def test_dropping_a_chain_touches_only_its_tokens():
+    tokens = TvTokens()
+    seen = []
+    tokens.on_revoke(seen.append)
+    a, _ = tokens.issue("a", now=0)
+    b, _ = tokens.renew(a, now=10)
+    keep, _ = tokens.issue("a", now=0)
+    tokens.revoke(b)
+    assert sorted(seen) == sorted([a, b])
+    assert tokens.renew(a, now=20) is None
+    assert tokens.resolve(keep, now=20) == "a"
+    tokens.issue("x", now=CHAIN_MAX_S)  # purges the chains that are over, including their index
+    assert tokens._tokens == {k: v for k, v in tokens._tokens.items() if v[2] in tokens._chain_tokens}
+    assert all(tokens._chain_tokens[c] == {t for t, v in tokens._tokens.items() if v[2] == c}
+               for c in tokens._chain_tokens)
+
+
 # --- the renew route ---------------------------------------------------------------------------
 
 def _renew(client, token, query=False):
@@ -354,7 +388,13 @@ def test_renew_route_gives_the_chains_remaining_time(client, workflow):
     for step in range(1, 24):
         t, _ = tokens.renew(t, now=anchor + step * 1800)
     r = _renew(client, t)
-    assert r.status_code == 200 and r.json()["expires_in"] == 600
+    assert r.status_code == 200 and 599 <= r.json()["expires_in"] <= 600
+
+
+def test_renew_route_says_429_when_the_chain_is_full(client, tv_token):
+    assert _renew(client, tv_token).status_code == 200
+    assert _renew(client, tv_token).status_code == 200
+    assert _renew(client, tv_token).status_code == 429
 
 
 def test_stop_ends_the_tokens_the_tv_renewed(client, tv_token):

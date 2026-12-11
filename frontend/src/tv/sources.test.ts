@@ -346,7 +346,7 @@ test("castSource: the phone's token message replaces the token and restarts the 
 })
 
 test('near the end of the chain a short expires_in waits at least 30 s, and the closing 401 stops renewing', async () => {
-  const fetch = renewals(renewed('tok2', 600), renewed('tok3', 20), new Response('', { status: 401 }))
+  const fetch = renewals(renewed('tok2', 600), renewed('tok3', 40), new Response('', { status: 401 }))
   const src = directSource('h', 'tok')
   src.start(() => {}, () => {})
   last().feed({ type: 'hello', v: 1, slug: 'a' })
@@ -354,12 +354,117 @@ test('near the end of the chain a short expires_in waits at least 30 s, and the 
   expect(fetch).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(300_000) // half of 600 s
   expect(fetch).toHaveBeenCalledTimes(2)
-  await vi.advanceTimersByTimeAsync(10_000) // half of 20 s would be now: too soon
+  await vi.advanceTimersByTimeAsync(20_000) // half of 40 s would be now: too soon
   expect(fetch).toHaveBeenCalledTimes(2)
-  await vi.advanceTimersByTimeAsync(20_000)
+  await vi.advanceTimersByTimeAsync(10_000)
   expect(fetch).toHaveBeenCalledTimes(3)
   expect(fetch).toHaveBeenLastCalledWith(...renewCall('tok3'))
   await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS) // the chain is over: no more tries
   expect(fetch).toHaveBeenCalledTimes(3)
   src.stop()
+})
+
+test('a token from the phone after a refusal reconnects at once (the revoke beat the token message)', () => {
+  const refused = vi.fn()
+  const src = directSource('h', 'tok', true, refused)
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401)
+  expect(refused).toHaveBeenCalledTimes(1)
+  expect(FakeSocket.all).toHaveLength(1)
+  src.renew('tok2')
+  expect(FakeSocket.all).toHaveLength(2)
+  expect(last().url).toBe('wss://h/ws/tv?tv=tok2&media=url')
+  src.renew('tok3') // the socket is open: the token is only kept for later
+  expect(FakeSocket.all).toHaveLength(2)
+  src.stop()
+})
+
+test('a token from the phone does not reopen a feed whose workflow is gone', () => {
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().feed({ type: 'gone', v: 1 })
+  last().drop(4404)
+  src.renew('tok2')
+  expect(FakeSocket.all).toHaveLength(1)
+  src.stop()
+})
+
+test.each([404, 400, 410])('a renewal answered %i is final', async (status) => {
+  const fetch = renewals(new Response('', { status }), renewed('never'))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  src.stop()
+})
+
+test.each([408, 429, 500, 503])('a renewal answered %i is tried again sooner', async (status) => {
+  const fetch = renewals(new Response('', { status }), renewed('tok2'))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS / 2)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok2')
+  src.stop()
+})
+
+test("failed renewals stop once the token's known expiry has passed", async () => {
+  const fetch = vi.fn(async () => {
+    throw new Error('offline')
+  })
+  vi.stubGlobal('fetch', fetch)
+  const src = directSource('h', 'tok') // the phone's token: about an hour
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(2 * HALF_LIFE_MS - 1)
+  const tries = fetch.mock.calls.length
+  expect(tries).toBeGreaterThan(2)
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS)
+  expect(fetch.mock.calls.length).toBeLessThanOrEqual(tries + 1) // at most one more, before the hour is up
+  const settled = fetch.mock.calls.length
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS)
+  expect(fetch.mock.calls.length).toBe(settled)
+  src.stop()
+})
+
+test('a renewed token resets the known expiry from its expires_in', async () => {
+  const fetch = vi.fn(async (_url: string) => (fetch.mock.calls.length === 1 ? renewed('tok2', 7200) : Promise.reject(new Error('offline'))))
+  vi.stubGlobal('fetch', fetch)
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS) // renewed: tok2 lives two hours from here
+  await vi.advanceTimersByTimeAsync(2 * HALF_LIFE_MS) // past the phone token's hour, before tok2's end
+  const before = fetch.mock.calls.length
+  expect(before).toBeGreaterThanOrEqual(2)
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch.mock.calls.length).toBeGreaterThan(before) // still trying: tok2 has not expired
+  src.stop()
+})
+
+test('the renewal timer stops when the workflow is gone or the token is refused', async () => {
+  const fetch = renewals(renewed('x'), renewed('y'))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().feed({ type: 'gone', v: 1 })
+  await vi.advanceTimersByTimeAsync(2 * HALF_LIFE_MS)
+  expect(fetch).not.toHaveBeenCalled()
+  src.stop()
+
+  const again = directSource('h', 'tok', true, () => {})
+  again.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401)
+  await vi.advanceTimersByTimeAsync(2 * HALF_LIFE_MS)
+  expect(fetch).not.toHaveBeenCalled()
+  again.stop()
 })
