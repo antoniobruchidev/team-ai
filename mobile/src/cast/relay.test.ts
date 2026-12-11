@@ -134,3 +134,23 @@ test('the token is renewed at half its lifetime and the old one revoked; a recon
   await jest.advanceTimersByTimeAsync(1000);
   expect(log.at(-1)).toBe('open /ws/tv?tv=t2&media=inline');
 });
+
+test('after a renewal, a 4401 on the old socket reconnects at once with the new token and is not reported', async () => {
+  const { relay, log, sockets } = setup();
+  await relay.start('a');
+  await jest.advanceTimersByTimeAsync(50_000); // renewed: t2 issued, t1 revoked
+  log.length = 0;
+  sockets[0].drop(4401);
+  expect(log).toEqual(['open /ws/tv?tv=t2&media=inline']);
+  expect(sockets).toHaveLength(2);
+});
+
+test('a 4401 on the current token after a renewal is reported', async () => {
+  const { relay, log, sockets } = setup();
+  await relay.start('a');
+  await jest.advanceTimersByTimeAsync(50_000);
+  sockets[0].drop(4401);
+  log.length = 0;
+  sockets[1].drop(4401);
+  expect(log).toEqual(['refused']);
+});

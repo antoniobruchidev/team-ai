@@ -100,7 +100,10 @@ export class Relay {
       if (this.ws !== sock) return;
       this.ws = null;
       if (this.gone || !this.token || e?.code === 4404) return; // gone
-      if (e?.code === 4401) return void this.deps.onRefused?.(); // expired or revoked: the token is no good any more
+      if (e?.code === 4401) {
+        if (token !== this.token) return this.connect(); // revoked by our own renewal: the new token is in place
+        return void this.deps.onRefused?.(); // the current token expired or was revoked
+      }
       this.retryTimer = setTimeout(() => this.connect(), BACKOFF_MS[Math.min(this.attempt++, BACKOFF_MS.length - 1)]);
     };
   }
