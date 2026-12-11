@@ -840,6 +840,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/tv/
 
 - `test_feed.py` — Tests the TV feed's filters: which bus payloads and run events pass, and ports for each node. <!--hash:00000000-->
+- `test_feed_media.py` — Tests the TV feed's inline previews: which Display refs count, one JPEG per file before the message naming it, handed files, and no media in url mode. <!--hash:00000000-->
 
 ## backend/tests/voice/
 

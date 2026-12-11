@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -9,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from app.api import handed, runs, storage
+from app.api.thumbs import thumbnail
 from app.api.identity import Principal, require_owner
 from app.superop.key import KEY
 from app.tv import feed
@@ -93,6 +95,10 @@ async def tv_blob(run_id: str, blob_id: str, request: Request) -> dict:
 
 # --- the feed ---------------------------------------------------------------------------------
 
+def _node_types(workflow: dict) -> dict[str, str]:
+    return {n["id"]: n["type"] for n in workflow.get("nodes") or () if "id" in n and "type" in n}
+
+
 class _Gone(Exception):
     pass
 
@@ -149,8 +155,62 @@ class _Run:
         self.queue = None
 
 
+class _Media:
+    """Inline previews for the cast relay, each key sent once per connection, always before the
+    message that refers to it. Paths resolve exactly as the owner's thumb route does."""
+
+    def __init__(self, conn: WebSocket, slug: str, send, node_types: dict[str, str]) -> None:
+        # storage's helpers only read `.app.state`, which a WebSocket has as a Request does
+        self.conn, self.state, self.slug, self.send, self.node_types = conn, conn.app.state, slug, send, node_types
+        self.sent: set[str] = set()
+
+    async def events(self, events: list[dict]) -> None:
+        for event in events:
+            for storage_id, path in feed.event_refs(self.node_types, event):
+                await self.storage(storage_id, path)
+
+    async def storage(self, node_id: str, path: str) -> None:
+        key = f"storage:{node_id}:{path}"
+        if key in self.sent:
+            return
+        self.sent.add(key)  # a refused or failed file is not retried on every event
+        try:
+            wf, node, cfg = storage._find(self.conn, self.slug, node_id)
+            root = storage._readable_root(self.conn, wf, node, cfg, self.slug, node_id)
+            file = storage._inside_file(root, path)
+            made = await thumbnail(file, storage.kind_of(file.name), f"{self.slug}\0{node_id}\0{file.relative_to(root)}",
+                                   self.state.settings.data_dir / "cache" / "thumbs")
+            data = await asyncio.to_thread(made.read_bytes)
+        except (HTTPException, OSError):
+            return
+        await self.send("media", key=key, mime="image/jpeg", data=base64.b64encode(data).decode())
+
+    async def handed(self, file: dict) -> None:
+        key = f"file:{file.get('id')}"
+        if key in self.sent or not isinstance(file.get("id"), str):
+            return
+        self.sent.add(key)
+        store = self.state.handed
+        try:
+            entry, data = await asyncio.to_thread(store.content, self.slug, file["id"])
+            if entry["kind"] == "image":
+                made = await thumbnail(store.root / self.slug / file["id"], "image", f"{self.slug}\0handed\0{file['id']}",
+                                       self.state.settings.data_dir / "cache" / "thumbs")
+                mime, data = "image/jpeg", await asyncio.to_thread(made.read_bytes)
+            elif len(data) <= feed.INLINE_TEXT_MAX:
+                mime = handed.TYPES[entry["kind"]]
+            else:
+                return  # too big to inline: the TV shows the name only
+        except (KeyError, OSError):
+            return
+        await self.send("media", key=key, mime=mime, data=base64.b64encode(data).decode())
+
+
 @ws_router.websocket("/ws/tv")
-async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline mode comes with the cast relay
+async def tv_feed(ws: WebSocket, media: str = "url") -> None:
+    """`media` is `url` (the TV fetches media itself) or `inline` (small previews ride the feed);
+    any other value is treated as `url`."""
+    inline = media == "inline"
     await ws.accept()
     state = ws.app.state
     tokens, bus, manager = state.tv_tokens, state.workflow_bus, state.run_manager
@@ -180,8 +240,12 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline m
             return
         await send("hello", slug=slug)
         workflow = _load(state, slug)
+        node_types = _node_types(workflow)
+        previews = _Media(ws, slug, send, node_types) if inline else None
         record = await _current_run(manager, slug)
         events = await run.attach(record) if record is not None else []
+        if previews is not None:
+            await previews.events(events)
         await send("snapshot", workflow=workflow,
                    registry=state.registry.export(getattr(state, "service_catalog", None)),
                    ports=feed.ports_for_workflow(state.registry, workflow),
@@ -213,7 +277,11 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline m
                 if message is not None and message["type"] == "workflow_changed":
                     if message["workflow"].get("slug", slug) != slug:
                         raise _Gone
+                    node_types.clear()
+                    node_types.update(_node_types(message["workflow"]))
                     message["ports"] = feed.ports_for_workflow(state.registry, message["workflow"])
+                if message is not None and previews is not None and message["type"] == "file_handed":
+                    await previews.handed(message["file"])
                 if message is not None:
                     await ws.send_json(jsonable_encoder(message))
                 bus_t = asyncio.create_task(bus_q.get())
@@ -227,6 +295,8 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline m
                         run.last = event.seq
                         shown = feed.tv_event(event)
                         if shown is not None:
+                            if previews is not None:
+                                await previews.events([shown])
                             await send("run_event", run_id=run.id, event=shown)
                     run_t = asyncio.create_task(run.queue.get())
             now = loop.time()
@@ -242,6 +312,8 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline m
                     if run_t is not None:
                         run_t.cancel()
                     events = await run.attach(newer)
+                    if previews is not None:
+                        await previews.events(events)
                     run_t = asyncio.create_task(run.queue.get()) if run.queue is not None else None
                     await send("run_attached", run=newer.model_dump(mode="json"), events=events)
             if now >= next_keepalive:

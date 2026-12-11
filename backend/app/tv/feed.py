@@ -3,6 +3,7 @@ Anything not listed is dropped: shell handoffs, Operator replies, wakes, approva
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict
 
 from app.engine.events import RunEvent
@@ -15,6 +16,41 @@ KEEPALIVE_S = 10
 
 # Run events a TV never gets: they carry what a write would do and wait for the owner's decision.
 HIDDEN_EVENTS = frozenset({"write_approval_requested", "write_approval_decided"})
+
+
+# Inline media (the cast relay cannot fetch URLs): a text file larger than this is not sent, only named.
+INLINE_TEXT_MAX = 48_000
+MEDIA_NODES = frozenset({"display", "picker"})
+_MEDIA_EXT = frozenset({"png", "jpg", "jpeg", "webp", "wav", "mp3", "ogg", "m4a", "mp4", "webm"})  # as the Display window
+
+
+def media_refs(node_type: str, inputs: dict) -> list[tuple[str, str]]:
+    """(storage node id, path) of each safe media file in a Display or Picker's `clip` input (one ref or a list)."""
+    if node_type not in MEDIA_NODES or not isinstance(inputs, dict):
+        return []
+    clip = inputs.get("clip")
+    out = []
+    for item in clip if isinstance(clip, list) else [clip]:
+        if not isinstance(item, dict):
+            continue
+        storage, path = item.get("storage"), item.get("path")
+        if not (isinstance(storage, str) and re.fullmatch(r"[A-Za-z0-9_-]+", storage) and isinstance(path, str)):
+            continue
+        if path.rpartition(".")[2].lower() not in _MEDIA_EXT or "." not in path:
+            continue
+        if path.startswith("/") or re.search(r"[\\\x00]", path) or re.match(r"[a-z][a-z0-9+.-]*:", path, re.I):
+            continue
+        if any(seg in ("", ".", "..") for seg in path.split("/")):
+            continue
+        out.append((storage, path))
+    return out
+
+
+def event_refs(node_types: dict[str, str], event: dict) -> list[tuple[str, str]]:
+    """The media refs a (filtered) run event carries, by the type of the node it belongs to."""
+    payload = event.get("payload")
+    inputs = payload.get("inputs") if isinstance(payload, dict) else None
+    return media_refs(node_types.get(event.get("node_id") or "", ""), inputs)
 
 
 def msg(type_: str, **fields) -> dict:
