@@ -72,9 +72,10 @@ with no domain, no certificate and no account on anyone's server.
 - A hosted relay server that carries users' data through the owner's site.
   Could become a paid add-on later if buyers ask.
 - Showing the conversation transcript on the TV.
-- Direct mode for anyone but the owner: other people's HTTPS addresses would
-  need cross-origin access on the backend; added when someone needs it.
-  Relay mode covers everyone else.
+- *(Built, owner's go 2026-12-11: a receiver page hosted on another origin
+  than the user's TeamAI may call `/api/tv/` cross-origin when that origin is
+  listed in `HARNESS_TV_ORIGINS`; CORS covers `/api/tv/` only, no
+  credentials, and an empty list, the default, allows no other origin.)*
 
 ## Anti-goals (failure even if it works)
 

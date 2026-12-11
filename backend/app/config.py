@@ -1,9 +1,10 @@
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
         "http://localhost:7440", "http://localhost:7441",
         "http://127.0.0.1:7440", "http://127.0.0.1:7441",
     ]
+    # Origins of a TV page hosted elsewhere that may call /api/tv/ cross-origin (HARNESS_TV_ORIGINS,
+    # comma-separated exact origins, e.g. https://tv.example.com). Empty: no cross-origin access.
+    tv_origins: Annotated[list[str], NoDecode] = []
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
     # The address a phone reaches TeamAI at (HARNESS_PUBLIC_URL, e.g. https://<machine>.<tailnet>.ts.net):
@@ -98,6 +102,14 @@ class Settings(BaseSettings):
     def _absolute(cls, v: Path) -> Path:
         # Sandboxed runs start in another folder, so a relative HARNESS_DATA_DIR would point nowhere there.
         return v.resolve()
+
+    @field_validator("tv_origins", mode="before")
+    @classmethod
+    def _origins(cls, v: object) -> object:
+        items = v.split(",") if isinstance(v, str) else v
+        if not isinstance(items, list):
+            return v
+        return [o.strip().rstrip("/") for o in items if isinstance(o, str) and o.strip()]
 
     @field_validator("sandbox_memory_max")
     @classmethod

@@ -82,6 +82,7 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.tv.cors import TvCors
 from app.tv.tokens import TvTokens
 from app.voice.service_client import ServiceTranscriber
 from app.voice.transcriber import Transcriber
@@ -560,6 +561,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
+    app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(shell.ws_router)
