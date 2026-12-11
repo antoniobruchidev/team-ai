@@ -135,6 +135,18 @@ def test_revoking_the_token_closes_4401(client):
         _closed_with(ws, 4401, timeout=3)
 
 
+def test_stop_closes_a_feed_opened_with_a_tv_renewed_token(client):
+    save(client, "Flow", [], [])
+    token = _tv(client, "flow")
+    r = client.post("/api/tv/token/renew", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    renewed = r.json()["token"]
+    with _connect(client, renewed) as ws:
+        _opening(ws)
+        assert client.request("DELETE", "/api/cast/token", json={"token": token}).status_code == 204  # the phone's Stop
+        _closed_with(ws, 4401, timeout=3)
+
+
 @pytest.mark.parametrize("token", ["", "junk", "owner", "operator"])
 def test_a_bad_token_closes_4401(client, token):
     save(client, "Flow", [], [])

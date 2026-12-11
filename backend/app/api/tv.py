@@ -73,6 +73,18 @@ def _media_path(path: str) -> str:
     return path
 
 
+@tv_router.post("/tv/token/renew")
+def tv_renew_token(request: Request) -> dict:
+    """A direct-mode TV renews its own token, so it keeps going while the phone sleeps. Only a TV token
+    renews (never the owner's or an Operator's), and only within its chain's limit from the phone's last
+    issue (tokens.CHAIN_MAX_S). Under /api/tv/ on purpose: the TV calls it through the proxy."""
+    renewed = request.app.state.tv_tokens.renew(_tv_token(request))
+    if renewed is None:
+        raise HTTPException(401, "not authorised")
+    token, left = renewed
+    return {"token": token, "expires_in": left}
+
+
 @tv_router.get("/tv/storage/{node_id}/files/{path:path}")
 async def tv_download(node_id: str, path: str, request: Request):
     slug = _slug(request)

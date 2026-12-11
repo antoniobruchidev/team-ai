@@ -154,6 +154,9 @@ with no domain, no certificate and no account on anyone's server.
    the backend for a **TV token** for the picked workflow and sends the TV the
    backend's public address and that token instead of relaying. The TV opens
    the feeds itself and keeps going when the phone sleeps.
+   *(Owner's decision, 2026-12-11: the TV renews its own token, so it keeps going
+   while the phone is locked; each token chain ends 12 hours after the phone's
+   last issue, and Stop casting revokes the whole chain.)*
 5. **Backend**: a new principal kind for the TV token: one workflow, read-only,
    short-lived, minted by the owner's or phone's token, revocable. Accepted on
    the workflow feed, that workflow's run feeds, and the read-only GETs the TV

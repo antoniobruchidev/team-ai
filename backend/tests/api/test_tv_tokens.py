@@ -5,7 +5,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.superop.key import KEY
-from app.tv.tokens import TTL_S, TvTokens
+from app.tv.tokens import CHAIN_MAX_S, TTL_S, TvTokens
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -176,3 +176,153 @@ def test_token_routes_are_not_under_the_tv_prefix(client, tv_token):
     assert client.post("/api/tv/token", json={"slug": "example-loop"}).status_code in (404, 405)
     assert client.request("DELETE", "/api/tv/token", json={"token": tv_token}).status_code in (404, 405)
     assert client.app.state.tv_tokens.resolve(tv_token) == "example-loop"
+
+
+# --- token chains: a direct-mode TV renews its own token --------------------------------------
+
+def test_chain_max_is_twelve_hours():
+    assert CHAIN_MAX_S == 12 * 3600
+
+
+def test_renew_mints_a_working_token_for_the_same_slug():
+    tokens = TvTokens()
+    a, _ = tokens.issue("a", now=0)
+    renewed = tokens.renew(a, now=1800)
+    assert renewed is not None
+    b, left = renewed
+    assert b != a and left == TTL_S
+    assert tokens.resolve(b, now=1800 + TTL_S - 1) == "a"
+    assert tokens.resolve(b, now=1800 + TTL_S + 1) is None
+
+
+def test_the_renewed_from_token_still_resolves_until_its_own_expiry():
+    tokens = TvTokens()
+    a, _ = tokens.issue("a", now=0)
+    tokens.renew(a, now=1800)
+    assert tokens.resolve(a, now=TTL_S - 1) == "a"
+    assert tokens.resolve(a, now=TTL_S + 1) is None
+
+
+def test_renew_refuses_a_bad_expired_or_revoked_token():
+    tokens = TvTokens()
+    assert tokens.renew("junk") is None
+    a, _ = tokens.issue("a", now=0)
+    assert tokens.renew(a, now=TTL_S + 1) is None
+    b, _ = tokens.issue("a")
+    tokens.revoke(b)
+    assert tokens.renew(b) is None
+
+
+def test_renew_is_refused_past_chain_max_from_the_anchor():
+    tokens = TvTokens()
+    t, _ = tokens.issue("a", now=0)
+    now = 0
+    while now + 1800 <= CHAIN_MAX_S:  # the TV renews every half hour, each from its newest token
+        now += 1800
+        renewed = tokens.renew(t, now=now)
+        assert renewed is not None, now
+        t = renewed[0]
+    assert tokens.resolve(t, now=CHAIN_MAX_S + 1) == "a"  # still valid: only renewing ends
+    assert tokens.renew(t, now=CHAIN_MAX_S + 1) is None
+
+
+def test_revoking_any_token_of_a_chain_ends_the_whole_chain():
+    tokens = TvTokens()
+    seen = []
+    tokens.on_revoke(seen.append)
+    a, _ = tokens.issue("a")
+    b, _ = tokens.renew(a)
+    c, _ = tokens.renew(b)
+    other, _ = tokens.issue("a")  # another chain of the same slug
+    tokens.revoke(a)  # the phone's Stop: its own, original token
+    assert all(tokens.resolve(t) is None for t in (a, b, c))
+    assert tokens.resolve(other) == "a"
+    assert sorted(seen) == sorted([a, b, c])
+    seen.clear()
+    d, _ = tokens.renew(other)
+    tokens.revoke(d)  # from the middle or the end, too
+    assert tokens.resolve(other) is None and tokens.resolve(d) is None
+    assert sorted(seen) == sorted([other, d])
+
+
+def test_revoking_an_expired_phone_token_still_ends_the_tvs_renewals():
+    """The phone sleeps past its token's hour; its Stop then names a token that expired long ago."""
+    tokens = TvTokens()
+    seen = []
+    tokens.on_revoke(seen.append)
+    a, _ = tokens.issue("a", now=0)
+    b, _ = tokens.renew(a, now=1800)
+    c, _ = tokens.renew(b, now=3600 + 1700)
+    tokens.issue("x", now=3 * 3600)  # a purge in between keeps what a revoke still needs
+    assert tokens.resolve(a, now=3 * 3600) is None
+    tokens.revoke(a)
+    assert tokens.resolve(c, now=3 * 3600) is None
+    assert c in seen
+
+
+def test_a_new_issue_starts_a_fresh_anchor():
+    tokens = TvTokens()
+    old, _ = tokens.issue("a", now=0)
+    t, _ = tokens.issue("a", now=CHAIN_MAX_S - 60)
+    assert tokens.renew(old, now=CHAIN_MAX_S + 60) is None  # expired anyway
+    renewed = tokens.renew(t, now=CHAIN_MAX_S + 60)
+    assert renewed is not None
+    assert tokens.renew(renewed[0], now=CHAIN_MAX_S + 1800) is not None
+
+
+def test_revoke_slug_ends_every_chain_of_the_slug():
+    tokens = TvTokens()
+    a, _ = tokens.issue("a")
+    b, _ = tokens.renew(a)
+    c, _ = tokens.issue("a")
+    keep, _ = tokens.issue("k")
+    tokens.revoke_slug("a")
+    assert all(tokens.resolve(t) is None for t in (a, b, c))
+    assert tokens.resolve(keep) == "k"
+
+
+# --- the renew route ---------------------------------------------------------------------------
+
+def _renew(client, token, query=False):
+    if query:
+        return client.post(f"/api/tv/token/renew?tv={token}", headers={"Authorization": ""})
+    return client.post("/api/tv/token/renew", headers={"Authorization": f"Bearer {token}"})
+
+
+@pytest.mark.parametrize("query", [False, True])
+def test_renew_route_gives_a_new_token(client, tv_token, query):
+    r = _renew(client, tv_token, query)
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"token", "expires_in"} and body["expires_in"] == TTL_S
+    assert body["token"] != tv_token
+    assert client.app.state.tv_tokens.resolve(body["token"]) == "example-loop"
+    assert client.app.state.tv_tokens.resolve(tv_token) == "example-loop"
+
+
+def test_renew_route_refuses_bad_owner_and_operator_tokens(client, workflow):
+    owner = client.app.state.tokens.owner_token()
+    operator = client.app.state.tokens.issue_operator("example-loop")
+    for token in ("junk", owner, operator):
+        assert _renew(client, token).status_code == 401
+    client.headers.pop("Authorization")
+    assert client.post("/api/tv/token/renew").status_code == 401  # nothing at all
+
+
+def test_renew_route_refuses_a_chain_past_twelve_hours(client, workflow):
+    import time
+
+    tokens = client.app.state.tv_tokens
+    anchor = time.time() - CHAIN_MAX_S - 60
+    t, _ = tokens.issue("example-loop", now=anchor)
+    for step in range(1, 25):  # every half hour, the last one at exactly CHAIN_MAX_S
+        t, _ = tokens.renew(t, now=anchor + step * 1800)
+    assert tokens.resolve(t) == "example-loop"  # the newest token itself is still valid
+    assert _renew(client, t).status_code == 401
+
+
+def test_stop_ends_the_tokens_the_tv_renewed(client, tv_token):
+    renewed = _renew(client, tv_token).json()["token"]
+    assert client.request("DELETE", "/api/cast/token", json={"token": tv_token}).status_code == 204
+    assert _renew(client, renewed).status_code == 401
+    assert client.app.state.tv_tokens.resolve(renewed) is None

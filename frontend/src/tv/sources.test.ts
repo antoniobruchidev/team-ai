@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, handedFileUrl, setMediaResolver, storageFileUrl, storageThumbUrl } from '../api/client'
 import { encodeChunks } from './chunks'
 import type { TvMessage } from './protocol'
-import { castSource, DIRECT_WAIT_MS, directSource, NAMESPACE, type CastReceiverContext } from './sources'
+import { castSource, DIRECT_WAIT_MS, directSource, HALF_LIFE_MS, NAMESPACE, type CastReceiverContext } from './sources'
 
 class FakeSocket {
   static all: FakeSocket[] = []
@@ -216,4 +216,131 @@ test("directSource reads a Display's last run and blobs from the TV routes", asy
   src.stop()
   await api.blob('r1', 'b1')
   expect(fetch).toHaveBeenLastCalledWith('/api/runs/r1/blobs/b1', expect.anything())
+})
+
+// --- a direct-mode TV renews its own token ---------------------------------------------------
+
+function renewals(...replies: (Response | Error)[]) {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => {
+    const next = replies.shift() ?? new Response('', { status: 401 })
+    if (next instanceof Error) throw next
+    return next
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+const renewed = (token: string, expiresIn = 3600) =>
+  new Response(JSON.stringify({ token, expires_in: expiresIn }), { status: 200 })
+const renewCall = (token: string) => [
+  'https://h/api/tv/token/renew',
+  expect.objectContaining({ method: 'POST', headers: { Authorization: `Bearer ${token}` } }),
+]
+
+test('HALF_LIFE_MS is half an hour', () => {
+  expect(HALF_LIFE_MS).toBe(30 * 60 * 1000)
+})
+
+test('directSource renews its token at half its life after hello, without reopening the socket', async () => {
+  const fetch = renewals(renewed('tok2', 600), renewed('tok3'))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  await vi.advanceTimersByTimeAsync(DIRECT_WAIT_MS - 1)
+  expect(fetch).not.toHaveBeenCalled() // no hello yet: nothing scheduled
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS - 1)
+  expect(fetch).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenLastCalledWith(...renewCall('tok'))
+  expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok2')
+  expect(FakeSocket.all).toHaveLength(1)
+  expect(FakeSocket.all[0].closed).toBe(false)
+  await vi.advanceTimersByTimeAsync(300_000) // then half of each reply's expires_in
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenLastCalledWith(...renewCall('tok2'))
+  expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok3')
+  src.stop()
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(2) // stopped: no more renewals
+})
+
+test('a reconnect hello on the same token does not push the renewal back', async () => {
+  const fetch = renewals(renewed('tok2'))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS - 2000)
+  last().drop()
+  await vi.advanceTimersByTimeAsync(1000)
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  src.stop()
+})
+
+test('a refused renewal does nothing more; a failed one is tried again sooner', async () => {
+  const fetch = renewals(new Response('', { status: 401 }))
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok')
+  src.stop()
+
+  const flaky = renewals(new Error('offline'), renewed('tok2'))
+  const again = directSource('h', 'tok')
+  again.start(() => {}, () => {})
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(flaky).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS / 2)
+  expect(flaky).toHaveBeenCalledTimes(2)
+  expect(handedFileUrl('wf', 'f1')).toBe('https://h/api/tv/files/f1?tv=tok2')
+  again.stop()
+})
+
+test('castSource: a 4401 on the socket of a renewed-from token reconnects quietly with the new token', async () => {
+  renewals(renewed('tok2'))
+  const { ctx, sent, phone } = fakeCast()
+  const closed = vi.fn()
+  const src = castSource(ctx)
+  src.start(() => {}, closed)
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'tok' }))
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS)
+  expect(FakeSocket.all).toHaveLength(1)
+  last().drop(4401) // the old token expired (or its chain was renewed by the phone)
+  expect(FakeSocket.all).toHaveLength(2)
+  expect(last().url).toBe('wss://h/ws/tv?tv=tok2&media=url')
+  expect(sent).toEqual([])
+  expect(closed).not.toHaveBeenCalled()
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401) // now the current token is refused: that is a refusal
+  expect(sent.map((s) => s.data)).toEqual(['{"type":"direct_refused","v":1}'])
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(FakeSocket.all).toHaveLength(2)
+  src.stop()
+})
+
+test("castSource: the phone's token message replaces the token and restarts the renewal timer", async () => {
+  const fetch = renewals(renewed('tok3'))
+  const { ctx, phone } = fakeCast()
+  const src = castSource(ctx)
+  src.start(() => {}, () => {})
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'tok' }))
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS - 1000)
+  phone(JSON.stringify({ type: 'token', v: 1, token: 'tok2' }))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(fetch).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(HALF_LIFE_MS - 1000)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenLastCalledWith(...renewCall('tok2'))
+  phone(JSON.stringify({ type: 'relay', v: 1 })) // back to the relay: the direct feed's timer stops
+  await vi.advanceTimersByTimeAsync(4 * HALF_LIFE_MS)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  src.stop()
 })

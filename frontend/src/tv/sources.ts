@@ -21,6 +21,11 @@ export const NAMESPACE = 'urn:x-cast:dev.teamai.tv'
 /** How long a direct feed has to say hello before it counts as failed. */
 export const DIRECT_WAIT_MS = 5000
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000]
+/** When a direct feed first renews its token: half the lifetime of a token the phone issues (1 h). After that,
+ * half of each renewal's `expires_in`. */
+export const HALF_LIFE_MS = 30 * 60 * 1000
+/** The shortest wait before a failed renewal is tried again. */
+const RENEW_RETRY_MIN_MS = 30_000
 
 /** The part of the Cast receiver context this page uses. */
 export interface CastReceiverContext {
@@ -53,7 +58,12 @@ function parse(raw: unknown): TvMessage | null {
 /** Opens `/ws/tv` at `base` (host[:port], no scheme) with a TV token, and reconnects with backoff after a drop
  * (not after `gone`, nor after a refused token: close code 4401 calls `onRefused`, then `onClosed`, and the
  * token is not tried again). A connection that says no hello within DIRECT_WAIT_MS is closed. `secure` is false
- * only in a browser preview over plain http; a Cast device always uses wss and https. */
+ * only in a browser preview over plain http; a Cast device always uses wss and https.
+ *
+ * The TV renews its own token (POST /api/tv/token/renew), so it keeps going while the phone sleeps: first
+ * HALF_LIFE_MS after a hello, then at half of each renewal's lifetime. The open socket keeps its old token; a
+ * 4401 on a socket whose token is no longer the current one reconnects at once with the current one, quietly.
+ * A refused renewal (401) stops renewing; a failed one (network, server) is tried again at half the wait. */
 export function directSource(base: string, token: string, secure = true, onRefused?: () => void): DirectSource {
   let current = token
   let ws: WebSocket | null = null
@@ -62,10 +72,50 @@ export function directSource(base: string, token: string, secure = true, onRefus
   let retry: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
   let gone = false
+  let renewal: ReturnType<typeof setTimeout> | undefined
+  let renewing = false // a renewal is scheduled or in flight for `current`
+  let generation = 0 // bumped by stop and by a token from the phone: a renewal answered after either is dropped
+
+  const scheduleRenewal = (ms: number) => {
+    clearTimeout(renewal)
+    renewing = true
+    const gen = generation
+    const from = current
+    renewal = setTimeout(async () => {
+      let res: Response
+      try {
+        res = await fetch(`${secure ? 'https' : 'http'}://${base}/api/tv/token/renew`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${from}` },
+        })
+      } catch {
+        if (gen === generation) scheduleRenewal(Math.max(ms / 2, RENEW_RETRY_MIN_MS)) // offline for a moment: sooner
+        return
+      }
+      if (gen !== generation) return
+      if (res.status === 401 || res.status === 403) {
+        renewing = false // refused: the token's 4401 tells the phone when it runs out
+        return
+      }
+      const body = res.ok ? ((await res.json().catch(() => null)) as { token?: unknown; expires_in?: unknown } | null) : null
+      if (gen !== generation) return
+      if (!body || typeof body.token !== 'string' || typeof body.expires_in !== 'number') {
+        return scheduleRenewal(Math.max(ms / 2, RENEW_RETRY_MIN_MS)) // a server error: try again sooner
+      }
+      current = body.token // media, TvData and the next reconnect read it; the open socket keeps going
+      scheduleRenewal((body.expires_in * 1000) / 2)
+    }, ms)
+  }
+  const stopRenewal = () => {
+    generation++
+    clearTimeout(renewal)
+    renewing = false
+  }
 
   const connect = () => {
     if (!handlers) return
-    const sock = new WebSocket(`${secure ? 'wss' : 'ws'}://${base}/ws/tv?tv=${enc(current)}&media=url`)
+    const opened = current
+    const sock = new WebSocket(`${secure ? 'wss' : 'ws'}://${base}/ws/tv?tv=${enc(opened)}&media=url`)
     ws = sock
     watchdog = setTimeout(() => sock.close(), DIRECT_WAIT_MS)
     sock.onmessage = (e: MessageEvent) => {
@@ -74,6 +124,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
       if (m.type === 'hello') {
         clearTimeout(watchdog)
         attempt = 0
+        if (!renewing) scheduleRenewal(HALF_LIFE_MS)
       }
       if (m.type === 'gone') gone = true
       handlers?.onMessage(m)
@@ -82,6 +133,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
       if (ws !== sock) return
       clearTimeout(watchdog)
       ws = null
+      if (e?.code === 4401 && opened !== current && handlers) return connect() // a token we have since renewed
       const refused = e?.code === 4401
       if (refused && handlers) onRefused?.()
       handlers?.onClosed()
@@ -102,6 +154,7 @@ export function directSource(base: string, token: string, secure = true, onRefus
     },
     stop() {
       handlers = null
+      stopRenewal()
       clearTimeout(watchdog)
       clearTimeout(retry)
       const sock = ws
@@ -112,6 +165,8 @@ export function directSource(base: string, token: string, secure = true, onRefus
     },
     renew(next) {
       current = next
+      stopRenewal()
+      if (handlers) scheduleRenewal(HALF_LIFE_MS)
     },
   }
 }

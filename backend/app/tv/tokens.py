@@ -11,15 +11,23 @@ from collections.abc import Callable
 log = logging.getLogger(__name__)
 
 TTL_S = 3600
+CHAIN_MAX_S = 12 * 3600  # a TV renews its own token for this long after the phone last issued one
 
 
 class TvTokens:
     """Thread-safe: the token routes run in the threadpool, the TV feed on the event loop.
-    Revoke callbacks run outside the lock, on the revoking thread."""
+    Revoke callbacks run outside the lock, on the revoking thread.
+
+    Every token belongs to a chain: `issue` (the phone) starts one, `renew` (the TV) adds to it, and
+    revoking any token of a chain ends all of it. A token is kept after it expires (it no longer
+    resolves) until its chain can hold no live token, so a phone that slept past its own token's hour
+    still ends the TV's renewals when it revokes that token."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._tokens: dict[str, tuple[str, float]] = {}  # token -> (slug, expiry)
+        self._tokens: dict[str, tuple[str, float, int]] = {}  # token -> (slug, expiry, chain)
+        self._chains: dict[int, float] = {}  # chain -> anchor (when the phone issued its first token)
+        self._next_chain = 0
         self._on_revoke: list[Callable[[str], None]] = []
 
     def issue(self, slug: str, now: float | None = None) -> tuple[str, int]:
@@ -27,8 +35,28 @@ class TvTokens:
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._purge(now)
-            self._tokens[token] = (slug, now + TTL_S)
+            self._next_chain += 1
+            self._chains[self._next_chain] = now
+            self._tokens[token] = (slug, now + TTL_S, self._next_chain)
         return token, TTL_S
+
+    def renew(self, token: str | None, now: float | None = None) -> tuple[str, int] | None:
+        """A new token for the same workflow, in the same chain; None if `token` does not resolve or
+        the chain is older than CHAIN_MAX_S. `token` stays valid until its own expiry."""
+        if not token:
+            return None
+        now = time.time() if now is None else now
+        fresh = secrets.token_urlsafe(32)
+        with self._lock:
+            found = self._tokens.get(token)
+            if found is None or now >= found[1]:
+                return None
+            slug, _, chain = found
+            if now - self._chains[chain] > CHAIN_MAX_S:
+                return None
+            self._purge(now)
+            self._tokens[fresh] = (slug, now + TTL_S, chain)
+        return fresh, TTL_S
 
     def resolve(self, token: str | None, now: float | None = None) -> str | None:
         if not token:
@@ -36,30 +64,24 @@ class TvTokens:
         now = time.time() if now is None else now
         with self._lock:
             found = self._tokens.get(token)
-            if found is None:
-                return None
-            if now >= found[1]:
-                self._tokens.pop(token, None)
+            if found is None or now >= found[1]:
                 return None
             return found[0]
 
     def revoke(self, token: str) -> None:
+        """Ends the whole chain `token` belongs to."""
         with self._lock:
-            gone = self._tokens.pop(token, None) is not None
+            found = self._tokens.get(token)
+            gone = [] if found is None else self._drop_chain(found[2])
             callbacks = list(self._on_revoke)
-        if not gone:
-            return
-        for cb in callbacks:
-            try:
-                cb(token)
-            except Exception:  # noqa: BLE001 - one broken listener never stops the others
-                log.exception("TV token revoke callback failed")
+        self._fire(callbacks, gone)
 
     def revoke_slug(self, slug: str) -> None:
         with self._lock:
-            tokens = [t for t, (s, _) in self._tokens.items() if s == slug]
-        for token in tokens:
-            self.revoke(token)
+            chains = {c for s, _, c in self._tokens.values() if s == slug}
+            gone = [t for c in chains for t in self._drop_chain(c)]
+            callbacks = list(self._on_revoke)
+        self._fire(callbacks, gone)
 
     def on_revoke(self, cb: Callable[[str], None]) -> None:
         with self._lock:
@@ -70,6 +92,23 @@ class TvTokens:
             if cb in self._on_revoke:
                 self._on_revoke.remove(cb)
 
-    def _purge(self, now: float) -> None:  # caller holds the lock
-        for token in [t for t, (_, exp) in self._tokens.items() if now >= exp]:
+    @staticmethod
+    def _fire(callbacks: list[Callable[[str], None]], tokens: list[str]) -> None:
+        for token in tokens:
+            for cb in callbacks:
+                try:
+                    cb(token)
+                except Exception:  # noqa: BLE001 - one broken listener never stops the others
+                    log.exception("TV token revoke callback failed")
+
+    def _drop_chain(self, chain: int) -> list[str]:  # caller holds the lock
+        gone = [t for t, (_, _, c) in self._tokens.items() if c == chain]
+        for token in gone:
             del self._tokens[token]
+        self._chains.pop(chain, None)
+        return gone
+
+    def _purge(self, now: float) -> None:  # caller holds the lock
+        """Drops chains that can hold no live token any more: past their renewal limit plus one lifetime."""
+        for chain in [c for c, anchor in self._chains.items() if now >= anchor + CHAIN_MAX_S + TTL_S]:
+            self._drop_chain(chain)
