@@ -11,7 +11,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:c8622b8b-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:98c7e261-->
 
 ## .claude/
 
@@ -836,7 +836,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## config/
 
 - `external-resources.yaml` — Shared, committed list of paid services and providers that workflows can use and price, with commented format notes. <!--hash:333b9569-->
-- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:3f375e47-->
+- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:60172727-->
 
 ## docs/guide/
 
@@ -912,6 +912,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-04-super-operator-part-3-dogs-out.md` — Implementation plan for super-operator part 3: the dogs-out switch, the reviewer and the mechanical scan. <!--hash:2784c712-->
 - `2026-12-06-mobile-app-backend.md` — Implementation plan, part 1 of the phone app: backend routes for app sign-in, clip-to-text, text-to-session and the super-operator from a paired device. <!--hash:9a96c826-->
 - `2026-12-06-mobile-app.md` — Implementation plan, part 2 of the phone app: the Expo app in mobile/, screen by screen. <!--hash:66700433-->
+- `2026-12-11-tv-cast.md` — Implementation plan for casting a workflow's live canvas to a TV: TV tokens and feed, the TV page, phone relay and Cast button, and nginx. <!--hash:56e67215-->
 
 ## docs/superpowers/specs/
 
@@ -944,6 +945,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
 - `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:158237ba-->
+- `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:41eab4f8-->
 
 ## docs/superpowers/spikes/
 
