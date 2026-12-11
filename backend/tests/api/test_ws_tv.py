@@ -153,20 +153,36 @@ def test_an_expired_token_closes_4401(client):
 
 def test_deleting_the_workflow_sends_gone_and_closes_4404(client):
     save(client, "Flow", [], [])
-    with _connect(client, _tv(client, "flow")) as ws:
+    token = _tv(client, "flow")
+    tv = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/tv/files/nope", headers=tv).status_code == 404  # the token reads, the file is missing
+    with _connect(client, token) as ws:
         _opening(ws)
+        began = time.monotonic()
         assert client.delete("/api/workflows/flow").status_code == 204
         assert _next(ws, timeout=3.5) == {"type": "gone", "v": 1}
         _closed_with(ws, 4404)
+        assert time.monotonic() - began < 1  # on the revoke, not the 2 s existence poll
+    assert client.app.state.tv_tokens.resolve(token) is None
+    save(client, "Flow", [], [])  # a later workflow under the same slug
+    assert client.get("/api/tv/files/nope", headers=tv).status_code == 401
 
 
 def test_renaming_the_workflow_sends_gone(client):
     save(client, "Flow", [], [])
-    with _connect(client, _tv(client, "flow")) as ws:
+    token = _tv(client, "flow")
+    tv = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/tv/files/nope", headers=tv).status_code == 404  # the token reads, the file is missing
+    with _connect(client, token) as ws:
         _opening(ws)
+        began = time.monotonic()
         assert client.post("/api/workflows/flow/rename", json={"name": "Other"}).status_code == 200
         assert _next(ws, timeout=3.5) == {"type": "gone", "v": 1}
         _closed_with(ws, 4404)
+        assert time.monotonic() - began < 1  # on the revoke, not the 2 s existence poll
+    assert client.app.state.tv_tokens.resolve(token) is None
+    save(client, "Flow", [], [])  # a later workflow under the same slug
+    assert client.get("/api/tv/files/nope", headers=tv).status_code == 401
 
 
 def test_a_token_for_a_reads_only_a(client):

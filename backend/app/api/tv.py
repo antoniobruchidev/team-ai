@@ -200,6 +200,8 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:  # media: inline m
             if receiver in done:
                 return
             if revoked_t in done:
+                if not state.workflow_store._exists(slug):  # revoked because it was deleted or renamed
+                    raise _Gone
                 await ws.close(code=4401)
                 return
             if bus_t in done:
