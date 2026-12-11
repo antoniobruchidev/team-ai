@@ -1271,8 +1271,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
 - `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:491f7687-->
 - `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:a79bea6a-->
-- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:5b48e28a-->
-- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:daac46d6-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:e9c685f0-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:24f3d26e-->
 - `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:97289adc-->
 - `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
 
@@ -1383,11 +1383,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `chunks.test.ts` — Tests that the phone's chunk codec round-trips the TV page's literal 200 KB vector and keeps pieces under 64 KB. <!--hash:351e4999-->
 - `chunks.ts` — Splits a feed message into Cast-sized pieces and joins them back; the same wire format as the TV page's. <!--hash:b7f984f5-->
-- `mode.test.ts` — Tests direct or relay mode choice, direct_failed and direct_refused handling and the direct link's token renewal and switching. <!--hash:ff485eaa-->
-- `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:e6499406-->
+- `mode.test.ts` — Tests direct or relay mode choice, direct_failed and direct_refused handling and the direct link's token renewal and switching. <!--hash:8fc8dd3d-->
+- `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:084217a1-->
 - `relay.test.ts` — Tests the relay's chunked forwarding, switching, revoking, reconnecting and token renewal. <!--hash:7ce0eb81-->
 - `relay.ts` — Holds the TeamAI feed socket for a workflow and forwards it to the TV over the Cast channel in chunks; reports a refused token. <!--hash:bb7235ad-->
-- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:9173d133-->
+- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:679927b8-->
 - `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay, follows the picked workflow, renews a refused token once and falls back to the relay. <!--hash:c22910a7-->
 
 ## mobile/src/stores/

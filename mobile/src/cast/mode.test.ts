@@ -1,4 +1,4 @@
-import { DirectLink, chooseMode, onTvMessage } from './mode';
+import { DirectLink, REVOKE_DELAY_MS, chooseMode, onTvMessage } from './mode';
 
 test('no TV address means relay; an https address means direct with host[:port]', () => {
   expect(chooseMode(null)).toEqual({ mode: 'relay' });
@@ -45,20 +45,33 @@ test('start tells the TV where to read the feed and with which token', async () 
   expect(log).toEqual(['issue demo', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t1"}']);
 });
 
-test('renewal at half the lifetime sends the new token, then revokes the old one', async () => {
+test('REVOKE_DELAY_MS is five seconds', () => {
+  expect(REVOKE_DELAY_MS).toBe(5000);
+});
+
+test('renewal at half the lifetime sends the new token, then revokes the old one REVOKE_DELAY_MS later', async () => {
   const { link, log } = setup();
   await link.start('demo', 'tv.example.com');
   log.length = 0;
   await jest.advanceTimersByTimeAsync(50_000);
+  expect(log).toEqual(['issue demo', 'send {"type":"token","v":1,"token":"t2"}']);
+  await jest.advanceTimersByTimeAsync(REVOKE_DELAY_MS - 1);
+  expect(log).toHaveLength(2); // the TV has time to take the new token first
+  await jest.advanceTimersByTimeAsync(1);
   expect(log).toEqual(['issue demo', 'send {"type":"token","v":1,"token":"t2"}', 'revoke t1']);
 });
 
-test('switchTo revokes the old token before issuing the new and sends a fresh direct message', async () => {
+test('switchTo issues and sends the new token first, and revokes the old one REVOKE_DELAY_MS later', async () => {
   const { link, log } = setup();
   await link.start('a', 'tv.example.com');
   log.length = 0;
   await link.switchTo('b');
-  expect(log).toEqual(['revoke t1', 'issue b', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t2"}']);
+  expect(log).toEqual(['issue b', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t2"}']);
+  await jest.advanceTimersByTimeAsync(REVOKE_DELAY_MS);
+  expect(log).toEqual(['issue b', 'send {"type":"direct","v":1,"base":"tv.example.com","token":"t2"}', 'revoke t1']);
+  log.length = 0;
+  await jest.advanceTimersByTimeAsync(45_000); // 50 s after the switch: renewal goes on for the new token only
+  expect(log).toEqual(['issue b', 'send {"type":"token","v":1,"token":"t3"}']);
 });
 
 test('stop revokes and ends renewal', async () => {
@@ -68,4 +81,37 @@ test('stop revokes and ends renewal', async () => {
   await link.stop();
   await jest.advanceTimersByTimeAsync(200_000);
   expect(log).toEqual(['revoke t1']);
+});
+
+test('stop revokes at once, the token waiting for its delayed revoke too', async () => {
+  const { link, log } = setup();
+  await link.start('a', 'tv.example.com');
+  await jest.advanceTimersByTimeAsync(50_000); // t2 sent, t1 waiting
+  log.length = 0;
+  await link.stop();
+  expect(log.sort()).toEqual(['revoke t1', 'revoke t2']);
+  await jest.advanceTimersByTimeAsync(200_000);
+  expect(log).toHaveLength(2);
+});
+
+test('a switch that stop overtakes revokes the token it was issued', async () => {
+  const log: string[] = [];
+  let release!: () => void;
+  let n = 0;
+  const link = new DirectLink({
+    send: (j) => void log.push(`send ${j}`),
+    issue: async () => {
+      const token = `t${++n}`;
+      if (n === 2) await new Promise<void>((r) => (release = r));
+      return { token, expires_in: 100 };
+    },
+    revoke: async (t) => void log.push(`revoke ${t}`),
+  });
+  await link.start('a', 'tv.example.com');
+  log.length = 0;
+  const switching = link.switchTo('b');
+  await link.stop();
+  release();
+  await switching;
+  expect(log.sort()).toEqual(['revoke t1', 'revoke t2']);
 });

@@ -468,3 +468,35 @@ test('the renewal timer stops when the workflow is gone or the token is refused'
   expect(fetch).not.toHaveBeenCalled()
   again.stop()
 })
+
+test('castSource sends direct_refused once per direct cast, even when the token after it is refused too', () => {
+  const { ctx, sent, phone } = fakeCast()
+  const src = castSource(ctx)
+  src.start(() => {}, () => {})
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'A' }))
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401) // the phone's revoke of A beat its token message
+  expect(sent.map((s) => s.data)).toEqual(['{"type":"direct_refused","v":1}'])
+  phone(JSON.stringify({ type: 'token', v: 1, token: 'B' }))
+  expect(last().url).toBe('wss://h/ws/tv?tv=B&media=url')
+  last().drop(4401) // B is revoked too, before any hello
+  expect(sent).toHaveLength(1)
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'C' })) // a new direct cast starts afresh
+  last().drop(4401)
+  expect(sent).toHaveLength(2)
+  src.stop()
+})
+
+test('castSource: a phone token that leads to a hello lets a later refusal be reported again', () => {
+  const { ctx, sent, phone } = fakeCast()
+  const src = castSource(ctx)
+  src.start(() => {}, () => {})
+  phone(JSON.stringify({ type: 'direct', v: 1, base: 'h', token: 'A' }))
+  last().feed({ type: 'hello', v: 1, slug: 'a' })
+  last().drop(4401)
+  phone(JSON.stringify({ type: 'token', v: 1, token: 'B' }))
+  last().feed({ type: 'hello', v: 1, slug: 'a' }) // B works
+  last().drop(4401) // and is later refused for real
+  expect(sent.map((s) => s.data)).toEqual(['{"type":"direct_refused","v":1}', '{"type":"direct_refused","v":1}'])
+  src.stop()
+})

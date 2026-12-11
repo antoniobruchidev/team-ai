@@ -200,7 +200,8 @@ export function directSource(base: string, token: string, secure = true, onRefus
 /** Feed messages the phone relays over the Cast channel (in chunks), and the phone's control messages
  * (taken with or without their `v`; the ones this page sends always carry `v: 1`):
  * `direct` hands the feed to a `directSource` (reporting `direct_failed` if it says no hello in time, and
- * `direct_refused` if TeamAI refuses its token),
+ * `direct_refused` if TeamAI refuses its token: once per `direct`, and once more only after a `token` from the
+ * phone has led to a hello),
  * `relay` goes back to the relayed feed, `token` renews the direct feed's token. `media` is the map
  * relayed previews are kept in, the same one the page applies messages with. Listens from creation, so
  * nothing the phone sends before `start` is lost. */
@@ -209,6 +210,7 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
   const early: { senderId?: string; data: unknown }[] = []
   let handlers: { onMessage: (m: TvMessage) => void; onClosed: () => void } | null = null
   let direct: DirectSource | null = null
+  let renewDirect: (token: string) => void = () => {}
   let sender: string | undefined
 
   const reply = (m: object) => ctx.sendCustomMessage(NAMESPACE, sender, JSON.stringify(m))
@@ -227,15 +229,26 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
     stopDirect()
     let greeted = false
     let refused = false
+    let told = false // direct_refused went to the phone: at most once per direct cast
+    let phoneToken = false // a token from the phone since; its hello allows one more direct_refused
     const d = directSource(base, token, true, () => {
       if (direct !== d) return
       refused = true
+      if (told) return // a second one would move the phone to the relay for good
+      told = true
       reply({ type: 'direct_refused', v: 1 }) // the phone issues a fresh token, or moves to the relay
     })
     direct = d
+    renewDirect = (next) => {
+      phoneToken = true
+      d.renew(next)
+    }
     d.start(
       (m) => {
-        if (m.type === 'hello') greeted = true
+        if (m.type === 'hello') {
+          greeted = true
+          if (phoneToken) told = phoneToken = false
+        }
         handlers?.onMessage(m)
       },
       () => {
@@ -261,7 +274,7 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
         stopDirect()
         return
       case 'token':
-        if (typeof m.token === 'string') direct?.renew(m.token)
+        if (typeof m.token === 'string' && direct) renewDirect(m.token)
         return
     }
     if (direct) return // while direct, a relayed message would mix two feeds

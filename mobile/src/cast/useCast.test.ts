@@ -251,12 +251,13 @@ test('direct_refused from the TV issues a fresh token once; a second refusal in 
   mockLog.length = 0;
   await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
   await flush();
-  expect(mockLog).toEqual(['revoke t1', 'issue a']);
+  expect(mockLog).toEqual(['issue a']); // the refused t1 is revoked only after the TV has t2
   expect(cast.control().at(-1)).toEqual({ type: 'direct', v: 1, base: 'teamai.example.com', token: 't2' });
   mockLog.length = 0;
   await act(async () => cast.fromTv('{"type":"direct_refused"}'));
   await flush();
-  expect(mockLog).toEqual(['revoke t2', 'issue a', 'open /ws/tv?tv=t3&media=inline']);
+  // leaving direct revokes at once, the token still waiting for its delayed revoke too
+  expect(mockLog).toEqual(['revoke t1', 'revoke t2', 'issue a', 'open /ws/tv?tv=t3&media=inline']);
   expect(cast.control().at(-1)).toEqual({ type: 'relay', v: 1 });
 });
 
@@ -273,6 +274,6 @@ test('a direct refusal after another workflow was picked counts as a first one',
   mockLog.length = 0;
   await act(async () => cast.fromTv('{"type":"direct_refused","v":1}'));
   await flush();
-  expect(mockLog).toEqual(['revoke t3', 'issue b']);
+  expect(mockLog).toEqual(['issue b']);
   expect(cast.control().at(-1)).toEqual({ type: 'direct', v: 1, base: 'teamai.example.com', token: 't4' });
 });
