@@ -110,3 +110,22 @@ def test_blob_refusals(client):
     assert _bare(client).get(f"/api/tv/runs/{run_id}/blobs/{blob}").status_code == 401
     assert _bare(client).get(f"/api/tv/runs/{run_id}/blobs/{blob}?tv={other}").status_code == 404
     assert _bare(client).get(f"/api/tv/runs/ghost/blobs/{blob}?tv={other}").status_code == 404
+
+
+def test_node_last_run_with_tv_token(client):
+    _blob(client, "Big")
+    owner = client.get("/api/workflows/big/nodes/py/last-run")
+    assert owner.status_code == 200 and owner.json()["outputs"]["result"]["$blob"]
+    token = _tv(client, "big")
+    r = _bare(client).get(f"/api/tv/nodes/py/last-run?tv={token}")
+    assert r.status_code == 200 and r.json() == owner.json()
+    r = _bare(client).get("/api/tv/nodes/py/last-run", headers={"Authorization": f"Bearer {token}"})
+    assert r.json() == owner.json()
+
+
+def test_node_last_run_refusals(client):
+    _blob(client, "Big")
+    assert client.get("/api/tv/nodes/py/last-run").status_code == 401  # owner bearer
+    assert _bare(client).get("/api/tv/nodes/py/last-run").status_code == 401
+    other = _tv(client, "other")  # another workflow's token reads that workflow, where py never ran
+    assert _bare(client).get(f"/api/tv/nodes/py/last-run?tv={other}").json() is None

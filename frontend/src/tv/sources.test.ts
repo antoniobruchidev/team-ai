@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { handedFileUrl, setMediaResolver, storageFileUrl, storageThumbUrl } from '../api/client'
+import { api, handedFileUrl, setMediaResolver, storageFileUrl, storageThumbUrl } from '../api/client'
 import { encodeChunks } from './chunks'
 import type { TvMessage } from './protocol'
 import { castSource, DIRECT_WAIT_MS, directSource, NAMESPACE, type CastReceiverContext } from './sources'
@@ -173,4 +173,18 @@ test('castSource queues phone messages that arrive before it starts', () => {
   src.start((m) => got.push(m.type), () => {})
   expect(got).toEqual(['keepalive'])
   src.stop()
+})
+
+test("directSource reads a Display's last run and blobs from the TV routes", async () => {
+  const fetch = vi.fn(async () => new Response('{"value":"v"}', { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+  const src = directSource('h', 'tok')
+  src.start(() => {}, () => {})
+  await api.nodeLastRun('wf', 'd1')
+  expect(fetch).toHaveBeenLastCalledWith('https://h/api/tv/nodes/d1/last-run?tv=tok')
+  expect(await api.blob('r1', 'b1')).toEqual({ value: 'v' })
+  expect(fetch).toHaveBeenLastCalledWith('https://h/api/tv/runs/r1/blobs/b1?tv=tok')
+  src.stop()
+  await api.blob('r1', 'b1')
+  expect(fetch).toHaveBeenLastCalledWith('/api/runs/r1/blobs/b1', expect.anything())
 })

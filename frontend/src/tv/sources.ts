@@ -1,9 +1,10 @@
 // Where the TV page's feed messages come from. The canvas does not know which source feeds it:
 // `directSource` opens TeamAI's `/ws/tv` itself; `castSource` takes what the phone sends over the Cast channel.
-import { setMediaResolver, type MediaResolver } from '../api/client'
+import { setMediaResolver, setTvData, type MediaResolver } from '../api/client'
 import { inlineMediaResolver } from './applyFeed'
 import { ChunkJoiner } from './chunks'
 import type { TvMessage } from './protocol'
+import { directTvData, relayTvData } from './tvData'
 
 export interface TvSource {
   start(onMessage: (m: TvMessage) => void, onClosed: () => void): void
@@ -91,7 +92,9 @@ export function directSource(base: string, token: string, secure = true): Direct
       handlers = { onMessage, onClosed }
       gone = false
       attempt = 0
-      setMediaResolver(tvMediaResolver(`${secure ? 'https' : 'http'}://${base}`, () => current))
+      const origin = `${secure ? 'https' : 'http'}://${base}`
+      setMediaResolver(tvMediaResolver(origin, () => current))
+      setTvData(directTvData(origin, () => current))
       connect()
     },
     stop() {
@@ -102,6 +105,7 @@ export function directSource(base: string, token: string, secure = true): Direct
       ws = null
       sock?.close()
       setMediaResolver(null)
+      setTvData(null)
     },
     renew(next) {
       current = next
@@ -122,7 +126,11 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
   let sender: string | undefined
 
   const reply = (m: object) => ctx.sendCustomMessage(NAMESPACE, sender, JSON.stringify(m))
-  const inlineMedia = () => setMediaResolver(inlineMediaResolver(media))
+  const relay = relayTvData()
+  const inlineMedia = () => {
+    setMediaResolver(inlineMediaResolver(media))
+    setTvData(relay)
+  }
   const stopDirect = () => {
     if (!direct) return
     direct.stop()
@@ -165,7 +173,9 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
         if (typeof m.token === 'string') direct?.renew(m.token)
         return
     }
-    if (!direct) handlers?.onMessage(m) // while direct, a relayed message would mix two feeds
+    if (direct) return // while direct, a relayed message would mix two feeds
+    relay.apply(m)
+    handlers?.onMessage(m)
   }
 
   ctx.addCustomMessageListener(NAMESPACE, (e) => (handlers ? handle(e) : early.push(e)))
@@ -183,6 +193,7 @@ export function castSource(ctx: CastReceiverContext, media: Map<string, string> 
       handlers = null
       stopDirect()
       setMediaResolver(null)
+      setTvData(null)
     },
   }
 }

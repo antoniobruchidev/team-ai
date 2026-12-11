@@ -1,5 +1,6 @@
 // The TV page: the live canvas of one workflow and its run windows, full screen, view-only.
 import { useEffect, useState } from 'react'
+import { setReadOnly } from '../api/client'
 import DisplayWindows from '../components/DisplayWindow'
 import HumanInputDialog from '../components/HumanInputDialog'
 import FileWindow from '../components/files/FileWindow'
@@ -27,6 +28,35 @@ function sideEffects(m: TvMessage, slugBefore: string | undefined, setFile: (f: 
   if (w.selectedId !== null || w.openPath.length) useWorkflow.setState({ selectedId: null, openPath: [] })
 }
 
+const BLOCKED = ['keydown', 'keypress', 'keyup', 'beforeinput'] as const
+const block = (e: Event) => {
+  e.preventDefault()
+  e.stopPropagation()
+}
+const unfocus = (e: FocusEvent) => (e.target as HTMLElement | null)?.blur?.()
+
+/** A TV is a screen, never an input. Besides `pointer-events: none` (tv.css): the page and the windows' layer are
+ * inert, no key (a Cast remote's D-pad and OK arrive as keys) reaches anything, nothing keeps focus, and the API
+ * client sends no call that is not a read. Returns the undo, for tests. */
+function makeInert(): () => void {
+  setReadOnly(true)
+  let layer = document.getElementById('fw-layer') // where FloatingWindow portals; made now so it is inert from the start
+  if (!layer) {
+    layer = document.createElement('div')
+    layer.id = 'fw-layer'
+    document.body.appendChild(layer)
+  }
+  layer.inert = true
+  for (const t of BLOCKED) window.addEventListener(t, block, true)
+  window.addEventListener('focusin', unfocus, true)
+  return () => {
+    setReadOnly(false)
+    layer.inert = false
+    for (const t of BLOCKED) window.removeEventListener(t, block, true)
+    window.removeEventListener('focusin', unfocus, true)
+  }
+}
+
 function Frame({ text }: { text: string }) {
   return <div className="tv-frame">{text}</div>
 }
@@ -37,6 +67,7 @@ export default function TvApp({ source, media }: { source: TvSource; media: Map<
   const [changed, setChanged] = useState<string[]>([])
   const [file, setFile] = useState<HandedFile | null>(null)
   const slug = useWorkflow((s) => s.workflow?.slug)
+  useEffect(makeInert, [])
   // On the body, so the windows (portalled there) dim with the canvas.
   useEffect(() => {
     document.body.classList.toggle('tv-dimmed', dimmed)
@@ -78,7 +109,7 @@ export default function TvApp({ source, media }: { source: TvSource; media: Map<
     : status === 'connecting' ? 'Connecting…'
     : null
   return (
-    <div className="tv-root" data-status={dimmed ? 'dimmed' : status}>
+    <div className="tv-root" inert data-status={dimmed ? 'dimmed' : status}>
       {frame ? (
         <Frame text={frame} />
       ) : (

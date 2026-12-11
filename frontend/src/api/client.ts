@@ -89,7 +89,14 @@ async function parse<T>(res: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+/** Read-only mode (the TV): every call that is not a GET or HEAD is refused before it is sent. */
+let readOnly = false
+export const setReadOnly = (on: boolean) => {
+  readOnly = on
+}
+
 async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  if (readOnly && method !== 'GET' && method !== 'HEAD') throw new Error(`read-only: ${method} ${path} not sent`)
   const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
   const res = await fetch(path, {
     method,
@@ -149,6 +156,16 @@ const SS = '/api/settings/services'
 export interface VoiceReply {
   text: string
   gesture?: { action: GestureVerb; status: GestureStatus }
+}
+
+/** Where a page that cannot call the owner's API (the TV) reads what a Display window shows; null: the API. */
+export interface TvData {
+  nodeLastRun(slug: string, nodeId: string): Promise<LastRun | null>
+  blob(runId: string, blobId: string): Promise<{ value: unknown }>
+}
+let tvData: TvData | null = null
+export const setTvData = (d: TvData | null) => {
+  tvData = d
 }
 
 export const api = {
@@ -325,10 +342,11 @@ export const api = {
   decideWrite: (runId: string, approvalId: number, approve: boolean, reason: string) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/approvals/${approvalId}`, { approve, reason }),
   blob: (runId: string, blobId: string) =>
-    request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
+    tvData?.blob(runId, blobId) ?? request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
   nodeHistory: (slug: string, nodeId: string) =>
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
   nodeLastRun: (slug: string, nodeId: string) =>
+    tvData?.nodeLastRun(slug, nodeId) ??
     request<LastRun | null>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/last-run`),
   /** Sends a recorded clip to the operator; answers the text that was heard ('' when nothing was), and the
    *  desktop's answer when the clip was a "start gestures" / "stop gestures" command. */

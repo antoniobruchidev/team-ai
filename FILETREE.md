@@ -550,7 +550,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
-- `test_tv_routes.py` — Tests the TV read routes for media, handed files and blobs: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:00000000-->
+- `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:00000000-->
 - `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, and refusal by every ordinary route. <!--hash:00000000-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
 - `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:ef18ed6a-->
@@ -999,7 +999,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/api/
 
 - `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:942eaba7-->
-- `mediaResolver.test.ts` — Tests that media URL helpers use an installed resolver and fall back to the desktop URLs. <!--hash:00000000-->
+- `mediaResolver.test.ts` — Tests the client's TV hooks: the media resolver, read-only mode refusing writes unsent, and the TV data override. <!--hash:00000000-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
 - `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:cb9f30ca-->
 
@@ -1154,6 +1154,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait and direct_failed. <!--hash:00000000-->
 - `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff, and the Cast channel with relayed chunks and control messages. <!--hash:00000000-->
 - `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:00000000-->
+- `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:00000000-->
 
 ## frontend/src/store/
 

@@ -81,6 +81,12 @@ async def tv_file(file_id: str, request: Request):
     return await handed.get_file(_slug(request), file_id, request)
 
 
+@tv_router.get("/tv/nodes/{node_id}/last-run")
+async def tv_node_last_run(node_id: str, request: Request) -> dict | None:
+    """The node's latest finished execution in the token's workflow, as a Display window shows it."""
+    return await runs.node_last_run(_slug(request), node_id, request)
+
+
 @tv_router.get("/tv/runs/{run_id}/blobs/{blob_id}")
 async def tv_blob(run_id: str, blob_id: str, request: Request) -> dict:
     slug = _slug(request)
