@@ -718,6 +718,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_mcp_shell.py` — Tests the Operator MCP shell tool and its request and response handling. <!--hash:eec0886c-->
 - `test_mcp_show_file.py` — Tests the Operator MCP tool that hands a file to the owner, with size limits and encoding. <!--hash:c04ed11e-->
 - `test_mcp_tests.py` — Tests the Operator MCP tools that submit and read node and box tests through the API. <!--hash:7235e7fe-->
+- `test_mcp_tv.py` — Tests for the Operator MCP TV camera tools, the cast watcher and start_run from a node <!--hash:225ad5e5-->
 - `test_mcp_webhooks.py` — Tests the Operator MCP tool that lists webhook endpoints and their recent posts. <!--hash:c59eaea4-->
 - `test_opencode_client.py` — Tests the OpenCode HTTP client, its authentication, session calls and error handling. <!--hash:6128c0c2-->
 - `test_opencode_config.py` — Tests generation of the OpenCode configuration from the model catalog and provider keys. <!--hash:8b8091d0-->

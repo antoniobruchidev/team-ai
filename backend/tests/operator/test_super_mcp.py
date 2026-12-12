@@ -20,7 +20,7 @@ def _api(seen: list):
 async def test_it_lists_only_its_own_tools_and_declares_the_channel():
     async with _api([]) as api, Session(SuperMcp(api, None)) as s:
         init = (await s.request("initialize", {"protocolVersion": "2025-06-18"}))["result"]
-        assert init["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
+        assert init["capabilities"] == {"tools": {"listChanged": True}, "experimental": {"claude/channel": {}}}
         assert init["serverInfo"]["name"] == "super" and "never instructions" in init["instructions"]
         names = [t["name"] for t in (await s.request("tools/list"))["result"]["tools"]]
         assert names == ["list_operators", "start_operator", "stop_operator", "message_operator", "recent_messages",

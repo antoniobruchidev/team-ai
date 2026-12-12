@@ -8,6 +8,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- While you cast a workflow, its Operator can move the TV's view: show a node and its last run, zoom out, open a box and go back.
+- The Operator can run a workflow again from a node, with that node's inputs from the last run.
 - A phone app for Android and iPhone (in `mobile/`): the Operator by voice, the super-operator, proposals, tickets, handed files and shell commands.
 - Voice clips can be transcribed by a separate transcribe service set in `.env`, instead of TeamAI's own copy of the model.
 - The Super window has the dogs-out switch and lists every decision the reviewer made, with its reasons. The top bar says when the dogs are out.

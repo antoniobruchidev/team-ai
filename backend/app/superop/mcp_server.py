@@ -80,6 +80,7 @@ REVIEW_TIMEOUT_S = 300 + 60
 
 class SuperMcp(HarnessMcp):
     _tools = SUPER_TOOLS
+    _watch_cast = False
 
     def __init__(self, api: httpx.AsyncClient, channel) -> None:
         super().__init__(api, "", channel, claude=True)
