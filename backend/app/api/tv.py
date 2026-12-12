@@ -363,6 +363,7 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                     await ws.close(code=1001)
                     return
                 message = feed.tv_message(payload)
+                refresh = False  # an edit while a box is open: send its inside again after the message
                 if message is not None and message["type"] == "workflow_changed":
                     if message["workflow"].get("slug", slug) != slug:
                         raise _Gone
@@ -370,11 +371,18 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                     node_types.update(_node_types(message["workflow"]))
                     message["ports"] = feed.ports_for_workflow(state.registry, message["workflow"])
                     wf_obj = Workflow.model_validate(message["workflow"])
-                    casts.set(slug, cam_mod.reconcile(casts.camera(slug), wf_obj, state.registry))
+                    before = casts.camera(slug)
+                    after = cam_mod.reconcile(before, wf_obj, state.registry)
+                    casts.set(slug, after)
+                    # A changed camera reaches this socket through cam_q; an unchanged one is sent here, so the
+                    # TV draws the open box's edited inside (it draws boxes only from camera messages).
+                    refresh = after == before and bool(after.path)
                 if message is not None and previews is not None and message["type"] == "file_handed":
                     await previews.handed(message["file"])
                 if message is not None:
                     await ws.send_json(jsonable_encoder(message))
+                if refresh:
+                    await ws.send_json(jsonable_encoder(cam_mod.message(casts.camera(slug), wf_obj, state.registry)))
                 bus_t = asyncio.create_task(bus_q.get())
             if cam_t in done:
                 cam = cam_t.result()

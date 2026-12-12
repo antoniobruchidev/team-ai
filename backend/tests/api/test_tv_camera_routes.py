@@ -135,6 +135,26 @@ def test_feed_reconciles_camera_on_edit(client, operator):
         assert seen[-1]["path"] == ["b1"] and seen[-1]["focus"] is None
 
 
+def test_an_edit_inside_the_open_box_reaches_the_tv(client, operator):
+    _flow(client)
+    with _connect(client, _tv(client, "flow")) as ws:
+        _opening(ws)
+        _camera(operator, "open", "Inner")
+        assert _next(ws)["path"] == ["b1"]
+        wf = client.get("/api/workflows/flow").json()["workflow"]
+        box = next(n for n in wf["nodes"] if n["id"] == "b1")
+        box["config"]["nodes"].append(_text("extra", "Extra"))
+        assert client.put("/api/workflows/flow", json=wf).status_code == 200
+        seen = []
+        while not (seen and seen[-1]["type"] == "camera"):
+            seen.append(_next(ws, timeout=5.0))
+        assert "workflow_changed" in [m["type"] for m in seen]
+        cam = seen[-1]
+        assert cam["path"] == ["b1"] and cam["focus"] is None
+        assert [n["id"] for n in cam["boxes"][-1]["graph"]["nodes"]] == ["render", "extra"]
+        assert "b1.extra" in cam["ports"]
+
+
 def test_back_at_top_changes_nothing(client, operator):
     _flow(client)
     with _connect(client, _tv(client, "flow")) as ws:

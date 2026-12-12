@@ -1284,10 +1284,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:c27a9c0b-->
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
 - `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:46d9e890-->
-- `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:a79bea6a-->
+- `protocol.ts` — TV feed message types (hello, snapshot, run, workflow change, media, camera, keepalive, gone) and supported versions. <!--hash:ca6fe433-->
 - `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:dd109ddc-->
 - `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:272a81f9-->
-- `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:97289adc-->
+- `tv.css` — TV page styles: full-screen canvas, no input, the dimmed state, the edit glow and the last run panel. <!--hash:f8b33bfa-->
 - `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
 
 ## mobile/
