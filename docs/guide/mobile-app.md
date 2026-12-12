@@ -97,19 +97,19 @@ Picking another workflow on the phone switches the TV to it. Stopping the cast e
 
 ### Steer the TV through the Operator
 
-While you cast a workflow, its Operator can move the TV's view when you ask it. Say it the way you would to a person:
+While you cast a workflow, that workflow's own Operator (not the super-operator) can move the TV's view when you ask it. Say it the way you would to a person:
 
 - "show me the hazard finder": the TV zooms to that node and shows its last run on the right, with its inputs and outputs.
 - "zoom out": the TV shows the whole workflow again.
 - "open Prep": the TV opens the box called Prep.
-- "go back": the first time closes the run panel, the next leaves the box. Say it again to go up one more level.
+- "go back": closes the run panel if one is open, otherwise leaves the box. Say it again to go up one more level.
 - "go back to that node and run from it again": the Operator runs the workflow again starting at that node, using the inputs it got last time.
 
 Use the names you read on the canvas. If a name fits several nodes, the Operator asks which one you mean instead of guessing. The TV stays where it was put: it no longer moves by itself, apart from refitting the whole view when the workflow's size changes.
 
 The TV still takes no input, and the Operator never answers a Human input or a Picker for you, whatever the TV shows.
 
-With Claude Code, the Operator gets these tools as casting starts and loses them when it stops. OpenCode receives the same notice (`notifications/tools/list_changed`), but it is not confirmed that it refreshes the tool list mid-session. Codex does not act on that notice. With a runtime that ignores it, the tools appear the next time that Operator starts while you are casting.
+With Claude Code, the Operator gets these tools as casting starts and loses them when it stops. OpenCode receives the same notice (`notifications/tools/list_changed`), but it is not confirmed that it refreshes the tool list mid-session. Codex is not known to act on that notice yet (an open request asks for it). With a runtime that ignores it, the tools appear the next time that Operator starts while you are casting.
 
 Two ways to feed the TV:
 
