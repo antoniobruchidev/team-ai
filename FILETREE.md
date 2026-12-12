@@ -932,6 +932,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-06-mobile-app-backend.md` — Implementation plan, part 1 of the phone app: backend routes for app sign-in, clip-to-text, text-to-session and the super-operator from a paired device. <!--hash:9a96c826-->
 - `2026-12-06-mobile-app.md` — Implementation plan, part 2 of the phone app: the Expo app in mobile/, screen by screen. <!--hash:66700433-->
 - `2026-12-11-tv-cast.md` — Implementation plan for casting a workflow's live canvas to a TV: TV tokens and feed, the TV page, phone relay and Cast button, and nginx. <!--hash:56e67215-->
+- `2026-12-12-tv-camera-tools.md` — Implementation plan for the Operator TV camera tools: camera state and name matching, camera routes and feed message, MCP tools with list_changed, the TV view and last run panel, docs. <!--hash:c252a18a-->
 
 ## docs/superpowers/specs/
 
