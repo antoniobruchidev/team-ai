@@ -55,7 +55,7 @@ The iPhone build needs an Apple developer account and the phone registered with 
 
 ## Cast to a TV
 
-The Cast button in the top bar sends the picked workflow's live canvas to a Chromecast or Google TV on the same Wi-Fi. Pick another workflow on the phone and the TV follows it. The TV only shows the canvas: it takes no input and never changes anything in TeamAI.
+The Cast button in the top bar sends the picked workflow's live canvas to a Chromecast or Google TV on the same Wi-Fi. Pick another workflow on the phone and the TV follows it. The TV only shows the canvas: it takes no input and never changes anything in TeamAI. The workflow's Operator can move the TV's view (focus a node, zoom out, open a box, go back) when you ask it; see "Steer the TV through the Operator" in `docs/guide/mobile-app.md`.
 
 The TV gets the canvas in one of two ways:
 
