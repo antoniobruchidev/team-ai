@@ -100,7 +100,7 @@ Picking another workflow on the phone switches the TV to it. Stopping the cast e
 While you cast a workflow, that workflow's own Operator (not the super-operator) can move the TV's view when you ask it. Say it the way you would to a person:
 
 - "show me the hazard finder": the TV zooms to that node and shows its last run on the right, with its inputs and outputs.
-- "zoom out": the TV shows the whole workflow again.
+- "zoom out": the TV shows all of what is on screen: the whole workflow, or the whole inside of the open box (the box stays open; "go back" leaves it).
 - "open Prep": the TV opens the box called Prep.
 - "go back": closes the run panel if one is open, otherwise leaves the box. Say it again to go up one more level.
 - "go back to that node and run from it again": the Operator runs the workflow again starting at that node, using the inputs it got last time.

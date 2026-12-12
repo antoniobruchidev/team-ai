@@ -151,9 +151,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "as it reads on the canvas. Only while the owner casts this workflow. An ambiguous "
                  "name answers with candidates: ask the owner which one.",
                  _schema({"name": _STR}, ("name",)), False),
-    "tv_zoom_out": ("Zoom the owner's TV view out to the whole workflow. Only while the owner casts it.",
+    "tv_zoom_out": ("Zoom the owner's TV view out to the whole of the level on screen (the workflow, or "
+                    "the open box; the box stays open). To leave a box use tv_back. Only while the owner "
+                    "casts it.",
                     _schema(), False),
-    "tv_open_box": ("Open a box (a group) on the owner's TV; name is the box's title as it reads on "
+    "tv_open_box": ("Open a box (a group or a master node) on the owner's TV; name is the box's title as it reads on "
                     "the canvas. Only while the owner casts this workflow.",
                     _schema({"name": _STR}, ("name",)), False),
     "tv_back": ("Go one level back on the owner's TV, out of the box it shows; answers changed=false "
@@ -561,6 +563,7 @@ class HarnessMcp:
         self.cast_poll_s = cast_poll_s
         self._casting = False  # whether the owner casts this workflow, as last polled
         self._cast_task: asyncio.Task | None = None
+        self._cast_known = False  # set once a poll or the first tools/list has read the state
 
     # -- transport ---------------------------------------------------------
 
@@ -694,9 +697,9 @@ class HarnessMcp:
         """Polls whether the owner casts this workflow; when that changes the TV tools come or go,
         so the client is told to read tools/list again. A failed poll keeps the last state."""
         while True:
-            await asyncio.sleep(self.cast_poll_s)
             try:
-                casting = bool((await self._req("GET", f"{self._wf_path}/tv/casting"))["casting"])
+                casting = await self._read_casting()
+                self._cast_known = True
                 if casting != self._casting:
                     self._casting = casting
                     await self._send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
@@ -704,6 +707,10 @@ class HarnessMcp:
                 raise
             except Exception:
                 log.debug("harness mcp: the cast poll failed", exc_info=True)
+            await asyncio.sleep(self.cast_poll_s)
+
+    async def _read_casting(self) -> bool:
+        return bool((await self._req("GET", f"{self._wf_path}/tv/casting"))["casting"])
 
     # -- tools -------------------------------------------------------------
 
@@ -712,6 +719,13 @@ class HarnessMcp:
             monitor = (await self._mode()) == "monitor"
         except (ApiError, httpx.HTTPError):
             monitor = False  # the API still refuses writes in monitor
+        if self._watch_cast and not self._cast_known:
+            # The first list can arrive before the first poll has finished: read it here (a failed read is "not cast").
+            try:
+                self._casting = await self._read_casting()
+            except (ApiError, httpx.HTTPError, KeyError, TypeError):
+                self._casting = False
+            self._cast_known = True
         return [
             {"name": name, "description": desc, "inputSchema": schema}
             for name, (desc, schema, write) in TOOLS.items()

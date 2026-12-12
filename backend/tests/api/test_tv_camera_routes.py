@@ -6,6 +6,7 @@ import logging
 
 from conftest import OperatorClient
 from runs_helpers import save
+from app.tv.camera import Camera
 from test_ws import _recv
 from test_ws_tv import _connect, _next, _opening, _tv
 
@@ -153,6 +154,21 @@ def test_an_edit_inside_the_open_box_reaches_the_tv(client, operator):
         assert cam["path"] == ["b1"] and cam["focus"] is None
         assert [n["id"] for n in cam["boxes"][-1]["graph"]["nodes"]] == ["render", "extra"]
         assert "b1.extra" in cam["ports"]
+
+
+def test_a_camera_whose_box_is_gone_does_not_close_the_feed(client, operator):
+    _flow(client)
+    casts = client.app.state.tv_casts
+    with _connect(client, _tv(client, "flow")) as a:
+        _opening(a)
+        casts._cameras["flow"] = Camera(("gone",))  # stale: its box is not in this workflow
+        with _connect(client, _tv(client, "flow")) as b:  # the post-snapshot message
+            cam = [_next(b) for _ in range(3)][2]
+            assert cam["type"] == "camera" and cam["path"] == []
+            casts._queues["flow"][0].put_nowait(Camera(("gone",)))  # the queue branch of the first feed
+            assert _next(a, 5.0)["path"] == []
+            assert _camera(operator, "focus", "render").status_code == 200
+            assert _next(a, 5.0)["focus"] == "b1.render"
 
 
 def test_back_at_top_changes_nothing(client, operator):

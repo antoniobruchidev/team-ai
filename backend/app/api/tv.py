@@ -338,7 +338,8 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                    ports=feed.ports_for_workflow(state.registry, workflow),
                    run=record.model_dump(mode="json") if record is not None else None, events=events)
 
-        await ws.send_json(jsonable_encoder(cam_mod.message(casts.camera(slug), wf_obj, state.registry)))
+        await ws.send_json(jsonable_encoder(cam_mod.message(
+            cam_mod.reconcile(casts.camera(slug), wf_obj, state.registry), wf_obj, state.registry)))
         receiver = asyncio.create_task(_drain(ws))
         cam_t = asyncio.create_task(cam_q.get())
         revoked_t = asyncio.create_task(revoked.wait())
@@ -382,12 +383,14 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                 if message is not None:
                     await ws.send_json(jsonable_encoder(message))
                 if refresh:
-                    await ws.send_json(jsonable_encoder(cam_mod.message(casts.camera(slug), wf_obj, state.registry)))
+                    await ws.send_json(jsonable_encoder(cam_mod.message(
+                        cam_mod.reconcile(casts.camera(slug), wf_obj, state.registry), wf_obj, state.registry)))
                 bus_t = asyncio.create_task(bus_q.get())
             if cam_t in done:
                 cam = cam_t.result()
                 cam_t = asyncio.create_task(cam_q.get())
-                await ws.send_json(jsonable_encoder(cam_mod.message(cam, wf_obj, state.registry)))
+                await ws.send_json(jsonable_encoder(cam_mod.message(
+                    cam_mod.reconcile(cam, wf_obj, state.registry), wf_obj, state.registry)))
             if run_t is not None and run_t in done:
                 event = run_t.result()
                 if event is None:  # the run ended

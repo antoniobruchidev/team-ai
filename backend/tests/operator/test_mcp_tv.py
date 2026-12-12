@@ -71,6 +71,14 @@ async def test_tv_tools_hidden_until_cast():
     assert TV_TOOLS == {"tv_focus", "tv_zoom_out", "tv_open_box", "tv_back"}
 
 
+async def test_first_tool_list_has_the_tv_tools_while_casting():
+    fake = FakeApi(casting=True)
+    mcp = HarnessMcp(fake.client, "flow", None, claude=False, cast_poll_s=3600)
+    async with Session(mcp) as s:
+        await _initialized(s)
+        assert TV_TOOLS <= await asyncio.wait_for(_names(s), 5)
+
+
 async def test_list_changed_when_cast_stops():
     fake = FakeApi(casting=True)
     async with Session(_mcp(fake)) as s:

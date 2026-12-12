@@ -7,7 +7,6 @@ and is dropped with the last."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.api.boxes import box_view
@@ -37,7 +36,8 @@ class CameraError(Exception):
 
 
 def _norm(text: str) -> str:
-    return " ".join(text.split()).casefold()
+    """Case-folded words with punctuation as a space: "Hazard-finder" and "hazard  finder" read the same."""
+    return " ".join("".join(c if c.isalnum() else " " for c in text.casefold()).split())
 
 
 def _name(node: Node, registry) -> str:
@@ -71,7 +71,8 @@ def find(wf: Workflow, registry, name: str, *, boxes_only: bool = False) -> Matc
     pool = [m for m in _all(wf.nodes, registry) if m.box or not boxes_only]
     hits = [m for m in pool if _norm(m.name) == wanted]
     if not hits:
-        hits = [m for m in pool if wanted and wanted in _norm(m.name)]
+        words = wanted.split()  # every spoken word is a word of the name, in any order
+        hits = [m for m in pool if words and set(words) <= set(_norm(m.name).split())]
     if not hits:
         raise CameraError("no_match", f"nothing is named {name!r}")
     if len(hits) > 1:
@@ -86,9 +87,14 @@ def focus(wf: Workflow, registry, name: str) -> Camera:
 
 
 def open_box(wf: Workflow, registry, name: str) -> Camera:
-    match = find(wf, registry, name)
-    if not match.box:
-        raise CameraError("not_a_box", f"{match.name} is not a box", {"id": match.id, "name": match.name})
+    try:
+        match = find(wf, registry, name, boxes_only=True)
+    except CameraError as exc:
+        if exc.code != "no_match":
+            raise
+        plain = find(wf, registry, name)  # no box fits: a plain node of that name is a better answer than none
+        raise CameraError("not_a_box", f"{plain.name} is not a box",
+                          {"id": plain.id, "name": plain.name}) from None
     return Camera(path=tuple(match.id.split(SEP)))
 
 
@@ -138,14 +144,6 @@ class TvCasts:
     def __init__(self) -> None:
         self._queues: dict[str, list[asyncio.Queue[Camera]]] = {}
         self._cameras: dict[str, Camera] = {}
-        self._watchers: list[Callable[[str, bool], None]] = []
-
-    def on_change(self, cb: Callable[[str, bool], None]) -> None:
-        self._watchers.append(cb)
-
-    def _notify(self, slug: str, casting: bool) -> None:
-        for cb in list(self._watchers):
-            cb(slug, casting)
 
     def open(self, slug: str) -> asyncio.Queue[Camera]:
         queue: asyncio.Queue[Camera] = asyncio.Queue()
@@ -153,7 +151,6 @@ class TvCasts:
         queues.append(queue)
         if len(queues) == 1:
             self._cameras[slug] = Camera()
-            self._notify(slug, True)
         return queue
 
     def close(self, slug: str, queue: asyncio.Queue[Camera]) -> None:
@@ -164,7 +161,6 @@ class TvCasts:
         if not queues:
             del self._queues[slug]
             self._cameras.pop(slug, None)
-            self._notify(slug, False)
 
     def casting(self, slug: str) -> bool:
         return bool(self._queues.get(slug))

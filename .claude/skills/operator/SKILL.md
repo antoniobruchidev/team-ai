@@ -725,8 +725,8 @@ Stop and start are the owner's buttons; you have no tool for them and the API re
 ## The TV
 
 While the owner casts this workflow to a TV, four tools appear: `tv_focus(name)` shows a node
-and its last run, `tv_zoom_out()` shows the whole workflow, `tv_open_box(name)` opens a box and
-`tv_back()` leaves it. When the cast stops they disappear. The owner names nodes as they read on
+and its last run, `tv_zoom_out()` shows the whole of the level on screen (the workflow, or the open box, which stays
+open), `tv_open_box(name)` opens a box and `tv_back()` leaves it. When the cast stops they disappear. The owner names nodes as they read on
 the canvas: pass that name as given. If the answer is `ambiguous`, ask the owner which of the
 candidates they mean; never guess. "Back to the workflow" is `tv_back` repeated until it says
 nothing changed. "Run from it again" is `start_run` with `from_node` (the node's id, from

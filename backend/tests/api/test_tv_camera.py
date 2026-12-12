@@ -46,11 +46,12 @@ def test_find_contains_ignores_case_and_spacing(wf, reg):
     assert find(wf, reg, "  hazard   FINDER ").id == "s9a"
 
 
-def test_find_ambiguous_lists_candidates(wf, reg):
+def test_find_ambiguous_lists_candidates(reg):
+    wf = _wf(_text("code_review", "Code review"))
     with pytest.raises(CameraError) as e:
-        find(wf, reg, "pla")
+        find(wf, reg, "review")
     assert e.value.code == "ambiguous"
-    assert {c["id"] for c in e.value.detail["candidates"]} == {"plan", "plan_review"}
+    assert {c["id"] for c in e.value.detail["candidates"]} == {"plan_review", "code_review"}
 
 
 def test_find_no_match(wf, reg):
@@ -80,6 +81,23 @@ def test_focus_inside_a_box_opens_it(wf, reg):
 
 def test_open_box(wf, reg):
     assert open_box(wf, reg, "prep") == Camera(path=("b1",))
+
+
+def test_open_box_matches_among_boxes_only(reg):
+    wf = Workflow.model_validate({"name": "F", "slug": "f", "edges": [], "nodes": [
+        GOAL, _text("cr", "Code review"), _box("rl", "Review loop", [_text("x", "X")])]})
+    assert open_box(wf, reg, "review") == Camera(path=("rl",))
+
+
+def test_find_words_ignore_order_and_punctuation(reg):
+    wf = Workflow.model_validate({"name": "F", "slug": "f", "edges": [], "nodes": [
+        GOAL, _text("hf", "Hazard-finder"), _text("pl", "Planner")]})
+    assert find(wf, reg, "hazard finder").id == "hf"
+    assert find(wf, reg, "finder hazard").id == "hf"
+    assert find(wf, reg, "Hazard-Finder").id == "hf"
+    with pytest.raises(CameraError) as e:
+        find(wf, reg, "an")
+    assert e.value.code == "no_match"
 
 
 def test_open_box_refuses_a_plain_node(wf, reg):
@@ -161,14 +179,3 @@ def test_set_reaches_every_open_queue():
     casts.set("a", Camera(("b1",)))  # equal: no-op
     assert q1.qsize() == q2.qsize() == 1 and other.empty()
     assert asyncio.run(q1.get()) == Camera(("b1",))
-
-
-def test_on_change_fires_only_on_flips():
-    casts = TvCasts()
-    seen = []
-    casts.on_change(lambda slug, on: seen.append((slug, on)))
-    q1, q2 = casts.open("a"), casts.open("a")
-    casts.close("a", q1)
-    assert seen == [("a", True)]
-    casts.close("a", q2)
-    assert seen == [("a", True), ("a", False)]
