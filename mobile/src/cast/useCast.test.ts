@@ -36,6 +36,12 @@ jest.mock('react-native-google-cast', () => {
   };
 });
 
+const mockAwake: string[] = [];
+jest.mock('expo-keep-awake', () => ({
+  activateKeepAwakeAsync: jest.fn(async (tag: string) => void mockAwake.push(`on ${tag}`)),
+  deactivateKeepAwake: jest.fn(async (tag: string) => void mockAwake.push(`off ${tag}`)),
+}));
+
 const mockLog: string[] = [];
 let mockTokens = 0;
 let mockIssueFailures = 0; // the next this many token issues fail
@@ -128,6 +134,7 @@ async function mount() {
 beforeEach(() => {
   mockAppId = 'ABCD1234';
   mockLog.length = 0;
+  mockAwake.length = 0;
   mockTokens = 0;
   mockIssueFailures = 0;
   FakeSocket.all = [];
@@ -349,4 +356,27 @@ test('a direct refusal whose fresh token cannot be issued falls back to the rela
   expect(mockLog).toEqual(['issue a', 'revoke t1', 'issue a', 'open /ws/tv?tv=t2&media=inline']);
   expect(cast.control().at(-1)).toEqual({ type: 'relay', v: 1 });
   warn.mockRestore();
+});
+
+test('the screen stays on while the phone relays, and goes off when the session ends', async () => {
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  expect(mockAwake).toEqual(['on tv-relay']);
+  await act(async () => mockSetSession(null));
+  await flush();
+  expect(mockAwake).toEqual(['on tv-relay', 'off tv-relay']);
+});
+
+test('in direct mode the screen may turn off; a fall back to the relay keeps it on', async () => {
+  usePrefs.setState({ tvAddress: 'https://teamai.example.com' });
+  const cast = fakeSession();
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  expect(mockAwake).toEqual([]);
+  await act(async () => cast.fromTv(JSON.stringify({ type: 'direct_failed', v: 1 })));
+  await flush();
+  expect(mockAwake).toEqual(['on tv-relay']);
 });

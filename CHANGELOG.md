@@ -14,7 +14,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
 - A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
-- The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked or the app is closed. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open).
+- The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV; while the phone passes the canvas on, it keeps its screen on. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked or the app is closed. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open).
 - A Cast receiver page hosted on another site can read the TV routes when its origin is listed in `HARNESS_TV_ORIGINS` in `.env`.
 
 ### Changed

@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useEffect, useState } from 'react';
 import { useCastSession, type CastChannel } from 'react-native-google-cast';
 import { api, socketUrl } from '@/api';
@@ -27,10 +28,15 @@ function open(path: string): WebSocketLike {
   return new (WebSocket as unknown as SocketCtor)(url, undefined, { headers });
 }
 
+type CastMode = 'direct' | 'relay' | null;
+
+/** The keep-awake tag for relaying: the relay runs in the app, so a locked phone would stop the TV. */
+const KEEP_AWAKE_TAG = 'tv-relay';
+
 /** One Cast session: tells the TV how it gets the feed (direct or relay), follows the picked workflow and
  * drops to the relay when the TV cannot reach TeamAI itself. */
 class CastLink {
-  private mode: 'direct' | 'relay' | null = null;
+  private _mode: CastMode = null;
   private slug: string | null = null;
   private refusals = 0;
   /** Direct tokens the TV reported refused since the last good one (a renewal or a new workflow). */
@@ -40,7 +46,10 @@ class CastLink {
   private relay: Relay;
   private direct: DirectLink;
 
-  constructor(private channel: CastChannel) {
+  constructor(
+    private channel: CastChannel,
+    private onMode: (mode: CastMode) => void = () => {},
+  ) {
     const send = (json: string) => this.send(json);
     this.relay = new Relay({
       send: (json) => {
@@ -53,6 +62,17 @@ class CastLink {
       onRefused: () => void this.refused(),
     });
     this.direct = new DirectLink({ send, issue, revoke, onRenewed: () => (this.directRefusals = 0) });
+  }
+
+  private get mode(): CastMode {
+    return this._mode;
+  }
+
+  /** How the TV gets its feed; the hook keeps the screen on while it is the relay. */
+  private set mode(mode: CastMode) {
+    if (mode === this._mode) return;
+    this._mode = mode;
+    this.onMode(mode);
   }
 
   /** Starts on the first workflow, switches on every later one. */
@@ -154,6 +174,7 @@ export function useCast(): { available: boolean; casting: boolean } {
   const session = useCastSession({ ignoreSessionUpdatesInBackground: true });
   const slug = useWorkflows((s) => s.slug);
   const [link, setLink] = useState<CastLink | null>(null);
+  const [mode, setMode] = useState<CastMode>(null);
 
   useEffect(() => {
     if (!available || !session) return;
@@ -165,7 +186,7 @@ export function useCast(): { available: boolean; casting: boolean } {
       .then((c) => {
         if (!live) return void c.remove().catch(() => undefined);
         channel = c;
-        made = new CastLink(c);
+        made = new CastLink(c, (m) => live && setMode(m));
         const current = made;
         c.onMessage((m) => current.onMessage(m));
         setLink(current);
@@ -176,8 +197,16 @@ export function useCast(): { available: boolean; casting: boolean } {
       void made?.stop();
       void channel?.remove().catch(() => undefined);
       setLink(null);
+      setMode(null);
     };
   }, [available, session]);
+
+  // Only while relaying: a direct TV fetches the feed itself and goes on with the phone locked.
+  useEffect(() => {
+    if (mode !== 'relay') return;
+    void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
+    return () => void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+  }, [mode]);
 
   useEffect(() => {
     if (link && slug) void link.show(slug);

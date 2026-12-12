@@ -97,7 +97,7 @@ Picking another workflow on the phone switches the TV to it. Stopping the cast e
 
 Two ways to feed the TV:
 
-- **Relay** (the default): the phone passes the live feed to the TV. It needs no domain or certificate, but the app must stay open. If the phone stops, the TV dims after about 25 seconds. In this mode images show as small previews and clips as a still frame.
+- **Relay** (the default): the phone passes the live feed to the TV. It needs no domain or certificate, but the app must stay open: while it relays, the app keeps the phone's screen on. If the phone stops, the TV dims after about 25 seconds. In this mode images show as small previews and clips as a still frame.
 - **Direct**: in Settings, set `TV address` to an https address the TV can reach TeamAI at. It must serve only the TV page and the TV routes. The TV then keeps updating while the phone is locked or the app is closed, with full images and playable clips. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open). How to set up the server side is in "Cast to a TV" and "Cast with your own receiver" in `mobile/README.md`.
 
 To use your own receiver instead, see "Cast with your own receiver" in `mobile/README.md`. Apple TV and AirPlay are not supported yet.
