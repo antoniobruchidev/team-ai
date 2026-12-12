@@ -463,6 +463,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/tv/
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
+- `camera.py` — The TV's camera state per cast workflow: node-name matching, go-back/zoom/open/focus, edit reconciliation, the camera feed message and the registry of open feeds <!--hash:7ce77eee-->
 - `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:4bad3c45-->
 - `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:17f4480c-->
 - `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:8e5e57e1-->
@@ -551,6 +552,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
+- `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:ae6f4854-->
 - `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
 - `test_tv_log.py` — Tests that TV tokens in `?tv=` are blanked in uvicorn's request and socket log lines, other lines are untouched, and the filter is installed once. <!--hash:6e2cc431-->
