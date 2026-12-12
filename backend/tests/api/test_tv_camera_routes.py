@@ -1,5 +1,6 @@
 """The Operator's camera routes: what the TV looks at, and who may move it."""
 
+import asyncio
 import json
 import logging
 
@@ -51,10 +52,31 @@ def test_camera_routes_refuse_owner_other_operator_box_agent_and_tv_token(client
         for who in (client, other):
             assert who.get("/api/workflows/flow/tv/casting").status_code == 403
             assert who.post("/api/workflows/flow/tv/camera", json={"action": "back"}).status_code == 403
-        for headers in (box_agent, tv):  # the principal gate refuses a credential that is no Operator's
-            assert client.get("/api/workflows/flow/tv/casting", headers=headers).status_code in (401, 403)
+        for headers, code in ((tv, 401), (box_agent, 403)):
+            assert client.get("/api/workflows/flow/tv/casting", headers=headers).status_code == code
             assert client.post("/api/workflows/flow/tv/camera", json={"action": "back"},
-                               headers=headers).status_code in (401, 403)
+                               headers=headers).status_code == code
+
+
+def test_camera_set_runs_on_the_event_loop(client, operator):
+    _flow(client)
+    casts = client.app.state.tv_casts
+    real, ran_on_loop = casts.set, []
+
+    def watching(slug, cam):
+        try:
+            asyncio.get_running_loop()
+            ran_on_loop.append(True)
+        except RuntimeError:  # a threadpool thread: put_nowait would not wake the feed
+            ran_on_loop.append(False)
+        real(slug, cam)
+
+    casts.set = watching
+    with _connect(client, _tv(client, "flow")) as ws:
+        _opening(ws)
+        assert _camera(operator, "focus", "render").status_code == 200
+        assert _next(ws, 5.0)["focus"] == "b1.render"
+    assert ran_on_loop and all(ran_on_loop)
 
 
 def test_camera_refused_when_not_casting(client, operator):

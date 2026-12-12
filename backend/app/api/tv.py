@@ -58,13 +58,13 @@ def _operator_of(p: Principal, slug: str) -> None:
 
 
 @router.get("/workflows/{slug}/tv/casting")
-def tv_casting(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
+async def tv_casting(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
     _operator_of(p, slug)
     return {"casting": request.app.state.tv_casts.casting(slug)}
 
 
 @router.post("/workflows/{slug}/tv/camera")
-def tv_camera(slug: str, body: CameraBody, request: Request, p: Principal = Depends(principal)):
+async def tv_camera(slug: str, body: CameraBody, request: Request, p: Principal = Depends(principal)):
     _operator_of(p, slug)
     state = request.app.state
     casts = state.tv_casts
@@ -421,11 +421,13 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        tasks = [t for t in (receiver, revoked_t, bus_t, run_t, cam_t) if t is not None]
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        run.detach()
-        bus.unsubscribe(slug, bus_q)
-        casts.close(slug, cam_q)
-        tokens.off_revoke(on_revoke)
+        try:
+            tasks = [t for t in (receiver, revoked_t, bus_t, run_t, cam_t) if t is not None]
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:  # runs even when this task is cancelled while waiting above
+            run.detach()
+            bus.unsubscribe(slug, bus_q)
+            casts.close(slug, cam_q)
+            tokens.off_revoke(on_revoke)
