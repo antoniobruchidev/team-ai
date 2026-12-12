@@ -92,10 +92,11 @@ async def test_cast_watch_keeps_state_on_errors():
             n = len([c for c in fake.calls if c[1].endswith("/tv/casting")])
             while len([c for c in fake.calls if c[1].endswith("/tv/casting")]) < n + 2:
                 await asyncio.sleep(0.02)
+        # nothing was sent meanwhile: read raw, the first frame must be the ping's reply
+        await s.send({"jsonrpc": "2.0", "id": 900, "method": "ping"})
+        first = await s.recv()
+        assert first.get("id") == 900, first
         assert TV_TOOLS <= await _names(s)
-        # nothing was sent in between: the next frame is this reply, not a notification
-        msg = await s.request("ping")
-        assert msg["result"] == {}
 
 
 async def test_initialize_advertises_list_changed():
