@@ -83,6 +83,7 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.tv.camera import TvCasts
 from app.tv.cors import TvCors
 from app.tv.tokens import TvTokens
 from app.voice.service_client import ServiceTranscriber
@@ -94,14 +95,16 @@ SPA_CSP = "frame-src 'self' blob: data:"
 
 
 class QuietGesturePolls(logging.Filter):
-    """Drops uvicorn's access line for a desktop tab's gesture poll: every open canvas sends one a
-    second. Acks, disconnects and every other request are still logged."""
+    """Drops uvicorn's access line for a desktop tab's gesture poll (every open canvas sends one a
+    second) and for the Operator's casting check. Acks, disconnects and every other request are still logged."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             path = args[2].split("?", 1)[0]
-            return not ("/canvas-gestures/" in path and path.endswith("/poll"))
+            if "/canvas-gestures/" in path and path.endswith("/poll"):
+                return False
+            return not (args[1] == "GET" and path.endswith("/tv/casting"))
         return True
 
 
@@ -531,6 +534,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service_catalog = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
+    app.state.tv_casts = TvCasts()  # the open TV feeds and each cast workflow's camera
     app.state.tv_tokens = TvTokens()  # a TV's read-only credential: only the TV routes look at it
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")

@@ -98,7 +98,7 @@ def test_handed_files_inline_small_text_thumbnail_images_omit_big_text(client):
     slug = wf["slug"]
     token = client.app.state.tv_tokens.issue(slug)[0]
     with client.websocket_connect(f"/ws/tv?tv={token}&media=inline", headers={"Authorization": ""}) as ws:
-        while json.loads(_recv(ws, 10.0))["type"] != "snapshot":
+        while json.loads(_recv(ws, 10.0))["type"] != "camera":  # the camera follows the snapshot
             pass
         small = _hand(client, slug, "n.md", b"# hi")
         image = _hand(client, slug, "p.png", _png())

@@ -553,6 +553,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
 - `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:ae6f4854-->
+- `test_tv_camera_routes.py` — Tests for the Operator's TV camera routes and the camera message on the TV feed. <!--hash:94011e6e-->
 - `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
 - `test_tv_log.py` — Tests that TV tokens in `?tv=` are blanked in uvicorn's request and socket log lines, other lines are untouched, and the filter is installed once. <!--hash:6e2cc431-->

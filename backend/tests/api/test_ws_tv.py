@@ -26,8 +26,9 @@ def _next(ws, timeout=10.0):
 
 
 def _opening(ws):
-    hello, snap = _next(ws), _next(ws)
-    assert hello["type"] == "hello" and snap["type"] == "snapshot"
+    """hello, snapshot and the camera that follows it."""
+    hello, snap, camera = _next(ws), _next(ws), _next(ws)
+    assert hello["type"] == "hello" and snap["type"] == "snapshot" and camera["type"] == "camera"
     return hello, snap
 
 

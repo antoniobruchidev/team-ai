@@ -4,15 +4,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api import handed, runs, storage
+from app.engine.graph import Workflow
 from app.api.thumbs import thumbnail
-from app.api.identity import Principal, require_owner
+from app.api.identity import Principal, principal, require_owner
 from app.superop.key import KEY
+from app.tv import camera as cam_mod
 from app.tv import feed
 from app.tv.tokens import TooManyTokens
 
@@ -40,6 +44,54 @@ class IssueBody(BaseModel):
 
 class RevokeBody(BaseModel):
     token: str
+
+
+class CameraBody(BaseModel):
+    action: Literal["focus", "open", "zoom_out", "back"]
+    name: str | None = None
+
+
+def _operator_of(p: Principal, slug: str) -> None:
+    """Only the workflow's own Operator (not a box agent) steers the TV: not the owner, not another Operator."""
+    if not (p.kind == "operator" and p.slug == slug and p.box is None):
+        raise HTTPException(403, "only this workflow's Operator steers its TV")
+
+
+@router.get("/workflows/{slug}/tv/casting")
+def tv_casting(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
+    _operator_of(p, slug)
+    return {"casting": request.app.state.tv_casts.casting(slug)}
+
+
+@router.post("/workflows/{slug}/tv/camera")
+def tv_camera(slug: str, body: CameraBody, request: Request, p: Principal = Depends(principal)):
+    _operator_of(p, slug)
+    state = request.app.state
+    casts = state.tv_casts
+    if body.action in ("focus", "open") and not (body.name or "").strip():
+        raise HTTPException(422, "name is required")
+    if not casts.casting(slug):
+        return JSONResponse({"error": "not_casting"}, status_code=409)
+    try:
+        wf = state.workflow_store.load(slug)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "workflow not found")
+    current = casts.camera(slug)
+    try:
+        if body.action == "focus":
+            new = cam_mod.focus(wf, state.registry, body.name)
+        elif body.action == "open":
+            new = cam_mod.open_box(wf, state.registry, body.name)
+        elif body.action == "zoom_out":
+            new = cam_mod.zoom_out(current)
+        else:
+            new = cam_mod.back(current) or current
+    except cam_mod.CameraError as exc:
+        status = 409 if exc.code == "ambiguous" else 404
+        extra = exc.detail if exc.code == "ambiguous" else {}
+        return JSONResponse({"error": exc.code, **extra}, status_code=status)
+    casts.set(slug, new)
+    return {"camera": {"path": list(new.path), "focus": new.focus}, "changed": new != current}
 
 
 @router.post("/cast/token")
@@ -260,7 +312,10 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
     tokens.on_revoke(on_revoke)
     bus_q = bus.subscribe(slug)  # before the snapshot, so nothing saved in between is lost
     run = _Run(manager)
-    receiver = revoked_t = bus_t = run_t = None
+    casts = state.tv_casts
+    cam_q = casts.open(slug)
+    receiver = revoked_t = bus_t = run_t = cam_t = None
+    wf_obj: Workflow | None = None
 
     async def send(type_: str, **fields) -> None:
         await ws.send_json(jsonable_encoder(feed.msg(type_, **fields)))
@@ -271,6 +326,7 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
             return
         await send("hello", slug=slug)
         workflow = _load(state, slug)
+        wf_obj = Workflow.model_validate(workflow)
         node_types = _node_types(workflow)
         previews = _Media(ws, slug, send, node_types) if inline else None
         record = await _current_run(manager, slug)
@@ -282,14 +338,16 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                    ports=feed.ports_for_workflow(state.registry, workflow),
                    run=record.model_dump(mode="json") if record is not None else None, events=events)
 
+        await ws.send_json(jsonable_encoder(cam_mod.message(casts.camera(slug), wf_obj, state.registry)))
         receiver = asyncio.create_task(_drain(ws))
+        cam_t = asyncio.create_task(cam_q.get())
         revoked_t = asyncio.create_task(revoked.wait())
         bus_t = asyncio.create_task(bus_q.get())
         run_t = asyncio.create_task(run.queue.get()) if run.queue is not None else None
         next_follow = loop.time() + feed.FOLLOW_EVERY_S
         next_keepalive = loop.time() + feed.KEEPALIVE_S
         while True:
-            waiting = {receiver, revoked_t, bus_t} | ({run_t} if run_t is not None else set())
+            waiting = {receiver, revoked_t, bus_t, cam_t} | ({run_t} if run_t is not None else set())
             timeout = max(0.0, min(next_follow, next_keepalive) - loop.time())
             done, _ = await asyncio.wait(waiting, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if receiver in done:
@@ -311,11 +369,17 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
                     node_types.clear()
                     node_types.update(_node_types(message["workflow"]))
                     message["ports"] = feed.ports_for_workflow(state.registry, message["workflow"])
+                    wf_obj = Workflow.model_validate(message["workflow"])
+                    casts.set(slug, cam_mod.reconcile(casts.camera(slug), wf_obj, state.registry))
                 if message is not None and previews is not None and message["type"] == "file_handed":
                     await previews.handed(message["file"])
                 if message is not None:
                     await ws.send_json(jsonable_encoder(message))
                 bus_t = asyncio.create_task(bus_q.get())
+            if cam_t in done:
+                cam = cam_t.result()
+                cam_t = asyncio.create_task(cam_q.get())
+                await ws.send_json(jsonable_encoder(cam_mod.message(cam, wf_obj, state.registry)))
             if run_t is not None and run_t in done:
                 event = run_t.result()
                 if event is None:  # the run ended
@@ -357,10 +421,11 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        tasks = [t for t in (receiver, revoked_t, bus_t, run_t) if t is not None]
+        tasks = [t for t in (receiver, revoked_t, bus_t, run_t, cam_t) if t is not None]
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         run.detach()
         bus.unsubscribe(slug, bus_q)
+        casts.close(slug, cam_q)
         tokens.off_revoke(on_revoke)
