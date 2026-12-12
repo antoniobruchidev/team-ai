@@ -3,6 +3,7 @@ import { initialRunData, applyEvent, nodeTitle, settle, isLive, useRun } from '.
 import { deepEqual } from '../store/merge'
 import { useWorkflow } from '../store/workflow'
 import type { RunEvent, RunRecord } from '../types'
+import { useTvCameraStore } from './camera'
 import { PROTOCOL_VERSIONS, type TvMessage, type TvStatus } from './protocol'
 
 export interface Applied {
@@ -29,6 +30,7 @@ function setRun(run: RunRecord | null, events: RunEvent[]): void {
 export function applyTvMessage(m: TvMessage, media: Map<string, string>): Applied {
   switch (m.type) {
     case 'hello':
+      useTvCameraStore.getState().reset() // a new feed: its camera follows its snapshot
       return PROTOCOL_VERSIONS.includes(m.v) ? {} : { status: 'too_old' }
     case 'gone':
       return { status: 'gone' }
@@ -67,12 +69,17 @@ export function applyTvMessage(m: TvMessage, media: Map<string, string>): Applie
     case 'run_attached':
       setRun(m.run, m.events)
       return {}
+    case 'camera':
+      useTvCameraStore.getState().set(m)
+      return {}
     case 'run_event': {
       const run = useRun.getState().run
       if (!run || run.id !== m.run_id) return {}
       useRun.setState((s) => applyEvent(s, m.event, (id) => nodeTitle(id, run)))
       return {}
     }
+    default:
+      return {} // a message a newer TeamAI sends that this page does not know
   }
 }
 

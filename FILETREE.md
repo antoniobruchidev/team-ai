@@ -1016,7 +1016,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/components/
 
 - `Attribution.tsx` — Footer component showing the required author attribution link under the AGPL additional terms. <!--hash:b37cf75a-->
-- `BoxView.tsx` — Read-only view for opening a box node to inspect the nodes inside it. <!--hash:70b47c82-->
+- `BoxView.tsx` — Read-only view for opening a box node to inspect the nodes inside it; draws them with store/boxFlow. <!--hash:1210cd40-->
 - `BudgetPing.tsx` — Run panel bar asking the owner whether to keep a run going after its budget is reached. <!--hash:2e954d57-->
 - `Canvas.tsx` — Main React Flow canvas that draws workflow nodes and edges and handles editing interactions. <!--hash:3c6811e0-->
 - `CanvasGestures.tsx` — Connects the webcam gesture controller to the active canvas, polling commands and applying gesture actions. <!--hash:ca8481ab-->
@@ -1082,6 +1082,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/components/nodes/
 
 - `BaseNode.tsx` — Base card component for a canvas node, drawing its ports, body and summary text <!--hash:630b31fe-->
+- `BoxPort.tsx` — A box input or output port node, drawn on a box inside view (desktop BoxView and the TV). <!--hash:724353b0-->
 - `NodeNotices.tsx` — Shows notices on a canvas node, such as library types pinned inside its graph <!--hash:6c74de15-->
 - `OperatorBody.tsx` — Operator-specific controls inside the Operator node card: start, stop, mode, agent and cap <!--hash:968b463b-->
 - `RunValue.tsx` — Popover on a node that shows its run value as syntax-coloured JSON <!--hash:4431704c-->
@@ -1152,6 +1153,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/store/
 
 - `approvals.ts` — Store of pending proposals, node tests and write approvals waiting for the owner's decision <!--hash:c0ddd23a-->
+- `boxFlow.ts` — A box inside as React Flow nodes and edges: inner nodes with path ids, port nodes and wires. <!--hash:70e6c19b-->
 - `device.ts` — Store holding whether this device is pending or denied, so the app shows a waiting page <!--hash:1e602c5b-->
 - `flow.ts` — Maps workflow nodes and edges to React Flow data and identifies boxes and their inside counts <!--hash:b8b69703-->
 - `handed.ts` — Store of files handed to the owner by the Operator, with their open windows and removal <!--hash:709a3e05-->
@@ -1272,10 +1274,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `TvApp.test.tsx` — Tests the TV page's dimming, too-old and gone frames, Display windows opening and closing with runs, no selection, and no owner-API requests. <!--hash:6a414e7d-->
 - `TvApp.tsx` — The TV page's root: the read-only canvas, Display, input and handed-file windows, dimming and status frames, fed by a source. <!--hash:67b97452-->
-- `TvCanvas.test.tsx` — Tests that the TV canvas draws a snapshot's nodes without minimap or controls and glows changed nodes for two seconds. <!--hash:08a51a5d-->
-- `TvCanvas.tsx` — Read-only React Flow canvas for the TV, with the fit-all camera hook and the glow on added or changed nodes. <!--hash:5749749f-->
-- `applyFeed.test.ts` — Tests that TV feed messages become workflow and run store state, and inline media resolves. <!--hash:49e7697b-->
-- `applyFeed.ts` — Applies TV feed messages to the workflow and run stores and resolves inline media for the TV page. <!--hash:4fbd8104-->
+- `TvCanvas.test.tsx` — Tests the TV canvas: snapshot nodes without minimap or controls, glow, an open box inner nodes, the last run panel only while focused. <!--hash:9d175e0b-->
+- `TvCanvas.tsx` — The TV read-only canvas: the workflow or the open box, fitted whole or zoomed to the focused node beside its last run panel. <!--hash:b3b329d5-->
+- `TvLastRun.test.tsx` — Tests for the TV last run panel: inputs and outputs without logs, No runs yet. <!--hash:dc6fd088-->
+- `TvLastRun.tsx` — The TV last run panel: a focused node status, inputs and outputs, view-only. <!--hash:7d13ea74-->
+- `applyFeed.test.ts` — Tests that TV feed messages become workflow, run and camera store state, unknown types are ignored, and inline media resolves. <!--hash:81f62a0f-->
+- `applyFeed.ts` — Applies TV feed messages to the workflow, run and camera stores, ignores unknown types, and resolves inline media for the TV page. <!--hash:aa55753e-->
+- `camera.ts` — Zustand store of the TV camera from the feed camera message: open box path, focus, boxes, ports. <!--hash:5e3ab640-->
 - `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:c27a9c0b-->
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
 - `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:46d9e890-->

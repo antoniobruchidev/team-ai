@@ -1,3 +1,4 @@
+import type { BoxData } from '../api/client'
 import type { NodeTypeInfo, RunEvent, RunRecord, Workflow } from '../types'
 import type { NodePorts } from '../store/workflow'
 
@@ -48,6 +49,16 @@ export interface TvMedia extends Base {
   mime: string
   data: string
 }
+/** Where the Operator points the TV: the open boxes (outermost first, each id relative to the level before), the
+ * focused node's full path id (or none), one box per open level (`node` is its joined key) and the ports of the
+ * innermost level's nodes by path id. Sent after `snapshot` and on every camera change. */
+export interface TvCamera extends Base {
+  type: 'camera'
+  path: string[]
+  focus: string | null
+  boxes: BoxData[]
+  ports: Record<string, NodePorts>
+}
 export interface TvKeepalive extends Base {
   type: 'keepalive'
 }
@@ -63,5 +74,6 @@ export type TvMessage =
   | TvWorkflowChanged
   | TvFileHanded
   | TvMedia
+  | TvCamera
   | TvKeepalive
   | TvGone

@@ -1,9 +1,11 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { setTvData, type BoxData } from '../api/client'
 import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { NodeTypeInfo, WfNode, Workflow } from '../types'
 import { applyTvMessage } from './applyFeed'
+import { useTvCameraStore } from './camera'
 import TvCanvas, { GLOW_MS } from './TvCanvas'
 
 beforeAll(() => {
@@ -31,9 +33,12 @@ beforeEach(() => {
   useWorkflow.setState({ ...useWorkflow.getInitialState() })
   useRun.setState({ ...initialRunData() })
   applyTvMessage({ type: 'snapshot', v: 1, workflow: wf(['n1', 'n2']), registry: [TEXT], ports: {}, run: null, events: [] }, new Map())
+  useTvCameraStore.getState().reset()
+  setTvData({ nodeLastRun: async () => null, blob: async () => ({ value: null }) })
 })
 afterEach(() => {
   cleanup()
+  setTvData(null)
   vi.useRealTimers()
 })
 
@@ -59,4 +64,41 @@ test('a changed node glows for GLOW_MS, then stops', () => {
   expect(flowNode('n2')?.classList.contains('tv-glow')).toBe(true)
   act(() => vi.advanceTimersByTime(1))
   expect(flowNode('n2')?.classList.contains('tv-glow')).toBe(false)
+})
+
+const BOX: BoxData = {
+  node: 'b1', type: 'group', title: 'Box', published: false, registry_name: null, optional: [],
+  graph: {
+    nodes: [node('render', 0)],
+    edges: [],
+    inputs: [{ name: 'prompt', type: 'text', targets: [['render', 'text']] }],
+    outputs: [{ name: 'image', type: 'text', node: 'render', port: 'text' }],
+  },
+}
+const camera = (path: string[], focus: string | null, boxes: BoxData[] = []) =>
+  act(() => {
+    applyTvMessage({ type: 'camera', v: 1, path, focus, boxes, ports: {} }, new Map())
+  })
+
+test("draws the open box's inner nodes with their path ids", () => {
+  render(<TvCanvas changed={[]} />)
+  camera(['b1'], null, [BOX])
+  expect(flowNode('b1.render')).not.toBeNull()
+  expect(flowNode('n1')).toBeNull()
+  expect(flowNode('n2')).toBeNull()
+  expect(document.body.textContent).toContain('prompt')
+  camera([], null)
+  expect(flowNode('n1')).not.toBeNull()
+  expect(flowNode('b1.render')).toBeNull()
+})
+
+test('shows the last run panel only while a node is focused', async () => {
+  render(<TvCanvas changed={[]} />)
+  expect(document.querySelector('.tv-lastrun')).toBeNull()
+  camera([], 'n1')
+  expect(document.querySelector('.tv-lastrun')).not.toBeNull()
+  expect(document.querySelector('.tv-lastrun')?.textContent).toContain('Title n1')
+  await waitFor(() => expect(document.querySelector('.tv-lastrun')?.textContent).toContain('No runs yet'))
+  camera([], null)
+  expect(document.querySelector('.tv-lastrun')).toBeNull()
 })

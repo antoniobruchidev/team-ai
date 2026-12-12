@@ -3,6 +3,7 @@ import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { RunEvent, RunRecord, WfNode, Workflow } from '../types'
 import { applyTvMessage, inlineMediaResolver, NO_MEDIA } from './applyFeed'
+import { useTvCameraStore } from './camera'
 import type { TvMessage } from './protocol'
 
 const node = (id: string, x = 0): WfNode =>
@@ -20,6 +21,7 @@ const snap = (workflow: Workflow, run: RunRecord | null = null, events: RunEvent
 beforeEach(() => {
   useWorkflow.setState({ workflow: null, portsByNode: {}, registry: [] })
   useRun.setState({ ...initialRunData() })
+  useTvCameraStore.getState().reset()
 })
 
 test('snapshot then workflow_changed reports the added node', () => {
@@ -88,4 +90,36 @@ test('media is stored as a data URL and the inline resolver finds it', () => {
   expect(r('handed', 'a', 'f1')).toBe('data:text/plain;base64,Qg==')
   expect(r('thumb', 'a', 'n1', 'missing.png')).toBe(NO_MEDIA)
   expect(r('handed', 'a', 'gone')).toBe(NO_MEDIA)
+})
+
+test('ignores a message type it does not know', () => {
+  const media = new Map<string, string>()
+  applyTvMessage(snap(wf('a', ['n1'])), media)
+  const before = { wf: useWorkflow.getState(), run: useRun.getState(), cam: useTvCameraStore.getState() }
+  expect(applyTvMessage({ type: 'mystery', v: 1 } as unknown as TvMessage, media)).toEqual({})
+  expect(useWorkflow.getState()).toBe(before.wf)
+  expect(useRun.getState()).toBe(before.run)
+  expect(useTvCameraStore.getState()).toBe(before.cam)
+  expect(media.size).toBe(0)
+})
+
+test('a camera message sets the camera, and hello resets it', () => {
+  const media = new Map<string, string>()
+  const box = {
+    node: 'b1', type: 'group', title: 'Box', published: false, registry_name: null, optional: [],
+    graph: { nodes: [node('render')], edges: [], inputs: [], outputs: [] },
+  }
+  const ports = { 'b1.render': { inputs: [], outputs: [] } }
+  expect(applyTvMessage({ type: 'camera', v: 1, path: ['b1'], focus: 'b1.render', boxes: [box], ports }, media)).toEqual({})
+  const c = useTvCameraStore.getState()
+  expect(c.path).toEqual(['b1'])
+  expect(c.focus).toBe('b1.render')
+  expect(c.boxes).toEqual([box])
+  expect(c.ports).toEqual(ports)
+  applyTvMessage({ type: 'hello', v: 1, slug: 'a' }, media)
+  const r = useTvCameraStore.getState()
+  expect(r.path).toEqual([])
+  expect(r.focus).toBeNull()
+  expect(r.boxes).toEqual([])
+  expect(r.ports).toEqual({})
 })
