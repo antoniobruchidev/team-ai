@@ -965,6 +965,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
 - `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:158237ba-->
 - `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:f6fc0266-->
+- `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 
 ## docs/superpowers/spikes/
 
