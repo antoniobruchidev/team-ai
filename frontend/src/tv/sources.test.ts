@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, handedFileUrl, setMediaResolver, storageFileUrl, storageThumbUrl } from '../api/client'
 import { encodeChunks } from './chunks'
 import type { TvMessage } from './protocol'
-import { castSource, DIRECT_WAIT_MS, directSource, HALF_LIFE_MS, NAMESPACE, type CastReceiverContext } from './sources'
+import { castSource, DIRECT_WAIT_MS, directSource, HALF_LIFE_MS, NAMESPACE, startCastReceiver, type CastFramework, type CastReceiverContext } from './sources'
 
 class FakeSocket {
   static all: FakeSocket[] = []
@@ -498,5 +498,47 @@ test('castSource: a phone token that leads to a hello lets a later refusal be re
   last().feed({ type: 'hello', v: 1, slug: 'a' }) // B works
   last().drop(4401) // and is later refused for real
   expect(sent.map((s) => s.data)).toEqual(['{"type":"direct_refused","v":1}', '{"type":"direct_refused","v":1}'])
+  src.stop()
+})
+
+/** The receiver framework's own rule: a listener added before `start` creates its namespace as JSON, and a
+ * `start` that then names it STRING throws, so the TV never tells the phone it is ready. */
+function strictFramework() {
+  const types = new Map<string, string>()
+  let started = false
+  let listener: ((e: { senderId?: string; data: unknown }) => void) | null = null
+  const ctx = {
+    addCustomMessageListener(ns: string, cb: (e: { senderId?: string; data: unknown }) => void) {
+      if (!types.has(ns)) {
+        if (started) throw new Error('New namespaces can not be requested after start has been called')
+        types.set(ns, 'JSON')
+      }
+      listener = cb
+    },
+    sendCustomMessage: vi.fn(),
+    start(options: { customNamespaces?: Record<string, string> }) {
+      for (const [ns, type] of Object.entries(options.customNamespaces ?? {})) {
+        if (types.has(ns) && types.get(ns) !== type) throw new Error('Invalid messageType for the namespace')
+        types.set(ns, type)
+      }
+      started = true
+    },
+  }
+  const framework: CastFramework = {
+    CastReceiverContext: { getInstance: () => ctx },
+    system: { MessageType: { STRING: 'STRING' } },
+  }
+  return { framework, ctx, types, phone: (data: string) => listener!({ senderId: 'phone-1', data }) }
+}
+
+test('startCastReceiver starts the framework with the namespace as STRING and still hears the phone', () => {
+  const { framework, types, phone } = strictFramework()
+  const src = startCastReceiver(framework, new Map())
+  expect(types.get(NAMESPACE)).toBe('STRING')
+  const got: unknown[] = []
+  src.start((m) => got.push(m), () => {})
+  phone(JSON.stringify({ type: 'relay', v: 1 }))
+  phone(encodeChunks(JSON.stringify({ type: 'hello', v: 1, slug: 'a' }), 'x')[0])
+  expect(got).toEqual([{ type: 'hello', v: 1, slug: 'a' }])
   src.stop()
 })

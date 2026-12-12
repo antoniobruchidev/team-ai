@@ -34,6 +34,22 @@ export interface CastReceiverContext {
   addEventListener?(type: string, handler: (e: unknown) => void): void
 }
 
+/** The parts of the Cast receiver framework (loaded by tv.html) the page uses. */
+export interface CastFramework {
+  CastReceiverContext: { getInstance(): CastReceiverContext & { start(options: object): void } }
+  system: { MessageType: { STRING: unknown } }
+}
+
+/** Starts the receiver, then listens on NAMESPACE (plain-text messages). The order matters: a listener added
+ * before `start` makes the framework create the namespace as JSON, and `start` naming it STRING then throws
+ * ("Invalid messageType for the namespace"), so the TV never tells the phone it is ready. Nothing is lost by
+ * listening after: the phone sends nothing until the TV is ready, and this runs in one go. */
+export function startCastReceiver(framework: CastFramework, media: Map<string, string>): TvSource {
+  const ctx = framework.CastReceiverContext.getInstance()
+  ctx.start({ customNamespaces: { [NAMESPACE]: framework.system.MessageType.STRING }, disableIdleTimeout: true })
+  return castSource(ctx, media)
+}
+
 const enc = encodeURIComponent
 const encPath = (p: string) => p.split('/').map(enc).join('/')
 
