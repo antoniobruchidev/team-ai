@@ -13,6 +13,8 @@ const edgeTypes = { harness: HarnessEdge }
 /** How long a node an edit added or changed glows. */
 export const GLOW_MS = 2000
 const FIT_PADDING = 0.08
+/** React Flow's default floor is 0.5, too close for a big workflow to fit: the TV fits whatever the size. */
+const MIN_ZOOM = 0.02
 
 /** The TV's camera. Its only policy for now is to fit the whole graph, again whenever the set of nodes or the
  * graph's bounding box changes; the voice camera tools will replace this policy. */
@@ -33,7 +35,7 @@ function useTvCamera(nodes: HarnessFlowNode[]): void {
     return `${ids}|${Math.round(x0)},${Math.round(y0)},${Math.round(x1)},${Math.round(y1)}`
   }, [nodes])
   useEffect(() => {
-    if (key) void fitView({ padding: FIT_PADDING, duration: 600 })
+    if (key) void fitView({ padding: FIT_PADDING, minZoom: MIN_ZOOM, duration: 600 })
   }, [key, fitView])
 }
 
@@ -125,8 +127,9 @@ function Flow({ changed }: { changed: string[] }) {
       zoomOnPinch={false}
       zoomOnDoubleClick={false}
       deleteKeyCode={null}
+      minZoom={MIN_ZOOM}
       fitView
-      fitViewOptions={{ padding: FIT_PADDING }}
+      fitViewOptions={{ padding: FIT_PADDING, minZoom: MIN_ZOOM }}
       colorMode="dark"
     >
       <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />
