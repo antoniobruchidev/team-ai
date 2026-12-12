@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -108,6 +109,27 @@ def _quiet_gesture_polls() -> None:
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, QuietGesturePolls) for f in access.filters):
         access.addFilter(QuietGesturePolls())
+
+
+class HideTvTokens(logging.Filter):
+    """Blanks the `tv=` query value in uvicorn's request and socket lines. A TV token rides in the query (a TV
+    page cannot set a socket header), and anyone reading the log could otherwise watch that workflow until the
+    token ends. The line itself is kept."""
+
+    TOKEN = re.compile(r"([?&]tv=)[^&\s]*")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and any(isinstance(a, str) and "tv=" in a for a in args):
+            record.args = tuple(self.TOKEN.sub(r"\1…", a) if isinstance(a, str) else a for a in args)
+        return True
+
+
+def _hide_tv_tokens() -> None:
+    for name in ("uvicorn.access", "uvicorn.error"):  # uvicorn logs socket handshakes on uvicorn.error
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, HideTvTokens) for f in logger.filters):
+            logger.addFilter(HideTvTokens())
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
@@ -496,6 +518,7 @@ async def lifespan(app: FastAPI):
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Harness Canvas", lifespan=lifespan)
     _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
+    _hide_tv_tokens()
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
     settings = app.state.settings

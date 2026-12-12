@@ -155,7 +155,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:c8e22f8f-->
+- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:cfb06322-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -553,6 +553,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
 - `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
+- `test_tv_log.py` — Tests that TV tokens in `?tv=` are blanked in uvicorn's request and socket log lines, other lines are untouched, and the filter is installed once. <!--hash:6e2cc431-->
 - `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:28439fe4-->
 - `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, renewal chains and their 12-hour limit, the renew route, and refusal by every ordinary route. <!--hash:57c67f36-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
@@ -854,7 +855,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## config/
 
 - `external-resources.yaml` — Shared, committed list of paid services and providers that workflows can use and price, with commented format notes. <!--hash:333b9569-->
-- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:60172727-->
+- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:5a44a927-->
 
 ## docs/guide/
 
@@ -1266,15 +1267,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TvApp.test.tsx` — Tests the TV page's dimming, too-old and gone frames, Display windows opening and closing with runs, no selection, and no owner-API requests. <!--hash:6a414e7d-->
 - `TvApp.tsx` — The TV page's root: the read-only canvas, Display, input and handed-file windows, dimming and status frames, fed by a source. <!--hash:67b97452-->
 - `TvCanvas.test.tsx` — Tests that the TV canvas draws a snapshot's nodes without minimap or controls and glows changed nodes for two seconds. <!--hash:08a51a5d-->
-- `TvCanvas.tsx` — Read-only React Flow canvas for the TV, with the fit-all camera hook and the glow on added or changed nodes. <!--hash:40445ca0-->
+- `TvCanvas.tsx` — Read-only React Flow canvas for the TV, with the fit-all camera hook and the glow on added or changed nodes. <!--hash:5749749f-->
 - `applyFeed.test.ts` — Tests that TV feed messages become workflow and run store state, and inline media resolves. <!--hash:49e7697b-->
 - `applyFeed.ts` — Applies TV feed messages to the workflow and run stores and resolves inline media for the TV page. <!--hash:4fbd8104-->
 - `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:c27a9c0b-->
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
-- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:491f7687-->
+- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:46d9e890-->
 - `protocol.ts` — Types of the TV feed messages, the supported protocol versions and the TV status values. <!--hash:a79bea6a-->
-- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:e9c685f0-->
-- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:24f3d26e-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:dd109ddc-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:272a81f9-->
 - `tv.css` — TV page styles: full screen, no pointer input, the dimmed state and the node glow. <!--hash:97289adc-->
 - `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
 
@@ -1284,7 +1285,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `README.md` — How to run the phone app's tests, rebuild its terminal page, cast to a TV with your own receiver, and (owner only) build and install it on Android and iPhone. <!--hash:7f5f5745-->
 - `app.config.js` — Expo dynamic config: app.json plus the Google Cast plugin and the receiver app id (CAST_APP_ID or cast.json), also exposed to the app as extra. <!--hash:fbb274c3-->
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:3b029b7e-->
-- `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:0b7f73dc-->
+- `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:6a5431a1-->
 - `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
 - `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:6f592be0-->
@@ -1389,8 +1390,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:084217a1-->
 - `relay.test.ts` — Tests the relay's chunked forwarding, switching, revoking, reconnecting and token renewal. <!--hash:7ce0eb81-->
 - `relay.ts` — Holds the TeamAI feed socket for a workflow and forwards it to the TV over the Cast channel in chunks; reports a refused token. <!--hash:bb7235ad-->
-- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:b037f477-->
-- `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay, follows the picked workflow, renews a refused token once and falls back to the relay. <!--hash:c6ff972f-->
+- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, switching, stop, fallback and refused tokens. <!--hash:de9cce45-->
+- `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay, follows the picked workflow, renews a refused token once and falls back to the relay. <!--hash:7dc9a477-->
 
 ## mobile/src/stores/
 
