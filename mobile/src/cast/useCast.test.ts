@@ -165,7 +165,40 @@ test('a session with no TV address tells the TV to take the relay and relays the
   expect(mockLog).toEqual(['issue a', 'open /ws/tv?tv=t1&media=inline']);
   expect(result.casting).toBe(true);
   FakeSocket.all[0].onmessage?.({ data: '{"type":"hello","slug":"a"}' });
+  await flush();
   expect(cast.sent).toHaveLength(2); // the relay message, then the feed message as a chunk
+});
+
+test('messages go to the TV one at a time, in order, and a failed one is logged without stopping the rest', async () => {
+  const cast = fakeSession();
+  const pending: (() => void)[] = [];
+  let inFlight = 0;
+  let most = 0;
+  let calls = 0;
+  cast.channel.sendMessage.mockImplementation(async (m: string) => {
+    const n = ++calls;
+    inFlight++;
+    most = Math.max(most, inFlight);
+    await new Promise<void>((resolve) => pending.push(resolve));
+    inFlight--;
+    if (n === 2) throw new Error('send failed');
+    cast.sent.push(m);
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  await mount();
+  await act(async () => mockSetSession(cast.session));
+  await flush();
+  const big = JSON.stringify({ type: 'snapshot', v: 1, pad: 'x'.repeat(150_000) }); // three chunks
+  FakeSocket.all[0].onmessage?.({ data: big });
+  for (let i = 0; i < 10 && pending.length; i++) {
+    await act(async () => pending.shift()!());
+    await flush();
+  }
+  expect(most).toBe(1);
+  expect(calls).toBe(4); // the relay message, then three chunks
+  expect(cast.sent.map((m) => JSON.parse(m).i ?? 'relay')).toEqual(['relay', 1, 2]);
+  expect(warn).toHaveBeenCalledWith('Cast: a message to the TV was not sent', expect.any(Error));
+  warn.mockRestore();
 });
 
 test('with a TV address the TV is sent there with a token, and nothing is relayed', async () => {

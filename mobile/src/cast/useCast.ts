@@ -36,6 +36,7 @@ class CastLink {
   /** Direct tokens the TV reported refused since the last good one (a renewal or a new workflow). */
   private directRefusals = 0;
   private ended = false;
+  private outbox: Promise<void> = Promise.resolve();
   private relay: Relay;
   private direct: DirectLink;
 
@@ -130,10 +131,17 @@ class CastLink {
     }
   }
 
+  /** One message at a time, in order. A snapshot is a burst of ~60 KB chunks: handed to the Cast SDK all at
+   * once, they never reached the TV. A failed one is logged and the next still goes. */
   private send(json: string) {
     if (this.ended) return;
-    this.channel.sendMessage(json).catch(() => {
-      // the session is going away; its end stops everything
+    this.outbox = this.outbox.then(async () => {
+      if (this.ended) return;
+      try {
+        await this.channel.sendMessage(json);
+      } catch (e) {
+        if (!this.ended) console.warn('Cast: a message to the TV was not sent', e);
+      }
     });
   }
 }
