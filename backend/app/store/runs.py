@@ -445,6 +445,12 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
+    async def clear_notify_phone(self, slug: str) -> None:
+        """Switches the phone off without ever creating a settings row."""
+        await self.db.execute("UPDATE workflow_settings SET notify_phone = 0 WHERE workflow_slug = ?", (slug,))
+        await self.db.commit()
+
+    @_serialized
     async def notify_phone_slugs(self) -> list[str]:
         async with self.db.execute(
             "SELECT workflow_slug FROM workflow_settings WHERE notify_phone = 1 ORDER BY workflow_slug"

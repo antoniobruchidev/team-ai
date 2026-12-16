@@ -65,3 +65,11 @@ async def test_migration_adds_notify_phone_to_old_db(tmp_path):
         assert await s.notify_phone_slugs() == ["wf"]
     finally:
         await s.close()
+
+
+async def test_clear_notify_phone_switches_off_and_never_creates_a_row(store):
+    await store.clear_notify_phone("ghost")
+    assert await store.slug_has_rows("ghost") is False
+    await store.set_notify_phone("wf", True, "owner")
+    await store.clear_notify_phone("wf")
+    assert await store.notify_phone_slugs() == []

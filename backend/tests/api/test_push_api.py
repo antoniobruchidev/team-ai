@@ -54,3 +54,9 @@ def test_push_routes_refuse_operator_token(client):
     assert op.post("/api/push/tokens/remove", json=body).status_code == 403
     assert op.get("/api/push/notify").status_code == 403
     assert op.put("/api/workflows/flow/notify", json={"on": True}).status_code == 403
+
+
+def test_deleting_a_workflow_leaves_no_settings_row_behind(client):
+    save(client, "flow", [], [])
+    assert client.delete("/api/workflows/flow").status_code == 204
+    assert client.portal.call(client.app.state.run_store.slug_has_rows, "flow") is False
