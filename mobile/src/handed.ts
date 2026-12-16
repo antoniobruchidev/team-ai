@@ -167,9 +167,11 @@ export function sizeText(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const CSP =
-  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ` +
-  `img-src data:; font-src data:; base-uri 'none'; form-action 'none'">` +
+/** The policy of a handed page: no script, no network. */
+const HANDED_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+
+const headFor = (policy: string): string =>
+  `<meta http-equiv="Content-Security-Policy" content="${policy}">` +
   `<meta http-equiv="x-dns-prefetch-control" content="off">` +
   `<meta charset="utf-8">` +
   `<meta name="viewport" content="width=device-width, initial-scale=1">`;
@@ -220,10 +222,13 @@ const LEADING_DOCTYPE = /^\uFEFF?[\t\n\f\r ]*<!doctype[^>]*>/i;
  * (link, meta, base, and the frame, object and embed tags) is removed. Whatever opening is left (unterminated, or joined by a removal) becomes
  * text. Nothing then loads from the network and no script runs; the web view's JavaScript switch is the
  * real control for script. */
-export function withCsp(html: string): string {
+export function withPolicy(html: string, policy: string): string {
   const rest = html.replace(LEADING_DOCTYPE, '');
-  return '<!doctype html>' + CSP + withoutTags(rest).replace(OPENING, '&lt;$1');
+  return '<!doctype html>' + headFor(policy) + withoutTags(rest).replace(OPENING, '&lt;$1');
 }
+
+/** A handed page: the policy above. */
+export const withCsp = (html: string): string => withPolicy(html, HANDED_POLICY);
 
 /** One read of a command's state: `seq` numbers it as made, `made` is when. */
 export type StateRead = { seq: number; made: number; state: HandoffState; exit: number | null };

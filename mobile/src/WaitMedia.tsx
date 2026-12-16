@@ -4,16 +4,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { api, authHeaders } from '@/api';
+import { withPolicy } from '@/handed';
 import { cachedSession } from '@/session';
 import { colors } from '@/theme';
-import { isBlobRef, mediaList, type Media } from '@/waitMedia';
+import { allowsNavigation, mustReset, NO_DETECTORS } from '@/webNavigation';
+import { isBlobRef, mediaList, PAGE_CSP, type Media } from '@/waitMedia';
 import type { Wait } from '@/waits';
-
-export const PAGE_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data:";
-
-/** The page's document with the policy first: the page cannot load or send anything outside itself. */
-export const pageDocument = (html: string): string =>
-  `<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">${html}`;
 
 /** A raw node input, or what its blob reference holds; undefined when it cannot be fetched. */
 async function resolve(runId: string, v: unknown): Promise<unknown> {
@@ -105,23 +101,42 @@ function Sound({ url }: { url: string }) {
   );
 }
 
-/** The node's page, alone: no headers, no cookies, no storage, and no navigation after the first load. */
+/** The node's page, alone: no headers, no cookies, no storage, no navigation, no network. Its own script runs. */
 function HtmlPage({ html }: { html: string }) {
-  const loaded = useRef(false);
+  const web = useRef<WebView>(null);
+  // A new key mounts a fresh web view showing the page again.
+  const [key, setKey] = useState(0);
+  const source = useMemo(() => ({ html: withPolicy(html, PAGE_CSP), baseUrl: 'about:blank' }), [html]);
   return (
     <View style={styles.page}>
       <WebView
-        originWhitelist={['about:blank']}
-        source={{ html: pageDocument(html) }}
+        key={key}
+        ref={web}
+        source={source}
         javaScriptEnabled
+        // '*' so every navigation reaches our check: a URL failing the whitelist would be handed to the system.
+        originWhitelist={['*']}
+        onShouldStartLoadWithRequest={(req) => allowsNavigation(req.url)}
+        // A navigation that got through anyway (Android, a late answer above): stop it and show the page again.
+        onNavigationStateChange={(nav) => {
+          if (!mustReset(nav.url)) return;
+          web.current?.stopLoading();
+          setKey((k) => k + 1);
+        }}
+        allowFileAccess={false}
+        allowFileAccessFromFileURLs={false}
+        allowUniversalAccessFromFileURLs={false}
+        thirdPartyCookiesEnabled={false}
+        sharedCookiesEnabled={false}
+        domStorageEnabled={false}
+        cacheEnabled={false}
         incognito
         setSupportMultipleWindows={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        mixedContentMode="never"
+        allowsLinkPreview={false}
+        dataDetectorTypes={NO_DETECTORS}
         nestedScrollEnabled
-        onShouldStartLoadWithRequest={() => {
-          if (loaded.current) return false;
-          loaded.current = true;
-          return true;
-        }}
         style={styles.web}
       />
     </View>

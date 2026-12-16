@@ -31,3 +31,7 @@ export function mediaList(base: string, slug: string, clip: unknown): Media[] {
   const items = Array.isArray(clip) ? clip : [clip];
   return items.map((i) => mediaOf(base, slug, i)).filter((m): m is Media => m !== null);
 }
+
+/** The policy of a Display page: its own script and style run; nothing loads from or goes to the network. */
+export const PAGE_CSP =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data:; form-action 'none'; base-uri 'none'";
