@@ -1,10 +1,11 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CastButton } from 'react-native-google-cast';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCast } from '@/cast/useCast';
+import { canPush, enableNotify, notifyList } from '@/usePush';
 import { useReach } from '@/reach';
 import { superColor } from '@/superColor';
 import { badgeText, followCounts, useCounts } from '@/stores/counts';
@@ -52,6 +53,26 @@ export function TopBar() {
   const { superOpen, toggleSuper } = useUi();
   const unreachable = useReach((s) => s.unreachable);
   const cast = useCast();
+  const [notifyOn, setNotifyOn] = useState<string[]>([]);
+  const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
+  const pushOk = canPush();
+
+  useEffect(() => {
+    if (!listOpen || !pushOk) return;
+    setNotifyNotice(null);
+    notifyList().then(setNotifyOn, () => {});
+  }, [listOpen, pushOk]);
+
+  const toggleNotify = async (workflow: string) => {
+    const want = !notifyOn.includes(workflow);
+    try {
+      const res = await enableNotify(workflow, want);
+      setNotifyNotice(res.notice);
+      setNotifyOn((on) => (res.on ? [...on.filter((s) => s !== workflow), workflow] : on.filter((s) => s !== workflow)));
+    } catch (e) {
+      setNotifyNotice(e instanceof Error ? e.message : 'Could not change notifications');
+    }
+  };
 
   // Only while the home screen is shown: under Proposals, Tickets, Files or a command it polls nothing.
   useFocusEffect(
@@ -127,6 +148,11 @@ export function TopBar() {
       <Modal transparent animationType="fade" visible={listOpen} onRequestClose={() => setListOpen(false)}>
         <Pressable style={styles.backdrop} accessibilityLabel="Close the workflow list" onPress={() => setListOpen(false)}>
           <View style={[styles.sheet, { marginTop: insets.top + 56 }]}>
+            {!!notifyNotice && (
+              <Text style={styles.notice} accessibilityRole="alert">
+                {notifyNotice}
+              </Text>
+            )}
             <FlatList
               data={list}
               keyExtractor={(w) => w.slug}
@@ -146,6 +172,22 @@ export function TopBar() {
                     {item.name}
                   </Text>
                   {item.waiting_for_you && <Text style={styles.waitingMark}>waiting for you</Text>}
+                  {pushOk && (
+                    <Pressable
+                      accessibilityRole="switch"
+                      accessibilityLabel={`Notify me for ${item.name}`}
+                      accessibilityState={{ checked: notifyOn.includes(item.slug) }}
+                      onPress={() => void toggleNotify(item.slug)}
+                      hitSlop={6}
+                      style={styles.bell}
+                    >
+                      <MaterialCommunityIcons
+                        name={notifyOn.includes(item.slug) ? 'bell' : 'bell-outline'}
+                        size={22}
+                        color={notifyOn.includes(item.slug) ? colors.accent : colors.muted}
+                      />
+                    </Pressable>
+                  )}
                 </Pressable>
               )}
             />
@@ -206,4 +248,6 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   empty: { color: colors.muted, padding: 16 },
+  notice: { color: colors.superAmber, fontSize: 13, paddingHorizontal: 16, paddingTop: 10 },
+  bell: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
 });

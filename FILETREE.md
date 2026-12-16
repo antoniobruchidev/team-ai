@@ -1387,6 +1387,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
 - `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:b2f2baf5-->
 - `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:10f740f0-->
+- `push.test.ts` — Tests for push.ts. <!--hash:c92a9e1c-->
+- `push.ts` — Pure push-notification rules: project id, availability, tap target, when to hide a notification. <!--hash:0c7941a3-->
 - `reach.ts` — Store saying whether TeamAI answered the last request: set by the API client on network failures and timeouts, cleared by any answer. <!--hash:9ba22121-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
@@ -1412,6 +1414,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlock.ts` — Holds the shell unlock: ensure with a reason, submit password, cancel, lapsed, lock, refusal sentences, sheet text; zustand store useUnlock. <!--hash:93c4bc2d-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
+- `usePush.ts` — Registers the Expo push token, sets the handler and Android channel, opens the card on a tap, per-workflow notify switch. <!--hash:5f69953f-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:3779d340-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:91621f0c-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:739a3783-->

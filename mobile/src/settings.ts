@@ -8,9 +8,18 @@ export const ATTRIBUTION_URL = 'https://antoniobruchi.dev';
 
 export const SIGN_OUT_QUESTION = 'Sign out of this server?';
 
-/** Sign-out: the unlock is ended on the server first (`lock` clears it here even when that call fails),
- * then the session is forgotten. */
-export async function signOut(deps: { lock: () => Promise<void>; clear: () => Promise<void> }): Promise<void> {
+/** Sign-out: this phone's push token is dropped first, then the unlock is ended on the server (`lock` clears
+ * it here even when that call fails), then the session is forgotten. A failure of the first two does not stop the rest. */
+export async function signOut(deps: {
+  removeToken: () => Promise<void>;
+  lock: () => Promise<void>;
+  clear: () => Promise<void>;
+}): Promise<void> {
+  try {
+    await deps.removeToken();
+  } catch {
+    // the token goes stale on the server and its next push is dropped
+  }
   try {
     await deps.lock();
   } catch {

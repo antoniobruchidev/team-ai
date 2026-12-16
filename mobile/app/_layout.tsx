@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '@/api';
 import { gateAfter, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
+import { usePush } from '@/usePush';
 import { UnlockSheet } from '@/UnlockSheet';
 import { resetStores } from '@/stores/reset';
 import { useWaitsPoll } from '@/stores/waits';
@@ -44,6 +45,7 @@ export default function RootLayout() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
   useWaitsPoll(route === 'app');
+  usePush(route === 'app');
   // The main screen has its own strip and the card; sign-in and waiting are not app screens.
   const strip = route === 'app' && pathname !== '/' && pathname !== '/sign-in' && pathname !== '/waiting';
 
