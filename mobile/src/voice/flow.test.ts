@@ -65,6 +65,7 @@ function setup(over: Partial<FlowDeps> = {}) {
       timers.push(t);
       return () => void (t.live = false);
     },
+    toCard: jest.fn(),
     failed: jest.fn(),
     ...over,
   };
@@ -598,4 +599,20 @@ describe('voiceMessage without an answer', () => {
   it('keeps a recording failure as its own sentence', () => {
     expect(voiceMessage(new Error('the recorder stopped'), 'record')).toBe('The recorder stopped');
   });
+});
+
+test('a review for the card goes to toCard and nothing is posted', async () => {
+  const { flow, deps, posts } = setup();
+  const card: Target = { kind: 'answer' };
+  flow.tap(card);
+  await flush();
+  flow.tap(card);
+  await flush();
+  expect(flow.get()).toEqual({ kind: 'review', target: card, text: 'hello from the machine' });
+  flow.send();
+  await flush();
+  expect(deps.toCard).toHaveBeenCalledWith('hello from the machine');
+  expect(posts).toEqual([]);
+  expect(deps.post).not.toHaveBeenCalled();
+  expect(flow.get()).toEqual({ kind: 'idle', notice: null });
 });

@@ -41,16 +41,20 @@ describe('dogsSwitch', () => {
 });
 
 describe('voiceTarget', () => {
+  it('types into the card while a text or json wait is up, whatever else is open', () => {
+    expect(voiceTarget({ superOpen: true, running: true, slug: 'wf', answering: true })).toEqual({ kind: 'answer' });
+    expect(voiceTarget({ superOpen: false, running: false, slug: null, answering: true })).toEqual({ kind: 'answer' });
+  });
   it('is the super-operator while the pane is open and it runs', () => {
-    expect(voiceTarget({ superOpen: true, running: true, slug: 'a' })).toEqual({ kind: 'super' });
-    expect(voiceTarget({ superOpen: true, running: true, slug: null })).toEqual({ kind: 'super' });
+    expect(voiceTarget({ superOpen: true, running: true, slug: 'a', answering: false })).toEqual({ kind: 'super' });
+    expect(voiceTarget({ superOpen: true, running: true, slug: null, answering: false })).toEqual({ kind: 'super' });
   });
   it('is none while the pane is open and the super-operator is stopped', () => {
-    expect(voiceTarget({ superOpen: true, running: false, slug: 'a' })).toBeNull();
+    expect(voiceTarget({ superOpen: true, running: false, slug: 'a', answering: false })).toBeNull();
   });
   it('is the chosen workflow otherwise, or none, whether or not the super-operator runs', () => {
-    expect(voiceTarget({ superOpen: false, running: false, slug: 'a' })).toEqual({ kind: 'operator', slug: 'a' });
-    expect(voiceTarget({ superOpen: false, running: true, slug: null })).toBeNull();
+    expect(voiceTarget({ superOpen: false, running: false, slug: 'a', answering: false })).toEqual({ kind: 'operator', slug: 'a' });
+    expect(voiceTarget({ superOpen: false, running: true, slug: null, answering: false })).toBeNull();
   });
 });
 
