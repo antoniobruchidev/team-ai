@@ -41,6 +41,7 @@ it('waitKey differs across iterations of one node', () => {
 it('parseJsonAnswer accepts JSON and refuses the rest', () => {
   expect(parseJsonAnswer('{"a":1}')).toEqual({ ok: true, value: { a: 1 } });
   expect(parseJsonAnswer('{a:1}')).toEqual({ ok: false, message: "That isn't valid JSON." });
+  for (const t of ['[1]', 'null', '3', '"a"']) expect(parseJsonAnswer(t)).toEqual({ ok: false, message: "That isn't a JSON object." });
 });
 
 it('stripText names the kind and the node', () => {

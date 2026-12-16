@@ -220,8 +220,8 @@ const LEADING_DOCTYPE = /^\uFEFF?[\t\n\f\r ]*<!doctype[^>]*>/i;
  * page ever comes before them, so the parser always puts our policy in the head; only a doctype at the
  * very start is dropped (ours replaces it), anything else is kept where it is. Every opening in OPENING
  * (link, meta, base, and the frame, object and embed tags) is removed. Whatever opening is left (unterminated, or joined by a removal) becomes
- * text. Nothing then loads from the network and no script runs; the web view's JavaScript switch is the
- * real control for script. */
+ * text. Nothing then loads from the network. The handed policy runs no script; for a policy that allows
+ * script, the caller's policy decides, and the web view's JavaScript switch is the real control. */
 export function withPolicy(html: string, policy: string): string {
   const rest = html.replace(LEADING_DOCTYPE, '');
   return '<!doctype html>' + headFor(policy) + withoutTags(rest).replace(OPENING, '&lt;$1');

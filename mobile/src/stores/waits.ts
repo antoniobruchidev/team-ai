@@ -116,7 +116,7 @@ export const useWaits = create<WaitsState>((set, get) => {
       let outcome: 'sent' | 'gone' | 'error' = 'sent';
       let failure: unknown = null;
       try {
-        await api(`/api/runs/${encodeURIComponent(w.run_id)}/input`, { method: 'POST', json: { node_id: w.node_id, value } });
+        await api(`/api/runs/${encodeURIComponent(w.run_id)}/input`, { method: 'POST', json: { node_id: w.node_id, value, ...(w.iteration !== null ? { iteration: w.iteration } : {}) } });
       } catch (e) {
         failure = e;
         outcome = answerOutcome(e instanceof ApiError ? e.status : 0);

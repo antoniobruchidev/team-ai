@@ -24,7 +24,7 @@ async function resolve(runId: string, v: unknown): Promise<unknown> {
 
 /** A waiting Display's clip, then `children` (its text), then its page. The card is keyed by the wait, so each reference is resolved once per wait. */
 export function WaitDisplay({ wait, slug, children }: { wait: Wait; slug: string | null; children?: React.ReactNode }) {
-  const [shown, setShown] = useState<{ media: Media[]; html: string | null }>({ media: [], html: null });
+  const [shown, setShown] = useState<{ media: Media[]; headers: Record<string, string>; html: string | null }>({ media: [], headers: {}, html: null });
   useEffect(() => {
     let live = true;
     const d = wait.display;
@@ -33,8 +33,16 @@ export function WaitDisplay({ wait, slug, children }: { wait: Wait; slug: string
       const [clip, html] = await Promise.all([resolve(wait.run_id, d.clip), resolve(wait.run_id, d.html)]);
       const session = cachedSession();
       if (!live) return;
+      // The headers are taken once, here; a missing session just means no media.
+      let headers: Record<string, string> = {};
+      try {
+        headers = authHeaders();
+      } catch {
+        headers = {};
+      }
       setShown({
         media: session && clip !== undefined && clip !== null ? mediaList(session.base, slug, clip) : [],
+        headers,
         html: typeof html === 'string' && html ? html : null,
       });
     })();
@@ -47,7 +55,7 @@ export function WaitDisplay({ wait, slug, children }: { wait: Wait; slug: string
   return (
     <>
       {shown.media.map((m, i) => (
-        <MediaItem key={`${i}:${m.url}`} media={m} />
+        <MediaItem key={`${i}:${m.url}`} media={m} headers={shown.headers} />
       ))}
       {children}
       {shown.html !== null && <HtmlPage html={shown.html} />}
@@ -55,18 +63,18 @@ export function WaitDisplay({ wait, slug, children }: { wait: Wait; slug: string
   );
 }
 
-function MediaItem({ media }: { media: Media }) {
-  if (media.kind === 'image') return <Photo url={media.url} />;
-  if (media.kind === 'video') return <Clip url={media.url} />;
-  return <Sound url={media.url} />;
+function MediaItem({ media, headers }: { media: Media; headers: Record<string, string> }) {
+  if (media.kind === 'image') return <Photo url={media.url} headers={headers} />;
+  if (media.kind === 'video') return <Clip url={media.url} headers={headers} />;
+  return <Sound url={media.url} headers={headers} />;
 }
 
-function Photo({ url }: { url: string }) {
+function Photo({ url, headers }: { url: string; headers: Record<string, string> }) {
   const [failed, setFailed] = useState(false);
   if (failed) return null;
   return (
     <Image
-      source={{ uri: url, headers: authHeaders() }}
+      source={{ uri: url, headers }}
       style={styles.image}
       resizeMode="contain"
       onError={() => setFailed(true)}
@@ -75,14 +83,14 @@ function Photo({ url }: { url: string }) {
   );
 }
 
-function Clip({ url }: { url: string }) {
-  const source = useMemo(() => ({ uri: url, headers: authHeaders() }), [url]);
+function Clip({ url, headers }: { url: string; headers: Record<string, string> }) {
+  const source = useMemo(() => ({ uri: url, headers }), [url, headers]);
   const player = useVideoPlayer(source);
   return <VideoView player={player} style={styles.video} nativeControls contentFit="contain" />;
 }
 
-function Sound({ url }: { url: string }) {
-  const source = useMemo(() => ({ uri: url, headers: authHeaders() }), [url]);
+function Sound({ url, headers }: { url: string; headers: Record<string, string> }) {
+  const source = useMemo(() => ({ uri: url, headers }), [url, headers]);
   const player = useAudioPlayer(source);
   const [playing, setPlaying] = useState(false);
   return (

@@ -65,3 +65,14 @@ def test_answer_after_answered_is_409(client):
     url = f"/api/runs/{run['id']}/input"
     assert client.post(url, json={"node_id": "one", "value": "a"}).status_code == 202
     assert client.post(url, json={"node_id": "one", "value": "b"}).status_code == 409
+
+
+def test_answer_naming_another_iteration_is_409(client):
+    _two_asks(client)
+    run = start(client, "twice")
+    wait_event(client, run["id"], "node_waiting_input")
+    url = f"/api/runs/{run['id']}/input"
+    [w] = client.get("/api/workflows/twice/waits").json()["waits"]
+    stale = (w["iteration"] or 0) + 1
+    assert client.post(url, json={"node_id": "one", "value": "a", "iteration": stale}).status_code == 409
+    assert client.post(url, json={"node_id": "one", "value": "a", "iteration": w["iteration"]}).status_code == 202

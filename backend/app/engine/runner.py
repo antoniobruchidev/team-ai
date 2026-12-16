@@ -1055,10 +1055,12 @@ class RunManager:
         live.scheduler.step()
 
     async def provide_input(
-        self, run_id: str, node_id: str, value: Any, *, by: str = "owner", message_id: int | None = None
+        self, run_id: str, node_id: str, value: Any, *, by: str = "owner", message_id: int | None = None,
+        iteration: int | None = None,
     ) -> None:
-        """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
-        self._get(run_id).scheduler.provide_input(node_id, value, by, message_id)
+        """Raises RunNotLive, or KeyError when nothing is waiting on node_id (or, given `iteration`,
+        when the open wait is another iteration's)."""
+        self._get(run_id).scheduler.provide_input(node_id, value, by, message_id, iteration)
 
     async def decide_write(
         self, run_id: str, approval_id: int, approved: bool, reason: str | None, via: str

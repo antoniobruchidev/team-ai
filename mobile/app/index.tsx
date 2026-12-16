@@ -1,4 +1,5 @@
-import { useIsFocused } from 'expo-router';
+import { useFocusEffect, useIsFocused } from 'expo-router';
+import { useCallback } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OperatorPane } from '@/OperatorPane';
@@ -29,6 +30,8 @@ export default function Index() {
   // The panes' terminals and the Operator's poll run only while this screen is shown. The review sheet
   // stays: a heard text waiting for Send survives a visit to another screen.
   const focused = useIsFocused();
+  // Coming back to this screen any way brings a waiting card up; staying here keeps Aside.
+  useFocusEffect(useCallback(() => useWaits.getState().reveal(), []));
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg, paddingBottom: insets.bottom }}>
       <TopBar />

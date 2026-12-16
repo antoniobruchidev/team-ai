@@ -51,11 +51,14 @@ export function buttonsOf(w: Wait): string[] {
 }
 
 export function parseJsonAnswer(text: string): { ok: true; value: unknown } | { ok: false; message: string } {
+  let value: unknown;
   try {
-    return { ok: true, value: JSON.parse(text) };
+    value = JSON.parse(text);
   } catch {
     return { ok: false, message: "That isn't valid JSON." };
   }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false, message: "That isn't a JSON object." };
+  return { ok: true, value };
 }
 
 export const stripText = (w: Wait): string => `${kindLabel(w)} waiting: ${w.name}`;

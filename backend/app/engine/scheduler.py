@@ -402,9 +402,15 @@ class Scheduler:
         return (self._types[node_id], self._configs[node_id], self._in_ports[node_id], wired, held,
                 set(self._required[node_id]), self._iterations[node_id])
 
-    def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:
-        """`by` and `message_id` are recorded on the node_input_received event."""
+    def provide_input(
+        self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None,
+        iteration: int | None = None,
+    ) -> None:
+        """`by` and `message_id` are recorded on the node_input_received event. A given `iteration`
+        must be the open wait's: an answer meant for an earlier wait is refused (KeyError)."""
         fut = self._waiting[node_id]  # KeyError if nothing is waiting on node_id
+        if iteration is not None and self._wait_info[node_id][1] != iteration:
+            raise KeyError(node_id)
         if not fut.done():
             self._answered_by[node_id] = {"by": by, **({"message_id": message_id} if message_id is not None else {})}
             fut.set_result(value)

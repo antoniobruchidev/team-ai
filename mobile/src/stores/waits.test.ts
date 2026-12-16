@@ -89,6 +89,16 @@ it('test answer posts node_id and value to the run\'s input route', async () => 
   expect(s.draft).toBe('');
 });
 
+it('test answer carries the wait\'s iteration', async () => {
+  served = [wait({ iteration: 2 })];
+  await useWaits.getState().poll();
+  await answerShown('x');
+  expect(mockApi).toHaveBeenLastCalledWith('/api/runs/r1/input', {
+    method: 'POST',
+    json: { node_id: 'n1', value: 'x', iteration: 2 },
+  });
+});
+
 it('test answer while sending posts once', async () => {
   served = [wait()];
   await useWaits.getState().poll();

@@ -17,7 +17,12 @@ export function WaitCard() {
 
 function Card({ wait }: { wait: Wait }) {
   const kind = cardKind(wait);
-  const { sending, error, draft, answer: answerAny, setAside, setDraft } = useWaits();
+  const sending = useWaits((s) => s.sending);
+  const error = useWaits((s) => s.error);
+  const draft = useWaits((s) => s.draft);
+  const answerAny = useWaits((s) => s.answer);
+  const setAside = useWaits((s) => s.setAside);
+  const setDraft = useWaits((s) => s.setDraft);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const slug = useWaits((s) => s.slug);
   const label = kindLabel(wait);
@@ -58,7 +63,7 @@ function Card({ wait }: { wait: Wait }) {
         {!!jsonError && <Text style={styles.error}>{jsonError}</Text>}
       </>
     );
-    footer = <Button text="Send" onPress={sendDraft} disabled={sending} />;
+    footer = <Button text="Send" onPress={sendDraft} disabled={sending || (kind === 'text' && !draft.trim())} />;
   } else if (kind === 'boolean') {
     body = !!wait.prompt && <Text style={styles.prompt}>{wait.prompt}</Text>;
     footer = (

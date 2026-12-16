@@ -24,7 +24,7 @@ When a node in the chosen workflow is waiting for you (a Human input for text, J
 
 - **Human input**: type the answer, or use the record button (below). A JSON answer is checked before it is sent.
 - **Picker**: one tap on a choice sends it.
-- **Display**: images, audio and video from Storage show above the markdown, then the node's HTML page, which is sealed off: it has no network and cannot reach TeamAI. The buttons are at the bottom.
+- **Display**: images, audio and video from Storage show above the markdown, then the node's HTML page, which is sealed off: it cannot reach TeamAI or load anything from the internet, and its links and forms are blocked. The buttons are at the bottom.
 
 If several nodes wait, the oldest comes first. `Aside` hides the card. An amber strip above the record button, "<Kind> waiting: <name>", brings it back. On the other screens (Settings, Proposals, Files, Tickets and so on) nothing is covered: the strip shows at the bottom, and a tap goes back to the main screen with the card.
 
