@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { keyboardBehavior } from '@/keyboardBehavior';
 import { Markdown } from '@/Markdown';
 import { MONO } from '@/mono';
 import { current, useWaits } from '@/stores/waits';
@@ -15,9 +16,11 @@ export function WaitCard() {
 
 function Card({ wait }: { wait: Wait }) {
   const kind = cardKind(wait);
-  const { sending, error, draft, answer, setAside, setDraft } = useWaits();
+  const { sending, error, draft, answer: answerAny, setAside, setDraft } = useWaits();
   const [jsonError, setJsonError] = useState<string | null>(null);
   const label = kindLabel(wait);
+  // Answers only the wait drawn here: if a poll put another in its place meanwhile, nothing is sent.
+  const answer = (value: unknown) => answerAny(value, waitKey(wait));
 
   const sendDraft = () => {
     if (kind === 'json') {
@@ -97,7 +100,7 @@ function Card({ wait }: { wait: Wait }) {
   }
 
   return (
-    <View style={styles.card}>
+    <KeyboardAvoidingView style={styles.card} behavior={keyboardBehavior(Platform.OS)}>
       <View style={styles.header}>
         <Text style={[styles.tag, { backgroundColor: label === 'Human input' ? colors.superAmber : colors.superGreen }]}>{label}</Text>
         <Text style={styles.name} numberOfLines={1}>
@@ -107,7 +110,12 @@ function Card({ wait }: { wait: Wait }) {
           <Text style={styles.aside}>Aside ↓</Text>
         </Pressable>
       </View>
-      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+      >
         {body}
       </ScrollView>
       {!!error && (
@@ -116,7 +124,7 @@ function Card({ wait }: { wait: Wait }) {
         </Text>
       )}
       {footer && <View style={styles.footer}>{footer}</View>}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

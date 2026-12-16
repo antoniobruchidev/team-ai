@@ -26,7 +26,8 @@ interface WaitsState {
   /** The text typed for the current wait. */
   draft: string;
   poll: () => Promise<void>;
-  answer: (value: unknown) => Promise<void>;
+  /** Answers the current wait, only when its key is `key` (the wait the card showed). */
+  answer: (value: unknown, key: string) => Promise<void>;
   setAside: (aside: boolean) => void;
   reveal: () => void;
   setDraft: (text: string) => void;
@@ -104,12 +105,12 @@ export const useWaits = create<WaitsState>((set, get) => {
       lastKeys = keys;
       show(waits, fresh ? { aside: false } : {});
     },
-    answer: async (value) => {
+    answer: async (value, key) => {
       const s = get();
       const w = current(s);
-      if (!w || s.sending) return;
+      // Another wait took the shown one's place (answered elsewhere): the new card stays, nothing is sent.
+      if (!w || s.sending || waitKey(w) !== key) return;
       const slug = s.slug;
-      const key = waitKey(w);
       const session = sameGeneration();
       set({ sending: true, error: null });
       let outcome: 'sent' | 'gone' | 'error' = 'sent';

@@ -1,5 +1,6 @@
 import { api, ApiError } from '@/api';
 import type { Wait } from '@/waits';
+import { waitKey } from '@/waits';
 import { current, useWaits } from './waits';
 import { useWorkflows } from './workflows';
 
@@ -22,6 +23,12 @@ const wait = (over: Partial<Wait> = {}): Wait => ({
 });
 
 let served: Wait[];
+
+/** Answers the wait the card shows now, as the card does. */
+const answerShown = (value: unknown) => {
+  const w = current(useWaits.getState());
+  return useWaits.getState().answer(value, w ? waitKey(w) : '');
+};
 
 beforeEach(() => {
   served = [];
@@ -74,7 +81,7 @@ it('test answer posts node_id and value to the run\'s input route', async () => 
   served = [wait({ run_id: 'run 1' })];
   await useWaits.getState().poll();
   useWaits.getState().setDraft('hello');
-  await useWaits.getState().answer('hello');
+  await answerShown('hello');
   expect(mockApi).toHaveBeenLastCalledWith('/api/runs/run%201/input', { method: 'POST', json: { node_id: 'n1', value: 'hello' } });
   const s = useWaits.getState();
   expect(s.waits).toEqual([]);
@@ -86,8 +93,8 @@ it('test answer while sending posts once', async () => {
   served = [wait()];
   await useWaits.getState().poll();
   mockApi.mockClear();
-  const one = useWaits.getState().answer(true);
-  const two = useWaits.getState().answer(true);
+  const one = answerShown(true);
+  const two = answerShown(true);
   await Promise.all([one, two]);
   expect(mockApi).toHaveBeenCalledTimes(1);
 });
@@ -96,7 +103,7 @@ it('test 409 drops the wait and sets Already answered', async () => {
   served = [wait(), wait({ node_id: 'n2', since: 2 })];
   await useWaits.getState().poll();
   mockApi.mockRejectedValueOnce(new ApiError(409, null, 'not waiting'));
-  await useWaits.getState().answer('x');
+  await answerShown('x');
   const s = useWaits.getState();
   expect(s.notice).toBe('Already answered');
   expect(s.waits.map((w) => w.node_id)).toEqual(['n2']);
@@ -108,7 +115,7 @@ it('the notice clears after 3 s', async () => {
     served = [wait()];
     await useWaits.getState().poll();
     mockApi.mockRejectedValueOnce(new ApiError(404, null, 'gone'));
-    await useWaits.getState().answer('x');
+    await answerShown('x');
     expect(useWaits.getState().notice).toBe('Already answered');
     jest.advanceTimersByTime(2_999);
     expect(useWaits.getState().notice).toBe('Already answered');
@@ -123,7 +130,7 @@ it('a failure other than gone keeps the wait and shows the error', async () => {
   served = [wait()];
   await useWaits.getState().poll();
   mockApi.mockRejectedValueOnce(new ApiError(500, null, 'boom'));
-  await useWaits.getState().answer('x');
+  await answerShown('x');
   const s = useWaits.getState();
   expect(s.waits).toHaveLength(1);
   expect(s.error).toBe('boom');
@@ -143,7 +150,7 @@ it('test a poll answer for the previous slug is dropped', async () => {
 it('test the same node at the next iteration shows again after it was answered', async () => {
   served = [wait({ iteration: 1 })];
   await useWaits.getState().poll();
-  await useWaits.getState().answer('first');
+  await answerShown('first');
   expect(useWaits.getState().waits).toEqual([]);
   // The server has not dropped it yet: it stays hidden.
   await useWaits.getState().poll();
@@ -167,4 +174,18 @@ it('the draft resets when the current wait changes', async () => {
   served = [wait({ node_id: 'n0', since: 0 }), wait()];
   await useWaits.getState().poll();
   expect(useWaits.getState().draft).toBe('');
+});
+
+it('test an answer for a wait no longer shown posts nothing', async () => {
+  served = [wait({ node_id: 'a' })];
+  await useWaits.getState().poll();
+  const shownKey = waitKey(current(useWaits.getState())!);
+  // A was answered on the desktop; B takes its place before the tap lands.
+  served = [wait({ node_id: 'b', since: 2 })];
+  await useWaits.getState().poll();
+  mockApi.mockClear();
+  await useWaits.getState().answer('for a', shownKey);
+  expect(mockApi).not.toHaveBeenCalled();
+  expect(current(useWaits.getState())?.node_id).toBe('b');
+  expect(useWaits.getState().sending).toBe(false);
 });
