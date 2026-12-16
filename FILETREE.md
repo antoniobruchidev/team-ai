@@ -194,6 +194,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `package_health.py` — Receives signed failure and heartbeat posts from deployed packages. <!--hash:cc5dcf03-->
 - `packages.py` — Package API for building packages and creating, listing and deleting deployed package instances. <!--hash:16c50037-->
 - `proposals.py` — Approval API for pending proposals covering code, nodes, deploys, limits and other changes. <!--hash:66e87b2b-->
+- `push.py` — Owner-only routes that store and remove Expo push tokens and switch a workflow's phone notifications on or off. <!--hash:9a69c949-->
 - `runs.py` — Run API that starts, inspects, feeds inputs to and controls workflow runs. <!--hash:51a98378-->
 - `secrets.py` — Owner-only secrets API that lists secret names and writes values, never returning them. <!--hash:ef9e26c1-->
 - `settings_models.py` — Owner-only Settings API for model providers, model prices and their key files. <!--hash:8df377bd-->
@@ -533,6 +534,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_packages_api.py` — Tests building and downloading workflow packages, including operator scoping and monitor-mode refusal. <!--hash:8ef1f33b-->
 - `test_picker_api.py` — Tests that the picker accepts only a choice that was shown and emits its value. <!--hash:7aba2838-->
 - `test_proposals_api.py` — Tests proposal approval, including not publishing a second version after a backend restart mid-approval. <!--hash:1a22a525-->
+- `test_push_api.py` — Tests the push token and notify routes, the delete-turns-it-off rule and the refusal of operator tokens. <!--hash:1f590558-->
 - `test_rename_api.py` — Tests renaming a workflow, including moving its storage folder and warning on failed moves. <!--hash:4866019d-->
 - `test_reply_api.py` — Tests the reply route that delivers owner replies to an Operator, with access and length limits. <!--hash:5dae968f-->
 - `test_run_history.py` — Tests paged run history for a workflow, newest first, with limit bounds. <!--hash:5a1b7071-->
@@ -838,6 +840,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_incidents.py` — Tests the incident store: one live incident per workflow, attempt counting and fix-pending state. <!--hash:6abadf2e-->
 - `test_node_tests_store.py` — Tests the store for node test records, covering status updates, open counts and reached-host results. <!--hash:fd997db0-->
 - `test_operator_settings.py` — Tests per-workflow Operator settings defaults, mode changes and the migration of an older database. <!--hash:fd4e0e54-->
+- `test_push_store.py` — Tests the run store's push tokens and notify_phone switch, including rename and the old-database migration. <!--hash:f5b14433-->
 - `test_runs.py` — Tests the run store: creating runs, reading run snapshots and recording run events. <!--hash:d86a5675-->
 - `test_runs_operator.py` — Tests the run store's Operator-related records such as sessions and wake-related run data. <!--hash:880d5d11-->
 - `test_secrets.py` — Tests the secret store: owner-only file permissions, set, get and delete, and rejection of bad names. <!--hash:e359dde0-->

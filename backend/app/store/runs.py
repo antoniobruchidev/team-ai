@@ -74,7 +74,11 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
     operator_agent TEXT NOT NULL DEFAULT 'claude_code',
     operator_model TEXT NOT NULL DEFAULT '',
     operator_cap_usd REAL DEFAULT 5.0,
+    notify_phone INTEGER NOT NULL DEFAULT 0,
     updated_at REAL, updated_by TEXT
+);
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token TEXT PRIMARY KEY, device TEXT, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS operator_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, pid INTEGER,
@@ -327,7 +331,8 @@ class RunStore:
         for column, ddl in (("operator_agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
                             ("operator_model", "TEXT NOT NULL DEFAULT ''"),
                             ("operator_cap_usd", "REAL DEFAULT 5.0"),
-                            ("budget_usd", "REAL"), ("ceiling_usd", "REAL")):
+                            ("budget_usd", "REAL"), ("ceiling_usd", "REAL"),
+                            ("notify_phone", "INTEGER NOT NULL DEFAULT 0")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
@@ -414,18 +419,64 @@ class RunStore:
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
             "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd,"
-            " budget_usd, ceiling_usd FROM workflow_settings WHERE workflow_slug = ?",
+            " budget_usd, ceiling_usd, notify_phone FROM workflow_settings WHERE workflow_slug = ?",
             (slug,),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
             return {"operator_mode": "edit", "wake_on_run_end": True,
                     "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0,
-                    "budget_usd": None, "ceiling_usd": None}
+                    "budget_usd": None, "ceiling_usd": None, "notify_phone": False}
         return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
                 "operator_agent": row["operator_agent"], "operator_model": row["operator_model"],
                 "operator_cap_usd": row["operator_cap_usd"],
-                "budget_usd": row["budget_usd"], "ceiling_usd": row["ceiling_usd"]}
+                "budget_usd": row["budget_usd"], "ceiling_usd": row["ceiling_usd"],
+                "notify_phone": bool(row["notify_phone"])}
+
+    @_serialized
+    async def set_notify_phone(self, slug: str, on: bool, by: str) -> None:
+        await self.db.execute(
+            "INSERT INTO workflow_settings (workflow_slug, notify_phone, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            " notify_phone = excluded.notify_phone, updated_at = excluded.updated_at,"
+            " updated_by = excluded.updated_by",
+            (slug, int(on), time.time(), by),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def notify_phone_slugs(self) -> list[str]:
+        async with self.db.execute(
+            "SELECT workflow_slug FROM workflow_settings WHERE notify_phone = 1 ORDER BY workflow_slug"
+        ) as cur:
+            return [row["workflow_slug"] for row in await cur.fetchall()]
+
+    @_serialized
+    async def push_token_add(self, token: str, device: str | None) -> None:
+        await self.db.execute(
+            "INSERT INTO push_tokens (token, device, created_at) VALUES (?, ?, ?)"
+            " ON CONFLICT(token) DO UPDATE SET device = excluded.device",
+            (token, device, time.time()),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def push_token_remove(self, token: str) -> None:
+        await self.db.execute("DELETE FROM push_tokens WHERE token = ?", (token,))
+        await self.db.commit()
+
+    @_serialized
+    async def push_tokens(self) -> list[dict]:
+        async with self.db.execute("SELECT token, device, created_at FROM push_tokens ORDER BY created_at") as cur:
+            return [{"token": r["token"], "device": r["device"], "created_at": r["created_at"]}
+                    for r in await cur.fetchall()]
+
+    @_serialized
+    async def push_tokens_remove(self, tokens: list[str]) -> None:
+        if not tokens:
+            return
+        await self.db.executemany("DELETE FROM push_tokens WHERE token = ?", [(t,) for t in tokens])
+        await self.db.commit()
 
     @_serialized
     async def set_limits(self, slug: str, budget_usd: float | None, ceiling_usd: float | None,

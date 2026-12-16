@@ -290,6 +290,7 @@ async def delete_workflow(slug: str, request: Request) -> Response:
         except FileNotFoundError:
             raise HTTPException(404, "workflow not found")
         state.tv_tokens.revoke_slug(slug)  # a later workflow under this slug is not the one cast
+        await state.run_store.set_notify_phone(slug, False, "owner")  # nor does it inherit the phone switch
     async with state.webhooks_lock:
         for name in await state.run_store.webhooks_delete_workflow(slug):
             state.webhook_secrets.delete(name)
