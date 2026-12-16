@@ -1,4 +1,4 @@
-import { projectId, pushAvailable, shouldShow, tapTarget } from './push';
+import { firstTime, projectId, pushAvailable, shouldShow, tapTarget } from './push';
 
 describe('projectId', () => {
   it('reads extra.eas.projectId', () => {
@@ -32,5 +32,14 @@ describe('shouldShow', () => {
     expect(shouldShow({ slug: 'wf' }, true, 'wf')).toBe(false);
     expect(shouldShow({ slug: 'wf' }, false, 'wf')).toBe(true);
     expect(shouldShow({ slug: 'other' }, true, 'wf')).toBe(true);
+  });
+});
+
+describe('firstTime', () => {
+  it('is true once per id', () => {
+    const seen = new Set<string>();
+    expect(firstTime(seen, 'a')).toBe(true);
+    expect(firstTime(seen, 'a')).toBe(false);
+    expect(firstTime(seen, 'b')).toBe(true);
   });
 });

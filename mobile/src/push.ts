@@ -28,3 +28,10 @@ export function shouldShow(data: unknown, appActive: boolean, pickedSlug: string
 }
 
 export const NOTIFICATIONS_OFF = "Notifications are off for TeamAI in the phone's settings.";
+
+/** True the first time a notification id is seen in `handled` (which it then records): a tap is acted on once. */
+export function firstTime(handled: Set<string>, id: string): boolean {
+  if (handled.has(id)) return false;
+  handled.add(id);
+  return true;
+}

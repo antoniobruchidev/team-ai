@@ -4,12 +4,14 @@ import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 import { api } from '@/api';
-import { NOTIFICATIONS_OFF, projectId, pushAvailable, shouldShow, tapTarget } from '@/push';
+import { NOTIFICATIONS_OFF, firstTime, projectId, pushAvailable, shouldShow, tapTarget } from '@/push';
 import { useWaits } from '@/stores/waits';
 import { useWorkflows } from '@/stores/workflows';
 
 /** The Expo push token registered with TeamAI in this session: what sign-out takes back. */
 let registered: string | null = null;
+/** Notification ids already acted on: a tap is never replayed. */
+const handled = new Set<string>();
 
 const extra = () => Constants.expoConfig?.extra;
 export const canPush = (): boolean => pushAvailable(extra(), Platform.OS);
@@ -29,9 +31,14 @@ async function granted(): Promise<boolean> {
 
 /** Takes this session's token back from TeamAI (sign-out). Nothing to do when none was registered. */
 export async function removeToken(): Promise<void> {
-  const token = registered;
-  if (!token) return;
+  let token = registered;
   registered = null;
+  if (!token) {
+    // Registration did not happen this session (a restart, a failure): the phone's token is still the one to drop.
+    const id = projectId(extra());
+    if (!id || !canPush() || !(await granted())) return;
+    token = (await Notifications.getExpoPushTokenAsync({ projectId: id })).data;
+  }
   await api('/api/push/tokens/remove', { method: 'POST', json: { token } });
 }
 
@@ -63,6 +70,7 @@ export function usePush(active: boolean): void {
   useEffect(() => {
     if (!active || !canPush()) return;
     let live = true;
+    registered = null; // a new sign-in: whatever token the last session registered is not this server's
 
     Notifications.setNotificationHandler({
       handleNotification: async (n) => {
@@ -71,7 +79,8 @@ export function usePush(active: boolean): void {
       },
     });
 
-    const open = async (data: unknown) => {
+    const open = async (data: unknown, id: string) => {
+      if (!firstTime(handled, id)) return;
       const target = tapTarget(data);
       if (!target) return;
       if (!useWorkflows.getState().list.some((w) => w.slug === target.slug)) await useWorkflows.getState().load();
@@ -92,12 +101,19 @@ export function usePush(active: boolean): void {
       } catch {
         // no token this time: a switch turned on tries again
       }
-      const last = await Notifications.getLastNotificationResponseAsync();
-      if (live && last) await open(last.notification.request.content.data);
+      try {
+        const last = await Notifications.getLastNotificationResponseAsync();
+        if (live && last) {
+          await open(last.notification.request.content.data, last.notification.request.identifier);
+          await Notifications.clearLastNotificationResponseAsync();
+        }
+      } catch {
+        // nothing to open this time
+      }
     })();
 
     const sub = Notifications.addNotificationResponseReceivedListener((r) => {
-      void open(r.notification.request.content.data);
+      void open(r.notification.request.content.data, r.notification.request.identifier);
     });
     return () => {
       live = false;
