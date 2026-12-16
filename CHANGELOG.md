@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- TeamAI can send your phone a notification when a node in a workflow is waiting for you (a per-workflow switch in the app).
 - While you cast a workflow, its Operator can move the TV's view: show a node and its last run, zoom out, open a box and go back.
 - The Operator can run a workflow again from a node, with that node's inputs from the last run.
 - A phone app for Android and iPhone (in `mobile/`): the Operator by voice, the super-operator, proposals, tickets, handed files and shell commands.

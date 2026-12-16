@@ -155,7 +155,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:0d162b5a-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:9a783261-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -394,6 +394,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `keys.py` — Resolves provider API keys from saved settings, the env file or the process environment, and builds auth headers. <!--hash:ac6cf4f2-->
 - `openai_compat.py` — Provider for OpenAI-compatible chat endpoints that streams text, tool calls and token usage. <!--hash:07ded5ca-->
 - `registry.py` — Builds and caches the provider instance for a catalog entry, rebuilding it when its kind, URL or key changes. <!--hash:0bf48d00-->
+
+## backend/app/push/
+
+- `__init__.py` — Package for sending push notifications to the owner's phone. <!--hash:e69de29b-->
+- `expo.py` — Client for Expo's push service: posts messages in chunks of 100 and returns the tickets. <!--hash:52977bae-->
+- `notifier.py` — Sends a push when a node waits for the owner, and composes run hooks so one failing doesn't skip the next. <!--hash:f5b12285-->
 
 ## backend/app/render/
 
@@ -796,6 +802,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_openai_compat.py` — Tests the OpenAI-compatible provider's streaming chunks, usage reporting and request construction. <!--hash:135d28d4-->
 - `test_provider_registry.py` — Tests the provider registry that builds provider clients from the catalog and keys, including the fake provider. <!--hash:47e1d7ab-->
 - `test_tool_calls.py` — Tests tool-call handling across Anthropic and OpenAI-compatible providers, including streamed tool-use blocks. <!--hash:15646f9f-->
+
+## backend/tests/push/
+
+- `test_expo.py` — Tests the Expo sender's request, chunking and error handling. <!--hash:96e51a85-->
+- `test_notifier.py` — Tests the phone notifier's switch, message content, token cleanup, non-blocking send and hook composition. <!--hash:5fdc36c4-->
 
 ## backend/tests/render/
 

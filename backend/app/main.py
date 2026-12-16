@@ -61,6 +61,8 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService, shell_ended
+from app.push.expo import ExpoPush
+from app.push.notifier import PhoneNotifier, compose_hooks
 from app.superop.incidents import Incidents
 from app.superop.reviews import Reviews
 from app.superop.service import SuperService
@@ -192,7 +194,13 @@ async def lifespan(app: FastAPI):
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
-        manager.on_waiting_input = wake.on_waiting_input
+        def workflow_name(slug: str) -> str:
+            return next((r.get("name") or slug for r in app.state.workflow_store.list() if r["slug"] == slug), slug)
+
+        expo = ExpoPush()
+        notifier = PhoneNotifier(run_store, app.state.devices, workflow_name, expo)
+        app.state.phone_notifier = notifier
+        manager.on_waiting_input = compose_hooks(wake.on_waiting_input, notifier.on_waiting_input)
         gate = CodeGate()
         await gate.load(run_store)
         await gate.approve_builtin_defaults(app.state.registry)
@@ -482,6 +490,8 @@ async def lifespan(app: FastAPI):
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
+            await notifier.aclose()  # a send still in flight is dropped
+            await expo.aclose()
             await tester.settle()  # each stopped test records its end before the store closes
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
