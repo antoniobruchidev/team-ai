@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from typing import Any, Awaitable, Callable
 
@@ -98,6 +99,7 @@ class Scheduler:
         self._waiting: dict[str, asyncio.Future] = {}
         self._agent_waits: dict[str, tuple[dict, asyncio.Future]] = {}  # node id -> (request, future) of an agent wait
         self._schemas: dict[str, dict | None] = {}  # node id -> the schema its open wait asked for
+        self._wait_info: dict[str, tuple[str, int | None, float]] = {}  # node id -> prompt, iteration, opened at
         self._answered_by: dict[str, dict] = {}  # node id -> by / message_id of its pending answer
         self._approvals: dict[int, asyncio.Future] = {}  # approval id -> its pending write decision
         self._final: RunStatus | None = None
@@ -330,6 +332,7 @@ class Scheduler:
         fut = asyncio.get_running_loop().create_future()
         self._waiting[node_id] = fut
         self._schemas[node_id] = schema
+        self._wait_info[node_id] = (prompt, iteration, time.time())
         try:
             await self._emit("node_waiting_input", {"prompt": prompt, "schema": schema}, node_id, iteration)
             value = await fut
@@ -337,6 +340,7 @@ class Scheduler:
             if self._waiting.get(node_id) is fut:
                 del self._waiting[node_id]
                 del self._schemas[node_id]
+                del self._wait_info[node_id]
         await self._emit("node_input_received", {"value": value, **self._answered_by.pop(node_id, {"by": "owner"})},
                          node_id, iteration)
         return value
@@ -372,6 +376,15 @@ class Scheduler:
         if node_id not in self._waiting:
             raise KeyError(node_id)
         return self._schemas[node_id]
+
+    def open_waits(self) -> list[dict]:
+        """The open wait_input waits (not agent waits, approvals or wakes), oldest first."""
+        waits = [
+            {"node_id": n, "prompt": prompt, "schema": self._schemas[n], "iteration": iteration, "since": since}
+            for n, (prompt, iteration, since) in self._wait_info.items()
+            if n in self._waiting and not self._waiting[n].done()
+        ]
+        return sorted(waits, key=lambda w: w["since"])
 
     def tool_nodes(self, node_id: str) -> list[Node]:
         """The nodes wired into node_id by tool edges, in edge order."""
