@@ -142,8 +142,24 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         True,
     ),
     "disconnect": ("Remove an edge by id.", _schema({"edge_id": _STR}, ("edge_id",)), True),
-    "start_run": ("Start a run of the saved workflow; step=true starts it paused for stepping.",
-                  _schema({"step": {"type": "boolean"}}), True),
+    "start_run": ("Start a run of the saved workflow; step=true starts it paused for stepping. "
+                  "from_node (a node id) runs again from that node, with its inputs taken from the "
+                  "newest earlier run; the nodes after it run too unless only_node is true.",
+                  _schema({"step": {"type": "boolean"}, "from_node": _STR, "only_node": {"type": "boolean"}}),
+                  True),
+    "tv_focus": ("Move the owner's TV view to a node and show its last run; name is the node's title "
+                 "as it reads on the canvas. Only while the owner casts this workflow. An ambiguous "
+                 "name answers with candidates: ask the owner which one.",
+                 _schema({"name": _STR}, ("name",)), False),
+    "tv_zoom_out": ("Zoom the owner's TV view out to the whole of the level on screen (the workflow, or "
+                    "the open box; the box stays open). To leave a box use tv_back. Only while the owner "
+                    "casts it.",
+                    _schema(), False),
+    "tv_open_box": ("Open a box (a group or a master node) on the owner's TV; name is the box's title as it reads on "
+                    "the canvas. Only while the owner casts this workflow.",
+                    _schema({"name": _STR}, ("name",)), False),
+    "tv_back": ("Go one level back on the owner's TV, out of the box it shows; answers changed=false "
+                "at the top. Only while the owner casts this workflow.", _schema(), False),
     "step_run": ("Advance a stepping run by one node.", _schema({"run_id": _STR}, ("run_id",)),
                  True),
     "stop_run": ("Stop a run; reason says why, and run history shows it.",
@@ -451,6 +467,10 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
 }
 
 
+TV_TOOLS = frozenset({"tv_focus", "tv_zoom_out", "tv_open_box", "tv_back"})
+CAST_POLL_S = 2.0
+
+
 class ApiError(Exception):
     def __init__(self, status: int, body: Any) -> None:
         super().__init__(f"HTTP {status}")
@@ -523,6 +543,7 @@ class HarnessMcp:
         channel_retry_s: float = 2.0,
         channel_grace_s: float = 8.0,
         claude: bool = True,
+        cast_poll_s: float = CAST_POLL_S,
     ) -> None:
         """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
         `delivered(id)` (sync or async), called once each wake has been written out. When the
@@ -539,6 +560,10 @@ class HarnessMcp:
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._channel_task: asyncio.Task | None = None
+        self.cast_poll_s = cast_poll_s
+        self._casting = False  # whether the owner casts this workflow, as last polled
+        self._cast_task: asyncio.Task | None = None
+        self._cast_known = False  # set once a poll or the first tools/list has read the state
 
     # -- transport ---------------------------------------------------------
 
@@ -561,7 +586,7 @@ class HarnessMcp:
                 task.add_done_callback(tasks.discard)
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
-            pending = [t for t in (*tasks, self._channel_task) if t is not None]
+            pending = [t for t in (*tasks, self._channel_task, self._cast_task) if t is not None]
             for t in pending:
                 t.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
@@ -587,6 +612,7 @@ class HarnessMcp:
         if "id" not in msg:  # a notification
             if method == "notifications/initialized":
                 self._start_channel()
+                self._start_cast_watch()
             return
         try:
             result = await self._dispatch(method, params)
@@ -603,7 +629,7 @@ class HarnessMcp:
         if method == "initialize" and not self.claude:
             return {
                 "protocolVersion": params.get("protocolVersion") or LEGACY_PROTOCOL_VERSIONS[0],
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": SERVER_INFO,
                 "instructions": INSTRUCTIONS_PLAIN,
             }
@@ -614,7 +640,7 @@ class HarnessMcp:
                     if params.get("protocolVersion") in LEGACY_PROTOCOL_VERSIONS
                     else LEGACY_PROTOCOL_VERSIONS[0]
                 ),
-                "capabilities": {"tools": {}, "experimental": {"claude/channel": {}}},
+                "capabilities": {"tools": {"listChanged": True}, "experimental": {"claude/channel": {}}},
                 "serverInfo": SERVER_INFO,
                 "instructions": INSTRUCTIONS,
             }
@@ -661,6 +687,31 @@ class HarnessMcp:
                               self.channel_retry_s)
             await asyncio.sleep(self.channel_retry_s)
 
+    _watch_cast = True  # the box and step servers have no TV tools
+
+    def _start_cast_watch(self) -> None:
+        if self._watch_cast and self._cast_task is None:
+            self._cast_task = asyncio.create_task(self._watch_casting())
+
+    async def _watch_casting(self) -> None:
+        """Polls whether the owner casts this workflow; when that changes the TV tools come or go,
+        so the client is told to read tools/list again. A failed poll keeps the last state."""
+        while True:
+            try:
+                casting = await self._read_casting()
+                self._cast_known = True
+                if casting != self._casting:
+                    self._casting = casting
+                    await self._send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.debug("harness mcp: the cast poll failed", exc_info=True)
+            await asyncio.sleep(self.cast_poll_s)
+
+    async def _read_casting(self) -> bool:
+        return bool((await self._req("GET", f"{self._wf_path}/tv/casting"))["casting"])
+
     # -- tools -------------------------------------------------------------
 
     async def _tool_list(self) -> list[dict]:
@@ -668,10 +719,17 @@ class HarnessMcp:
             monitor = (await self._mode()) == "monitor"
         except (ApiError, httpx.HTTPError):
             monitor = False  # the API still refuses writes in monitor
+        if self._watch_cast and not self._cast_known:
+            # The first list can arrive before the first poll has finished: read it here (a failed read is "not cast").
+            try:
+                self._casting = await self._read_casting()
+            except (ApiError, httpx.HTTPError, KeyError, TypeError):
+                self._casting = False
+            self._cast_known = True
         return [
             {"name": name, "description": desc, "inputSchema": schema}
             for name, (desc, schema, write) in TOOLS.items()
-            if not (monitor and write)
+            if not (monitor and write) and (self._casting or name not in TV_TOOLS)
         ]
 
     async def _call_tool(self, name: Any, arguments: dict) -> dict:
@@ -840,8 +898,31 @@ class HarnessMcp:
 
         return await self._edit_graph(mutate)
 
-    async def tool_start_run(self, step: bool = False) -> dict:
-        return await self._req("POST", f"{self._wf_path}/runs", json={"step": step})
+    async def tool_start_run(self, step: bool = False, from_node: str | None = None,
+                             only_node: bool = False) -> dict:
+        body: dict = {"step": step}
+        if from_node is not None:
+            newest = await self._req("GET", "/api/runs", params={"workflow": self.slug, "limit": 1})
+            if not newest:
+                raise ToolError("no_earlier_run")
+            body.update(from_node=from_node, parent_run_id=newest[0]["id"],
+                        continue_downstream=not only_node)
+        return await self._req("POST", f"{self._wf_path}/runs", json=body)
+
+    async def _tv(self, action: str, name: str | None = None) -> dict:
+        return await self._req("POST", f"{self._wf_path}/tv/camera", json={"action": action, "name": name})
+
+    async def tool_tv_focus(self, name: str) -> dict:
+        return await self._tv("focus", name)
+
+    async def tool_tv_zoom_out(self) -> dict:
+        return await self._tv("zoom_out")
+
+    async def tool_tv_open_box(self, name: str) -> dict:
+        return await self._tv("open", name)
+
+    async def tool_tv_back(self) -> dict:
+        return await self._tv("back")
 
     async def tool_step_run(self, run_id: str) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/step")
@@ -1148,6 +1229,7 @@ class BoxMcp(HarnessMcp):
     Operator's tools. `/api/agent/me` is re-read on each `tools/list`."""
 
     _tools = BOX_TOOLS
+    _watch_cast = False
 
     def __init__(self, api: httpx.AsyncClient) -> None:
         super().__init__(api, "", None, claude=False)
@@ -1234,6 +1316,7 @@ class StepMcp(HarnessMcp):
     the Operator's or a box agent's tools."""
 
     _tools = STEP_TOOLS
+    _watch_cast = False
     _id = staticmethod(BoxMcp._id)
 
     def __init__(self, api: httpx.AsyncClient) -> None:

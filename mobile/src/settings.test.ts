@@ -6,6 +6,8 @@ import {
   SIGN_OUT_QUESTION,
   deviceLine,
   hostOf,
+  normaliseTvAddress,
+  TV_ADDRESS_LINE,
   showLanguagePicker,
   shellLine,
   signOut,
@@ -105,5 +107,27 @@ describe('signOut', () => {
       clear: async () => void order.push('clear'),
     });
     expect(order).toEqual(['lock', 'clear']);
+  });
+});
+
+describe('normaliseTvAddress', () => {
+  it('trims, drops a trailing slash and keeps https', () => {
+    expect(normaliseTvAddress('  https://tv.example.com/ ')).toBe('https://tv.example.com');
+    expect(normaliseTvAddress('https://tv.example.com:7443')).toBe('https://tv.example.com:7443');
+  });
+  it('gives a bare host https://', () => {
+    expect(normaliseTvAddress('tv.example.com')).toBe('https://tv.example.com');
+    expect(normaliseTvAddress('tv.example.com:7443/')).toBe('https://tv.example.com:7443');
+  });
+  it('is null for empty, http and anything that is not just a host', () => {
+    expect(normaliseTvAddress('')).toBeNull();
+    expect(normaliseTvAddress('   ')).toBeNull();
+    expect(normaliseTvAddress('http://tv.example.com')).toBeNull();
+    expect(normaliseTvAddress('https://tv.example.com/path')).toBeNull();
+    expect(normaliseTvAddress('https://user@tv.example.com')).toBeNull();
+    expect(normaliseTvAddress('ftp://tv.example.com')).toBeNull();
+  });
+  it('says what the field is for', () => {
+    expect(TV_ADDRESS_LINE).toBe('Leave empty unless your TV can reach TeamAI over HTTPS.');
   });
 });

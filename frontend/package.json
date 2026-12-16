@@ -9,6 +9,7 @@
     "dev": "vite",
     "prebuild": "node scripts/prepare-gesture-model.mjs",
     "build": "tsc -b && vite build",
+    "build:tv": "vite build -c vite.tv.config.ts",
     "lint": "oxlint",
     "preview": "vite preview"
   },

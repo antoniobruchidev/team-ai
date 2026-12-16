@@ -4,9 +4,9 @@ import type { Mode, PhoneLanguage } from '@/voice/flow';
 
 export const PREFS_KEY = 'teamai.prefs';
 
-export type Prefs = { transcribeOn: Mode; phoneLanguage: PhoneLanguage };
+export type Prefs = { transcribeOn: Mode; phoneLanguage: PhoneLanguage; tvAddress: string | null };
 
-const DEFAULTS: Prefs = { transcribeOn: 'machine', phoneLanguage: 'it-IT' };
+const DEFAULTS: Prefs = { transcribeOn: 'machine', phoneLanguage: 'it-IT', tvAddress: null };
 
 interface PrefsState extends Prefs {
   set: (patch: Partial<Prefs>) => Promise<void>;
@@ -18,6 +18,7 @@ function valid(raw: string | null): Prefs {
     return {
       transcribeOn: v.transcribeOn === 'phone' || v.transcribeOn === 'machine' ? v.transcribeOn : DEFAULTS.transcribeOn,
       phoneLanguage: v.phoneLanguage === 'it-IT' || v.phoneLanguage === 'en-US' ? v.phoneLanguage : DEFAULTS.phoneLanguage,
+      tvAddress: typeof v.tvAddress === 'string' && v.tvAddress ? v.tvAddress : null,
     };
   } catch {
     return DEFAULTS;
@@ -33,9 +34,9 @@ export const usePrefs = create<PrefsState>((set, get) => ({
   set: async (patch) => {
     changes += 1;
     set(patch);
-    const { transcribeOn, phoneLanguage } = get();
+    const { transcribeOn, phoneLanguage, tvAddress } = get();
     try {
-      await SecureStore.setItemAsync(PREFS_KEY, JSON.stringify({ transcribeOn, phoneLanguage }));
+      await SecureStore.setItemAsync(PREFS_KEY, JSON.stringify({ transcribeOn, phoneLanguage, tvAddress }));
     } catch {
       // kept for this launch only
     }

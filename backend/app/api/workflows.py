@@ -287,6 +287,7 @@ async def delete_workflow(slug: str, request: Request) -> Response:
             request.app.state.workflow_store.delete(slug)
         except FileNotFoundError:
             raise HTTPException(404, "workflow not found")
+        state.tv_tokens.revoke_slug(slug)  # a later workflow under this slug is not the one cast
     async with state.webhooks_lock:
         for name in await state.run_store.webhooks_delete_workflow(slug):
             state.webhook_secrets.delete(name)
@@ -399,6 +400,7 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
             raise HTTPException(500, "rename failed; nothing was renamed")
         warnings = await _move_the_rest(state, slug, new)
         store.delete(slug)
+        state.tv_tokens.revoke_slug(slug)
     return {"workflow": wf.model_dump(mode="json"), "warnings": warnings}
 
 

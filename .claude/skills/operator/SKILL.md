@@ -722,6 +722,17 @@ deployment changed since this was asked: ask again". Check `list_deployments`, t
 
 Stop and start are the owner's buttons; you have no tool for them and the API refuses you.
 
+## The TV
+
+While the owner casts this workflow to a TV, four tools appear: `tv_focus(name)` shows a node
+and its last run, `tv_zoom_out()` shows the whole of the level on screen (the workflow, or the open box, which stays
+open), `tv_open_box(name)` opens a box and `tv_back()` leaves it. When the cast stops they disappear. The owner names nodes as they read on
+the canvas: pass that name as given. If the answer is `ambiguous`, ask the owner which of the
+candidates they mean; never guess. "Back to the workflow" is `tv_back` repeated until it says
+nothing changed. "Run from it again" is `start_run` with `from_node` (the node's id, from
+`get_workflow`): it takes that node's inputs from the last run, and `only_node: true` stops after
+that node. Never answer a Human input or a Picker for the owner, whatever the TV shows.
+
 ## Live runs
 
 A running run keeps the graph it started with. After you change a node that a

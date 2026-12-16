@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -11,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, tv, voice, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.folders import ServerFolders
@@ -82,6 +83,9 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.tv.camera import TvCasts
+from app.tv.cors import TvCors
+from app.tv.tokens import TvTokens
 from app.voice.service_client import ServiceTranscriber
 from app.voice.transcriber import Transcriber
 
@@ -91,14 +95,16 @@ SPA_CSP = "frame-src 'self' blob: data:"
 
 
 class QuietGesturePolls(logging.Filter):
-    """Drops uvicorn's access line for a desktop tab's gesture poll: every open canvas sends one a
-    second. Acks, disconnects and every other request are still logged."""
+    """Drops uvicorn's access line for a desktop tab's gesture poll (every open canvas sends one a
+    second) and for the Operator's casting check. Acks, disconnects and every other request are still logged."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             path = args[2].split("?", 1)[0]
-            return not ("/canvas-gestures/" in path and path.endswith("/poll"))
+            if "/canvas-gestures/" in path and path.endswith("/poll"):
+                return False
+            return not (args[1] == "GET" and path.endswith("/tv/casting"))
         return True
 
 
@@ -106,6 +112,27 @@ def _quiet_gesture_polls() -> None:
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, QuietGesturePolls) for f in access.filters):
         access.addFilter(QuietGesturePolls())
+
+
+class HideTvTokens(logging.Filter):
+    """Blanks the `tv=` query value in uvicorn's request and socket lines. A TV token rides in the query (a TV
+    page cannot set a socket header), and anyone reading the log could otherwise watch that workflow until the
+    token ends. The line itself is kept."""
+
+    TOKEN = re.compile(r"([?&]tv=)[^&\s]*")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and any(isinstance(a, str) and "tv=" in a for a in args):
+            record.args = tuple(self.TOKEN.sub(r"\1…", a) if isinstance(a, str) else a for a in args)
+        return True
+
+
+def _hide_tv_tokens() -> None:
+    for name in ("uvicorn.access", "uvicorn.error"):  # uvicorn logs socket handshakes on uvicorn.error
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, HideTvTokens) for f in logger.filters):
+            logger.addFilter(HideTvTokens())
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
@@ -494,6 +521,7 @@ async def lifespan(app: FastAPI):
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Harness Canvas", lifespan=lifespan)
     _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
+    _hide_tv_tokens()
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
     settings = app.state.settings
@@ -506,6 +534,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service_catalog = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
+    app.state.tv_casts = TvCasts()  # the open TV feeds and each cast workflow's camera
+    app.state.tv_tokens = TvTokens()  # a TV's read-only credential: only the TV routes look at it
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")
     app.state.package_secrets = WebhookSecrets(app.state.settings.tokens_dir / "package-secrets.json")
@@ -554,14 +584,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.canvas_gestures.forget_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
+    app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
+    app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(shell.ws_router)
     app.include_router(superop.agent_router)
     app.include_router(superop.ws_router)
+    app.include_router(tv.ws_router)
     app.include_router(login.router)
     app.include_router(hooks.router)  # no token: the signature is a post's identity
     app.include_router(package_health.router)  # no token: the signature is a post's identity

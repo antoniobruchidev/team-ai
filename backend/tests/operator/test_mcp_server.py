@@ -133,7 +133,7 @@ async def test_initialize_declares_channel_and_name(api, owner):
         msg = await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
         res = msg["result"]
         assert res["protocolVersion"] == "2025-06-18"
-        assert res["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
+        assert res["capabilities"] == {"tools": {"listChanged": True}, "experimental": {"claude/channel": {}}}
         assert res["serverInfo"] == {"name": "harness", "version": "0.1"}
         assert '<channel source="harness">' in res["instructions"]
         assert (await s.request("ping"))["result"] == {}
@@ -684,7 +684,7 @@ async def test_plain_initialize_has_no_claude_channel(api, owner):
     async with Session(HarnessMcp(api, "flow", None, claude=False)) as s:
         r = (await s.request("initialize", {"protocolVersion": "2026-07-28"}))["result"]
         assert r["protocolVersion"] == "2026-07-28"
-        assert r["capabilities"] == {"tools": {}}
+        assert r["capabilities"] == {"tools": {"listChanged": True}}
         assert "channel" not in r["instructions"] and "[harness wake]" in r["instructions"]
 
 

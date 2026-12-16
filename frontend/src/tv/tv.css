@@ -1,0 +1,34 @@
+/* The TV page: the canvas full screen, nothing that takes input, and the dimmed state. */
+html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #191b21; }
+/* A TV is a screen, never an input: nothing reacts to a pointer, the windows' layer included. */
+*, *::before, *::after { pointer-events: none !important; cursor: none !important; user-select: none !important; }
+.tv-root { position: fixed; inset: 0; }
+body { transition: opacity 600ms ease; }
+body.tv-dimmed { opacity: 0.4; }
+.tv-frame {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--txt, #d6d9e0); font-size: 2.2rem; text-align: center; padding: 0 10vw;
+}
+/* An added or changed node glows for a moment. */
+.react-flow__node.tv-glow > * { animation: tv-glow 2000ms ease-out; }
+@keyframes tv-glow {
+  0% { box-shadow: 0 0 0 3px #f5c542, 0 0 28px 8px rgba(245, 197, 66, 0.8); }
+  100% { box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; }
+}
+/* The last run panel beside a focused node: the right third of the screen, type readable from a sofa. */
+.tv-lastrun {
+  position: fixed; top: 5vh; right: 2.5vw; bottom: 5vh; width: 33vw; box-sizing: border-box;
+  padding: 2.2vh 1.8vw; overflow: hidden; z-index: 5;
+  background: rgba(25, 27, 33, 0.94); border: 1px solid #2c303a; border-radius: 14px;
+  color: var(--txt, #d6d9e0); font-size: 1.5rem; line-height: 1.35;
+  /* What does not fit fades out: a TV cannot scroll. */
+  mask-image: linear-gradient(to bottom, #000 85%, transparent);
+}
+.tv-lastrun .tv-lr-title { font-size: 2.1rem; font-weight: 600; margin-bottom: 1.4vh; }
+.tv-lastrun .pill { font-size: 1.2rem; padding: 2px 12px; }
+.tv-lastrun .out-port-name { font-size: 1.3rem; margin-top: 1.8vh; }
+.tv-lastrun .out-pre { font-size: 1.3rem; white-space: pre-wrap; word-break: break-word; max-height: none; }
+.tv-lastrun .insp-muted, .tv-lr-muted { color: var(--mut, #8a8f9c); font-size: 1.4rem; }
+.tv-lastrun .tv-lr-error { color: var(--err, #e06c75); margin-top: 1vh; }
+/* View-only: a large value shows its preview, never a load button. */
+.tv-lastrun button { display: none; }

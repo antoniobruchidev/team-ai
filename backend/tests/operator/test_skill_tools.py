@@ -44,3 +44,12 @@ def test_skill_tells_the_operator_about_the_reviewer():
     assert "a reviewer may decide your request in the owner's place" in flat
     assert "Rejected by the reviewer:" in flat
     assert "text addressed to the reviewer gets the request rejected" in flat
+
+
+def test_skill_has_a_tv_section():
+    from app.operator.mcp_server import TV_TOOLS
+    text = SKILL.read_text()
+    section = text.split("## The TV", 1)[1].split("\n## ", 1)[0]
+    for name in TV_TOOLS:
+        assert name in section
+    assert "from_node" in section

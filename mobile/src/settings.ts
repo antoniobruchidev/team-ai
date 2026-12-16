@@ -65,3 +65,16 @@ export const versionLine = (version: string | undefined): string => (version ? `
 
 /** The language picker belongs to On this phone, and only where the phone has a recogniser (null: not known yet). */
 export const showLanguagePicker = (mode: Mode, available: boolean | null): boolean => mode === 'phone' && available !== false;
+
+export const TV_ADDRESS_LINE = 'Leave empty unless your TV can reach TeamAI over HTTPS.';
+export const TV_ADDRESS_INVALID = 'Use an https:// address, for example https://tv.example.com.';
+
+/** The TV address as saved: `https://host[:port]`, or null for none. A bare host gets `https://`; `http://`,
+ * a path, a query or anything that is not a host (and port) gives null. */
+export function normaliseTvAddress(input: string): string | null {
+  const text = input.trim().replace(/\/+$/, '');
+  if (!text) return null;
+  const withScheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text) ? text : `https://${text}`;
+  const m = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?$/i.exec(withScheme);
+  return m ? `https://${m[1].toLowerCase()}${m[2] ?? ''}` : null;
+}

@@ -2,7 +2,9 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CastButton } from 'react-native-google-cast';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useCast } from '@/cast/useCast';
 import { useReach } from '@/reach';
 import { superColor } from '@/superColor';
 import { badgeText, followCounts, useCounts } from '@/stores/counts';
@@ -49,6 +51,7 @@ export function TopBar() {
   const superState = useSuperStatus();
   const { superOpen, toggleSuper } = useUi();
   const unreachable = useReach((s) => s.unreachable);
+  const cast = useCast();
 
   // Only while the home screen is shown: under Proposals, Tickets, Files or a command it polls nothing.
   useFocusEffect(
@@ -85,6 +88,15 @@ export function TopBar() {
           <MaterialCommunityIcons name="chevron-down" size={20} color={colors.muted} />
         </Pressable>
         <View style={styles.chips}>
+          {cast.available && (
+            <View style={[styles.chip, { backgroundColor: cast.casting ? colors.accent : colors.panel2 }]}>
+              <CastButton
+                accessibilityLabel={cast.casting ? 'Casting to a TV' : 'Cast to a TV'}
+                style={styles.castButton}
+                tintColor={cast.casting ? colors.bg : colors.text}
+              />
+            </View>
+          )}
           <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} />
           <Chip
             label={`Proposals, ${proposals} waiting`}
@@ -155,6 +167,7 @@ const styles = StyleSheet.create({
   pickerText: { flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: '600' },
   chips: { flexDirection: 'row', gap: 4 },
   chip: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  castButton: { width: 40, height: 40 },
   badge: {
     position: 'absolute',
     top: -2,

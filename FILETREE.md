@@ -4,14 +4,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## (root)/
 
-- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:936cc27c-->
-- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:35d904f6-->
+- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
+- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:5a34c3b2-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:a4b350af-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:cf59c1e9-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:c8622b8b-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:98c7e261-->
 
 ## .claude/
 
@@ -59,7 +59,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## .claude/skills/operator/
 
-- `SKILL.md` — Skill for the resident Operator of a Harness canvas workflow: wakes, tools and monitor limits. <!--hash:39b2d75e-->
+- `SKILL.md` — Skill for the resident Operator of a Harness canvas workflow: wakes, tools and monitor limits. <!--hash:1fbd286d-->
 
 ## .claude/skills/receiving-code-review/
 
@@ -152,10 +152,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
-- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:7b2758cc-->
+- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:8f39bfaa-->
+- `main.py` — FastAPI application entry point that wires the routers, stores and background services together. <!--hash:2b11a2e9-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -206,9 +206,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
+- `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:f491c71c-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
-- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:3a30f417-->
+- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:676176c1-->
 - `ws.py` — WebSocket that streams a run's events to a client, answers pings, and limits operators to their own runs. <!--hash:03597832-->
 
 ## backend/app/build/
@@ -320,7 +321,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:09ddbcc4-->
 - `handed.py` — Per-workflow store of files the Operator hands the owner, kept as a capped set of readable copies. <!--hash:8b7a4ee7-->
 - `launcher.py` — Spawns the Operator's Claude process under a PTY as its own OS user through sudo, with I/O and signal handling. <!--hash:2daa9a82-->
-- `mcp_server.py` — Harness MCP server giving the Operator session its tools and wake channel over JSON-RPC. <!--hash:ce5bd0de-->
+- `mcp_server.py` — Harness MCP server giving the Operator session its tools (including TV camera tools while casting) and wake channel over JSON-RPC. <!--hash:7d8aa8a9-->
 - `replies.py` — Keeps each Operator turn's final reply and decides which replies notify the owner on the page and Telegram. <!--hash:514781e7-->
 - `reply_hook.py` — Claude Code Stop hook that posts the Operator's final reply text to the backend without ever failing the session. <!--hash:283b506e-->
 - `routing.py` — Routes the owner's inbound Telegram messages to a workflow and wakes its Operator, replying when no target exists. <!--hash:51b97b9e-->
@@ -451,13 +452,21 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the super-operator, the owner's agent that oversees every workflow's Operator. <!--hash:e69de29b-->
 - `incidents.py` — Tracks failed-run incidents per workflow, counting fix attempts and handing the workflow to the owner after the third. <!--hash:fafe2e68-->
 - `key.py` — Defines the reserved key "super" that names the super-operator and keeps it from being used as a workflow name. <!--hash:6856366a-->
-- `mcp_server.py` — MCP server giving the super-operator its tools over the backend API, including Operator control, incidents and read-only views. <!--hash:f3994bc1-->
+- `mcp_server.py` — MCP server giving the super-operator its tools over the backend API, including Operator control, incidents and read-only views. <!--hash:85cc4767-->
 - `packet.py` — Builds the review packet for one approval request from TeamAI's own records: facts, goal, code, claims and scan flags. <!--hash:b68b65f4-->
 - `reviewer.md` — System prompt for the dogs-out reviewer: how to read a packet and when to approve, reject or pass. <!--hash:b7b6c593-->
 - `reviewer.py` — Launches a fresh headless Claude Code session as the reviewer on the owner's subscription and reads its verdict. <!--hash:45614b57-->
 - `reviews.py` — The dogs-out switch: holds approval requests of edit workflows, applies the money rule and the reviewer's verdict. <!--hash:96a0be11-->
 - `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
 - `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:77d78e9c-->
+
+## backend/app/tv/
+
+- `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
+- `camera.py` — The TV's camera state per cast workflow: node-name matching, go-back/zoom/open/focus, edit reconciliation, the camera feed message and the registry of open feeds <!--hash:8da5b783-->
+- `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:4bad3c45-->
+- `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:17f4480c-->
+- `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:8e5e57e1-->
 
 ## backend/app/voice/
 
@@ -543,6 +552,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
+- `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:4c86f867-->
+- `test_tv_camera_routes.py` — Tests for the Operator's TV camera routes and the camera message on the TV feed. <!--hash:f2426648-->
+- `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, empty by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
+- `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
+- `test_tv_log.py` — Tests that TV tokens in `?tv=` are blanked in uvicorn's request and socket log lines, other lines are untouched, and the filter is installed once. <!--hash:6e2cc431-->
+- `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:28439fe4-->
+- `test_tv_tokens.py` — Tests TV tokens: issue, expiry, revoke, owner-only, renewal chains and their 12-hour limit, the renew route, and refusal by every ordinary route. <!--hash:57c67f36-->
 - `test_unpriced_refusal.py` — Tests that a workflow with a budget refuses to start while a paid service or model has no price. <!--hash:e0caf745-->
 - `test_voice_api.py` — Tests the voice API: paste text into the Operator session with escape and control-character stripping. <!--hash:ef18ed6a-->
 - `test_webhooks_api.py` — Tests the webhooks API: secret creation and rotation, deletion, and operator read-only access. <!--hash:37ecbd98-->
@@ -550,6 +566,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_workflows_api.py` — Tests the workflows API: node type listing, port validation, create and delete, and models endpoint. <!--hash:aa50b7e6-->
 - `test_write_approvals_api.py` — Tests write approvals: only the owner decides a write, including through the bot approve button. <!--hash:8b2d23c0-->
 - `test_ws.py` — Tests the run event WebSocket: event replay, live streaming, unknown-run closure and sequence ordering. <!--hash:c6ee6d11-->
+- `test_ws_tv.py` — Tests the TV feed socket: hello and snapshot, filtered workflow changes, following a new run, revoke and bad tokens closing 4401, and delete or rename sending gone. <!--hash:1a3fcd63-->
 - `test_ws_workflows.py` — Tests the workflows WebSocket: change notifications, ping replies and closing unauthenticated sockets. <!--hash:3f5ec5d1-->
 
 ## backend/tests/cloud_build/
@@ -697,10 +714,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_handed.py` — Tests handed files: storing files given to the Operator per workflow, listing newest first and reading content. <!--hash:6f3c2fa5-->
 - `test_launcher.py` — Tests the launcher that starts Operator processes and streams their output and input. <!--hash:2f988101-->
 - `test_mcp_packages.py` — Tests the Operator MCP tools for installing and managing library packages. <!--hash:c219abcc-->
-- `test_mcp_server.py` — Tests the Operator MCP server: tool lists, channel URLs, session files and tool dispatch to the API. <!--hash:f19f8020-->
+- `test_mcp_server.py` — Tests the Operator MCP server: tool lists, channel URLs, session files and tool dispatch to the API. <!--hash:eb09ddf1-->
 - `test_mcp_shell.py` — Tests the Operator MCP shell tool and its request and response handling. <!--hash:eec0886c-->
 - `test_mcp_show_file.py` — Tests the Operator MCP tool that hands a file to the owner, with size limits and encoding. <!--hash:c04ed11e-->
 - `test_mcp_tests.py` — Tests the Operator MCP tools that submit and read node and box tests through the API. <!--hash:7235e7fe-->
+- `test_mcp_tv.py` — Tests for the Operator MCP TV camera tools, the cast watcher and start_run from a node. <!--hash:8c48e8aa-->
 - `test_mcp_webhooks.py` — Tests the Operator MCP tool that lists webhook endpoints and their recent posts. <!--hash:c59eaea4-->
 - `test_opencode_client.py` — Tests the OpenCode HTTP client, its authentication, session calls and error handling. <!--hash:6128c0c2-->
 - `test_opencode_config.py` — Tests generation of the OpenCode configuration from the model catalog and provider keys. <!--hash:8b8091d0-->
@@ -711,11 +729,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:f77b9b9b-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
 - `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, without changing the system. <!--hash:900e0cd8-->
-- `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:07a14a45-->
+- `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:7609cbad-->
 - `test_step_mcp.py` — Tests that the agent-step MCP tools map to the right step API routes and refuse unsafe run ids. <!--hash:8923ac95-->
 - `test_step_wakes.py` — Tests that a waiting agent step wakes the Operator until it is answered or its run ends. <!--hash:7a28d684-->
 - `test_super_incidents.py` — Tests that failed super-operator runs open incidents and notify the super-operator and the owner once. <!--hash:f4d166b6-->
-- `test_super_mcp.py` — Tests the super-operator's MCP tool list and routes, and that Operator messages arrive as channel messages. <!--hash:17b57a62-->
+- `test_super_mcp.py` — Tests the super-operator's MCP tool list and routes, and that Operator messages arrive as channel messages. <!--hash:82f5c69d-->
 - `test_super_packet.py` — Tests the review packet: gutters, headings, facts, masked secrets, diffs, cuts and its digest. <!--hash:3f8e129c-->
 - `test_super_reviewer.py` — Tests the reviewer launch and verdict parsing against a fake claude, including timeouts and malformed answers. <!--hash:211f37ad-->
 - `test_super_reviews.py` — Tests the dogs-out switch: which requests are held, the money rule, verdicts applied, races and recovery. <!--hash:82caebbc-->
@@ -827,6 +845,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_webhooks_store.py` — Tests webhook signing and the webhook store that saves, lists and retrieves webhook entries. <!--hash:c77b1d2a-->
 - `test_workflows.py` — Tests the workflow store: creating workflows with a goal node, saving, loading and listing them. <!--hash:fc031b9d-->
 
+## backend/tests/tv/
+
+- `test_feed.py` — Tests the TV feed's filters: which bus payloads and run events pass, and ports for each node. <!--hash:42549fa7-->
+- `test_feed_media.py` — Tests the TV feed's inline previews: which Display refs count, one JPEG per file before the message naming it, handed files, and no media in url mode. <!--hash:4ab8a2e2-->
+
 ## backend/tests/voice/
 
 - `fake_worker.py` — Stand-in transcription worker that answers by file name, used to test the voice transcriber without a model. <!--hash:b15fdeb9-->
@@ -836,7 +859,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## config/
 
 - `external-resources.yaml` — Shared, committed list of paid services and providers that workflows can use and price, with commented format notes. <!--hash:333b9569-->
-- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:3f375e47-->
+- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:5a44a927-->
 
 ## docs/guide/
 
@@ -846,7 +869,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, and what stays on the desktop. <!--hash:6e6c2f40-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, shell-password rules, proposals, tickets, files, casting the canvas to a TV, and what stays on the desktop. <!--hash:b360f254-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:b87e1529-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -912,6 +935,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-04-super-operator-part-3-dogs-out.md` — Implementation plan for super-operator part 3: the dogs-out switch, the reviewer and the mechanical scan. <!--hash:2784c712-->
 - `2026-12-06-mobile-app-backend.md` — Implementation plan, part 1 of the phone app: backend routes for app sign-in, clip-to-text, text-to-session and the super-operator from a paired device. <!--hash:9a96c826-->
 - `2026-12-06-mobile-app.md` — Implementation plan, part 2 of the phone app: the Expo app in mobile/, screen by screen. <!--hash:66700433-->
+- `2026-12-11-tv-cast.md` — Implementation plan for casting a workflow's live canvas to a TV: TV tokens and feed, the TV page, phone relay and Cast button, and nginx. <!--hash:56e67215-->
+- `2026-12-12-tv-camera-tools.md` — Implementation plan for the Operator TV camera tools: camera state and name matching, camera routes and feed message, MCP tools with list_changed, the TV view and last run panel, docs. <!--hash:c252a18a-->
 
 ## docs/superpowers/specs/
 
@@ -944,6 +969,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
 - `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:158237ba-->
+- `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:f6fc0266-->
+- `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 
 ## docs/superpowers/spikes/
 
@@ -954,11 +981,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for the frontend folder covering build output, dependencies, logs and editor files. <!--hash:a547bf36-->
 - `.oxlintrc.json` — Lint configuration for the frontend, enabling React hook and component export rules. <!--hash:6fa991da-->
 - `index.html` — HTML entry page that loads the React app into the root element and sets the page title. <!--hash:3b45f2b4-->
-- `package.json` — Frontend package manifest declaring the React app's scripts, runtime dependencies and build steps. <!--hash:c80bb707-->
+- `package.json` — Frontend package manifest declaring the React app's scripts, runtime dependencies and build steps. <!--hash:ac7f79bb-->
 - `tsconfig.app.json` — TypeScript compiler settings for the frontend app and its test sources. <!--hash:9705b950-->
 - `tsconfig.json` — Root TypeScript project file that references the app and node tsconfig files, compiling nothing itself. <!--hash:1ffef600-->
-- `tsconfig.node.json` — TypeScript settings for the Vite config file, with strict unused-code checks and Node module resolution. <!--hash:8455dcbc-->
+- `tsconfig.node.json` — TypeScript settings for the Vite config file, with strict unused-code checks and Node module resolution. <!--hash:d0394fc8-->
+- `tv.html` — HTML entry page of the TV build: loads the Cast receiver framework and the TV page into the root element. <!--hash:f68c15a0-->
 - `vite.config.ts` — Vite dev and build config: React plugin, MediaPipe gesture WASM serving, dev port and API proxies to the backend. <!--hash:2ca5a2ea-->
+- `vite.tv.config.ts` — Vite build config of the TV page: `tv.html` built under the `/tv/` base into `dist-tv`. <!--hash:5f8445fa-->
 - `vitest.config.ts` — Vitest config for frontend tests: jsdom environment, global test APIs, and the shared test setup file. <!--hash:73776d3c-->
 
 ## frontend/public/assets/gestures/
@@ -979,14 +1008,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/api/
 
-- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:942eaba7-->
+- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:9600a32a-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
+- `mediaResolver.test.ts` — Tests the client's TV hooks: the media resolver, read-only mode refusing every owner-API call unsent, and the TV data override. <!--hash:bedb5759-->
 - `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:cb9f30ca-->
 
 ## frontend/src/components/
 
 - `Attribution.tsx` — Footer component showing the required author attribution link under the AGPL additional terms. <!--hash:b37cf75a-->
-- `BoxView.tsx` — Read-only view for opening a box node to inspect the nodes inside it. <!--hash:70b47c82-->
+- `BoxView.tsx` — Read-only view for opening a box node to inspect the nodes inside it; draws them with store/boxFlow. <!--hash:1210cd40-->
 - `BudgetPing.tsx` — Run panel bar asking the owner whether to keep a run going after its budget is reached. <!--hash:2e954d57-->
 - `Canvas.tsx` — Main React Flow canvas that draws workflow nodes and edges and handles editing interactions. <!--hash:3c6811e0-->
 - `CanvasGestures.tsx` — Connects the webcam gesture controller to the active canvas, polling commands and applying gesture actions. <!--hash:ca8481ab-->
@@ -1052,6 +1082,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/components/nodes/
 
 - `BaseNode.tsx` — Base card component for a canvas node, drawing its ports, body and summary text <!--hash:630b31fe-->
+- `BoxPort.tsx` — A box input or output port node, drawn on a box inside view (desktop BoxView and the TV). <!--hash:724353b0-->
 - `NodeNotices.tsx` — Shows notices on a canvas node, such as library types pinned inside its graph <!--hash:6c74de15-->
 - `OperatorBody.tsx` — Operator-specific controls inside the Operator node card: start, stop, mode, agent and cap <!--hash:968b463b-->
 - `RunValue.tsx` — Popover on a node that shows its run value as syntax-coloured JSON <!--hash:4431704c-->
@@ -1122,6 +1153,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## frontend/src/store/
 
 - `approvals.ts` — Store of pending proposals, node tests and write approvals waiting for the owner's decision <!--hash:c0ddd23a-->
+- `boxFlow.ts` — A box inside as React Flow nodes and edges: inner nodes with path ids, port nodes and wires. <!--hash:70e6c19b-->
 - `device.ts` — Store holding whether this device is pending or denied, so the app shows a waiting page <!--hash:1e602c5b-->
 - `flow.ts` — Maps workflow nodes and edges to React Flow data and identifies boxes and their inside counts <!--hash:b8b69703-->
 - `handed.ts` — Store of files handed to the owner by the Operator, with their open windows and removal <!--hash:709a3e05-->
@@ -1238,14 +1270,36 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `proxy-reached.json` — Test fixture: sample output of the sandbox host proxy's list of reached hosts. <!--hash:e366f547-->
 
+## frontend/src/tv/
+
+- `TvApp.test.tsx` — Tests the TV page's dimming, too-old and gone frames, Display windows opening and closing with runs, no selection, and no owner-API requests. <!--hash:6a414e7d-->
+- `TvApp.tsx` — The TV page's root: the read-only canvas, Display, input and handed-file windows, dimming and status frames, fed by a source. <!--hash:67b97452-->
+- `TvCanvas.test.tsx` — Tests the TV canvas: snapshot nodes without minimap or controls, glow, an open box inner nodes, the last run panel only while focused. <!--hash:9d175e0b-->
+- `TvCanvas.tsx` — The TV read-only canvas: the workflow or the open box, fitted whole or zoomed to the focused node beside its last run panel. <!--hash:b3b329d5-->
+- `TvLastRun.test.tsx` — Tests for the TV last run panel: inputs and outputs without logs, No runs yet. <!--hash:dc6fd088-->
+- `TvLastRun.tsx` — The TV last run panel: a focused node status, inputs and outputs, view-only. <!--hash:7d13ea74-->
+- `applyFeed.test.ts` — Tests that TV feed messages become workflow, run and camera store state, unknown types are ignored, and inline media resolves. <!--hash:81f62a0f-->
+- `applyFeed.ts` — Applies TV feed messages to the workflow, run and camera stores, ignores unknown types, and resolves inline media for the TV page. <!--hash:aa55753e-->
+- `camera.ts` — Zustand store of the TV camera from the feed camera message: open box path, focus, boxes, ports. <!--hash:5e3ab640-->
+- `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:c27a9c0b-->
+- `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
+- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:46d9e890-->
+- `protocol.ts` — TV feed message types (hello, snapshot, run, workflow change, media, camera, keepalive, gone) and supported versions. <!--hash:ca6fe433-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:dd109ddc-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:272a81f9-->
+- `tv.css` — TV page styles: full-screen canvas, no input, the dimmed state, the edit glow and the last run panel. <!--hash:f8b33bfa-->
+- `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
+
 ## mobile/
 
 - `LICENSE.md` — PolyForm Noncommercial License 1.0.0 for the phone app, with the required copyright notice. <!--hash:945c704b-->
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, and (owner only) build and install it on Android and iPhone. <!--hash:618b15a0-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins. <!--hash:a86b170b-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, cast to a TV with your own receiver, and (owner only) build and install it on Android and iPhone. <!--hash:2bb6ec76-->
+- `app.config.js` — Expo dynamic config: app.json plus the Google Cast plugin and the receiver app id (CAST_APP_ID or cast.json), also exposed to the app as extra. <!--hash:fbb274c3-->
+- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:3b029b7e-->
+- `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:6a5431a1-->
 - `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
-- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:21cff6d3-->
+- `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:27a8f97f-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:900feb08-->
 
 ## mobile/app/
@@ -1255,7 +1309,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:0878adeb-->
 - `index.tsx` — Main screen: top bar, the chosen workflow's Operator and Super panes while shown, the voice review sheet and the red record button. <!--hash:e1c03415-->
 - `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:e114653c-->
-- `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, shell lock, and the About attribution. <!--hash:a56d0bb1-->
+- `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, the TV address, shell lock, and the About attribution. <!--hash:420350a1-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link, asking Connect to <host>? before pairing. <!--hash:d37519ac-->
 - `tickets.tsx` — Tickets screen: open Operator tickets with pull to refresh, a markdown detail view, Dismiss and Return with a note. <!--hash:c78bbc35-->
 - `waiting.tsx` — Waiting screen for a pending or denied device: looks every 3 s while pending, stays through network failures, Check again, Sign out. <!--hash:20afd55a-->
@@ -1279,10 +1333,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:b747f8cf-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:c9186eea-->
-- `TopBar.tsx` — The app's top bar: workflow dropdown, Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:b7c42c61-->
+- `TopBar.tsx` — The app's top bar: workflow dropdown, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:e7d7b26f-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
-- `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:8be398fe-->
-- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, per-request deadlines, reachability, size-capped raw bodies. <!--hash:62a1444e-->
+- `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:b7e73122-->
+- `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, per-request deadlines, reachability, size-capped raw bodies. <!--hash:e44605e5-->
 - `authSignal.test.ts` — Tests which failures send the app back through the gate. <!--hash:7ccfcb59-->
 - `authSignal.ts` — Tells the root layout to re-check the session when a poll fails with 401 or a device pending/denied 403. <!--hash:dab2aadf-->
 - `base64.test.ts` — Tests base64 against the standard encoding and round trips arbitrary bytes. <!--hash:11ef848a-->
@@ -1314,8 +1368,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reach.ts` — Store saying whether TeamAI answered the last request: set by the API client on network failures and timeouts, cleared by any answer. <!--hash:9ba22121-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
-- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:a6e3838a-->
-- `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:21ccb555-->
+- `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:407abc38-->
+- `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:150c3ace-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `superPane.test.ts` — Tests for the super pane decisions. <!--hash:8b37959e-->
@@ -1339,6 +1393,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->
 - `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:279b380f-->
 
+## mobile/src/cast/
+
+- `chunks.test.ts` — Tests that the phone's chunk codec round-trips the TV page's literal 200 KB vector and keeps pieces under 64 KB. <!--hash:351e4999-->
+- `chunks.ts` — Splits a feed message into Cast-sized pieces and joins them back; the same wire format as the TV page's. <!--hash:b7f984f5-->
+- `mode.test.ts` — Tests direct or relay mode choice, direct_failed and direct_refused handling and the direct link's token renewal and switching. <!--hash:8fc8dd3d-->
+- `mode.ts` — Chooses direct or relay from the TV address and runs the direct link that hands the TV a token and renews it. <!--hash:084217a1-->
+- `relay.test.ts` — Tests the relay's chunked forwarding, switching, revoking, reconnecting and token renewal. <!--hash:7ce0eb81-->
+- `relay.ts` — Holds the TeamAI feed socket for a workflow and forwards it to the TV over the Cast channel in chunks; reports a refused token. <!--hash:bb7235ad-->
+- `useCast.test.ts` — Tests the Cast session hook with a mocked Cast module: hidden without an app id, relay or direct start, one-at-a-time sends, switching, stop, fallback, refused tokens and the screen kept on while relaying. <!--hash:62f7a232-->
+- `useCast.ts` — The Cast session hook: opens the TV channel, sends direct or relay one message at a time, follows the picked workflow, renews a refused token once, falls back to the relay and keeps the screen on while relaying. <!--hash:71cc86b9-->
+
 ## mobile/src/stores/
 
 - `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e3bd062b-->
@@ -1346,8 +1411,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `generation.ts` — Signed-in session counter bumped by the sign-out reset, so store actions drop answers that arrive from the old server. <!--hash:1526f2e6-->
 - `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:ada84d10-->
 - `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:1c1222cb-->
-- `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:6e644262-->
-- `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, and the phone's recognition language. <!--hash:587f49c8-->
+- `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:b57cc3a0-->
+- `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, the phone's recognition language, and the TV address for casting. <!--hash:1a2253ba-->
 - `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:5182665d-->
 - `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:2062a9bc-->
 - `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:c69a4b53-->

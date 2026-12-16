@@ -89,7 +89,18 @@ async function parse<T>(res: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+/** Read-only mode (the TV): no call to the owner's API is sent at all, reads included (a relayed TV would
+ * ask the owner's server for workflow paths). The TV reads through `TvData` and the media resolver instead. */
+let readOnly = false
+export const setReadOnly = (on: boolean) => {
+  readOnly = on
+}
+function refuseReadOnly(method: string, path: string): void {
+  if (readOnly) throw new Error(`read-only: ${method} ${path} not sent`)
+}
+
 async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  refuseReadOnly(method, path)
   const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
   const res = await fetch(path, {
     method,
@@ -149,6 +160,16 @@ const SS = '/api/settings/services'
 export interface VoiceReply {
   text: string
   gesture?: { action: GestureVerb; status: GestureStatus }
+}
+
+/** Where a page that cannot call the owner's API (the TV) reads what a Display window shows; null: the API. */
+export interface TvData {
+  nodeLastRun(slug: string, nodeId: string): Promise<LastRun | null>
+  blob(runId: string, blobId: string): Promise<{ value: unknown }>
+}
+let tvData: TvData | null = null
+export const setTvData = (d: TvData | null) => {
+  tvData = d
 }
 
 export const api = {
@@ -325,16 +346,18 @@ export const api = {
   decideWrite: (runId: string, approvalId: number, approve: boolean, reason: string) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/approvals/${approvalId}`, { approve, reason }),
   blob: (runId: string, blobId: string) =>
-    request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
+    tvData?.blob(runId, blobId) ?? request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
   nodeHistory: (slug: string, nodeId: string) =>
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
   nodeLastRun: (slug: string, nodeId: string) =>
+    tvData?.nodeLastRun(slug, nodeId) ??
     request<LastRun | null>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/last-run`),
   /** Sends a recorded clip to the operator; answers the text that was heard ('' when nothing was), and the
    *  desktop's answer when the clip was a "start gestures" / "stop gestures" command. */
   sendVoice: async (slug: string, blob: Blob) => {
     const form = new FormData()
     form.append('audio', blob, clipName(blob))
+    refuseReadOnly('POST', `/api/workflows/${enc(slug)}/operator/voice`)
     const res = await fetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
     return parse<VoiceReply>(res)
   },
@@ -399,25 +422,36 @@ export const listStorage = (slug: string, nodeId: string) => request<StorageList
 export async function uploadStorage(slug: string, nodeId: string, file: File): Promise<void> {
   const form = new FormData()
   form.append('file', file, file.name)
+  refuseReadOnly('POST', storageBase(slug, nodeId))
   await parse<unknown>(await fetch(storageBase(slug, nodeId), { method: 'POST', body: form }))
 }
 
 export const deleteStorageFile = (slug: string, nodeId: string, path: string) =>
   request<void>('DELETE', `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`)
 
+/** Lets a page that cannot fetch media itself (the TV) answer media URLs; null falls back to the URL. */
+export type MediaResolver = (kind: 'file' | 'thumb' | 'handed', slug: string, a: string, b?: string) => string | null
+let mediaResolver: MediaResolver | null = null
+export const setMediaResolver = (r: MediaResolver | null) => {
+  mediaResolver = r
+}
+
 /** Where a stored file is served; the session cookie authenticates `<img>`, `<audio>` and links alike. */
 export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
+  mediaResolver?.('file', slug, nodeId, path) ??
   `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`
 
 /** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
+  mediaResolver?.('thumb', slug, nodeId, path) ??
   `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
 
 /** The reserved slug the super-operator's files and commands are stored under. */
 export const SUPER_SLUG = 'super'
 
 /** Where a file the Operator handed over is served. */
-export const handedFileUrl = (slug: string, id: string) => `/api/workflows/${enc(slug)}/files/${enc(id)}`
+export const handedFileUrl = (slug: string, id: string) =>
+  mediaResolver?.('handed', slug, id) ?? `/api/workflows/${enc(slug)}/files/${enc(id)}`
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')
@@ -613,6 +647,7 @@ const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/
  *  waiting command (the same id until it is acked). */
 export const gesturesApi = {
   poll: async (slug: string, tab: string, session: GestureSession, signal?: AbortSignal) => {
+    refuseReadOnly('POST', `${gestureBase(slug, tab)}/poll`)
     const res = await fetch(`${gestureBase(slug, tab)}/poll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -626,6 +661,7 @@ export const gesturesApi = {
   /** Drops the tab's lease now. Fire and forget; a beacon when the page is going away. */
   disconnect: (slug: string, tab: string, leaving = false) => {
     const url = `${gestureBase(slug, tab)}/disconnect`
+    if (readOnly) return
     if (leaving && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
     void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
   },

@@ -52,3 +52,15 @@ test('a load that finishes after a change does not undo the change', async () =>
   await loading;
   expect(usePrefs.getState().transcribeOn).toBe('phone');
 });
+
+test('the TV address defaults to none and is saved and read back', async () => {
+  const first = load();
+  await first.loadPrefs();
+  expect(first.usePrefs.getState().tvAddress).toBeNull();
+  await first.usePrefs.getState().set({ tvAddress: 'https://tv.example.com' });
+  jest.resetModules();
+  const second = load();
+  await second.loadPrefs();
+  await flush();
+  expect(second.usePrefs.getState().tvAddress).toBe('https://tv.example.com');
+});

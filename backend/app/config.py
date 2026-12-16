@@ -1,11 +1,16 @@
+import logging
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 REPO = Path(__file__).resolve().parents[2]
+log = logging.getLogger(__name__)
+# An exact https origin, or a local preview over http; never `null`, `*`, a path or credentials.
+TV_ORIGIN = re.compile(r"https://[a-z0-9.-]+(:\d+)?|http://(localhost|127\.0\.0\.1)(:\d+)?")
 
 
 class Settings(BaseSettings):
@@ -27,6 +32,10 @@ class Settings(BaseSettings):
         "http://localhost:7440", "http://localhost:7441",
         "http://127.0.0.1:7440", "http://127.0.0.1:7441",
     ]
+    # Origins of a TV page hosted elsewhere that may call /api/tv/ cross-origin (HARNESS_TV_ORIGINS,
+    # comma-separated exact origins, e.g. https://tv.example.com; http only for localhost and 127.0.0.1).
+    # Anything else is dropped with a warning. Empty: no cross-origin access.
+    tv_origins: Annotated[list[str], NoDecode] = []
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
     # The address a phone reaches TeamAI at (HARNESS_PUBLIC_URL, e.g. https://<machine>.<tailnet>.ts.net):
@@ -98,6 +107,23 @@ class Settings(BaseSettings):
     def _absolute(cls, v: Path) -> Path:
         # Sandboxed runs start in another folder, so a relative HARNESS_DATA_DIR would point nowhere there.
         return v.resolve()
+
+    @field_validator("tv_origins", mode="before")
+    @classmethod
+    def _origins(cls, v: object) -> object:
+        items = v.split(",") if isinstance(v, str) else v
+        if not isinstance(items, list):
+            return v
+        kept = []
+        for item in items:
+            origin = str(item).strip().rstrip("/").lower()
+            if not origin:
+                continue
+            if TV_ORIGIN.fullmatch(origin):
+                kept.append(origin)
+            else:
+                log.warning("HARNESS_TV_ORIGINS: %r is not an exact https origin; it is ignored", origin)
+        return kept
 
     @field_validator("sandbox_memory_max")
     @classmethod
