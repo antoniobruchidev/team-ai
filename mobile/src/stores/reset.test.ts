@@ -5,6 +5,7 @@ import { followOperator, useOperatorStatus } from './operator';
 import { followSuperStatus, useSuperStatus } from './superStatus';
 import { useUi } from './ui';
 import { useWorkflows } from './workflows';
+import { startWaitsPolling, useWaits } from './waits';
 import { api } from '@/api';
 import { setUnlock, getUnlock } from '@/unlockToken';
 import { ensureUnlock, useUnlock } from '@/unlock';
@@ -29,13 +30,14 @@ beforeEach(() => {
 afterEach(() => jest.useRealTimers());
 
 it('stops every poller, empties every store and forgets the remembered keys', async () => {
-  const unsubs = [followSuperStatus(), followCounts(), followOperator('a')];
+  const unsubs = [followSuperStatus(), followCounts(), followOperator('a'), startWaitsPolling()];
   await SecureStore.setItemAsync('teamai.workflow', 'a');
   await SecureStore.setItemAsync('teamai.filesSeen', '{}');
   useWorkflows.setState({ list: [{ slug: 'a' } as never], slug: 'a' });
   useCounts.setState({ proposals: 3, tickets: 2, filesNew: true, seen: { 'a:files': 1 }, newest: { 'a:files': 2 } });
   useSuperStatus.setState({ running: true, dogs: true, loaded: true });
   useUi.setState({ superOpen: true });
+  useWaits.setState({ slug: 'a', waits: [{ run_id: 'r', node_id: 'n' } as never], aside: true, draft: 'x' });
 
   await resetStores();
 
@@ -44,6 +46,7 @@ it('stops every poller, empties every store and forgets the remembered keys', as
   expect(useSuperStatus.getState()).toMatchObject({ running: false, dogs: false, loaded: false });
   expect(useOperatorStatus.getState()).toMatchObject({ slug: null, running: false });
   expect(useUi.getState().superOpen).toBe(false);
+  expect(useWaits.getState()).toMatchObject({ slug: null, waits: [], aside: false, draft: '' });
   expect(await SecureStore.getItemAsync('teamai.workflow')).toBeNull();
   expect(await SecureStore.getItemAsync('teamai.filesSeen')).toBeNull();
 

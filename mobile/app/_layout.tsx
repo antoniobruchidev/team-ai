@@ -1,12 +1,15 @@
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '@/api';
 import { gateAfter, routeFor, type Gate } from '@/gate';
 import { latest } from '@/latest';
 import { UnlockSheet } from '@/UnlockSheet';
 import { resetStores } from '@/stores/reset';
+import { useWaitsPoll } from '@/stores/waits';
+import { WaitStrip } from '@/WaitStrip';
 import { loadSession, onSessionChange, type Session } from '@/session';
 import { colors } from '@/theme';
 
@@ -38,6 +41,11 @@ export default function RootLayout() {
   }, [check]);
 
   const route = auth ? routeFor(auth.session, auth.gate) : null;
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+  useWaitsPoll(route === 'app');
+  // The main screen has its own strip and the card; sign-in and waiting are not app screens.
+  const strip = route === 'app' && pathname !== '/' && pathname !== '/sign-in' && pathname !== '/waiting';
 
   // Leaving the app screens (signed out, waiting, denied) ends all polling and forgets the server's state.
   useEffect(() => {
@@ -52,23 +60,26 @@ export default function RootLayout() {
         </View>
       )}
       {route && (
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Protected guard={route === 'sign-in'}>
-            <Stack.Screen name="sign-in" />
-          </Stack.Protected>
-          <Stack.Protected guard={route === 'waiting'}>
-            <Stack.Screen name="waiting" />
-          </Stack.Protected>
-          <Stack.Protected guard={route === 'app'}>
-            <Stack.Screen name="index" />
-            <Stack.Screen name="proposals" />
-            <Stack.Screen name="tickets" />
-            <Stack.Screen name="files" />
-            <Stack.Screen name="file/[slug]/[id]" />
-            <Stack.Screen name="shell/[id]" />
-            <Stack.Screen name="settings" />
-          </Stack.Protected>
-        </Stack>
+        <View style={{ flex: 1, backgroundColor: colors.bg }}>
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Protected guard={route === 'sign-in'}>
+              <Stack.Screen name="sign-in" />
+            </Stack.Protected>
+            <Stack.Protected guard={route === 'waiting'}>
+              <Stack.Screen name="waiting" />
+            </Stack.Protected>
+            <Stack.Protected guard={route === 'app'}>
+              <Stack.Screen name="index" />
+              <Stack.Screen name="proposals" />
+              <Stack.Screen name="tickets" />
+              <Stack.Screen name="files" />
+              <Stack.Screen name="file/[slug]/[id]" />
+              <Stack.Screen name="shell/[id]" />
+              <Stack.Screen name="settings" />
+            </Stack.Protected>
+          </Stack>
+          {strip && <WaitStrip main={false} bottomInset={insets.bottom} />}
+        </View>
       )}
       {route === 'app' && <UnlockSheet />}
     </>

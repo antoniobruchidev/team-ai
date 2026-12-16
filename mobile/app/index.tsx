@@ -7,6 +7,8 @@ import { useSuperStatus } from '@/stores/superStatus';
 import { useUi } from '@/stores/ui';
 import { voiceTarget } from '@/superPane';
 import { TopBar } from '@/TopBar';
+import { WaitCard } from '@/WaitCard';
+import { WaitStrip } from '@/WaitStrip';
 import { useWorkflows } from '@/stores/workflows';
 import { colors } from '@/theme';
 import { ReviewSheet } from '@/voice/ReviewSheet';
@@ -26,8 +28,10 @@ export default function Index() {
       <View style={{ flex: 85 }}>
         {focused && <OperatorPane key={slug ?? ''} slug={slug} />}
         {focused && <SuperPane />}
+        <WaitCard />
         <ReviewSheet />
       </View>
+      <WaitStrip main />
       <View style={{ flex: 15, alignItems: 'center', justifyContent: 'center' }}>
         <RecordButton target={voiceTarget({ superOpen, running: superRunning, slug })} />
       </View>

@@ -139,11 +139,13 @@ export function TopBar() {
                     void pick(item.slug);
                     setListOpen(false);
                   }}
+                  accessibilityLabel={item.waiting_for_you ? `${item.name}, waiting for you` : item.name}
                   style={styles.row}
                 >
                   <Text style={[styles.rowText, item.slug === slug && { color: colors.accent }]} numberOfLines={1}>
                     {item.name}
                   </Text>
+                  {item.waiting_for_you && <Text style={styles.waitingMark}>waiting for you</Text>}
                 </Pressable>
               )}
             />
@@ -191,7 +193,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
-  row: { minHeight: 48, paddingHorizontal: 16, justifyContent: 'center' },
-  rowText: { color: colors.text, fontSize: 16 },
+  row: { minHeight: 48, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rowText: { flex: 1, color: colors.text, fontSize: 16 },
+  waitingMark: {
+    backgroundColor: colors.superAmber,
+    color: colors.bg,
+    fontSize: 11,
+    fontWeight: '700',
+    borderRadius: 9,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
   empty: { color: colors.muted, padding: 16 },
 });
