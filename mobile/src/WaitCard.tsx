@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { keyboardBehavior } from '@/keyboardBehavior';
 import { Markdown } from '@/Markdown';
+import { WaitDisplay } from '@/WaitMedia';
 import { MONO } from '@/mono';
 import { current, useWaits } from '@/stores/waits';
 import { colors } from '@/theme';
@@ -18,6 +19,7 @@ function Card({ wait }: { wait: Wait }) {
   const kind = cardKind(wait);
   const { sending, error, draft, answer: answerAny, setAside, setDraft } = useWaits();
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const slug = useWaits((s) => s.slug);
   const label = kindLabel(wait);
   // Answers only the wait drawn here: if a poll put another in its place meanwhile, nothing is sent.
   const answer = (value: unknown) => answerAny(value, waitKey(wait));
@@ -92,7 +94,11 @@ function Card({ wait }: { wait: Wait }) {
       </>
     );
   } else if (kind === 'display') {
-    body = <Markdown text={wait.prompt} />;
+    body = (
+      <WaitDisplay wait={wait} slug={slug}>
+        <Markdown text={wait.prompt} />
+      </WaitDisplay>
+    );
     const buttons = buttonsOf(wait);
     footer = buttons.map((b, i) => (
       <Button key={`${i}:${b}`} text={b} ghost={i < buttons.length - 1} onPress={() => void answer(b)} disabled={sending} />

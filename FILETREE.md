@@ -1355,6 +1355,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:b8d83357-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
 - `WaitCard.tsx` — Full-screen card over the main screen's panes for the oldest waiting node: text, JSON, yes/no, Picker and Display answers, and Aside. <!--hash:71492ae6-->
+- `WaitMedia.tsx` — Shows a waiting Display's images, audio, video and sandboxed HTML page on the card, resolving blob references once per wait. <!--hash:cc4f8600-->
 - `WaitStrip.tsx` — Amber strip that brings the waiting card back (main screen when aside, every other app screen), or the short Already answered notice. <!--hash:9937fbcc-->
 - `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:b7e73122-->
 - `api.ts` — HTTP and WebSocket client: bearer token, device cookie, User-Agent, shell unlock, ApiError, per-request deadlines, reachability, size-capped raw bodies. <!--hash:e44605e5-->
@@ -1411,6 +1412,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlock.ts` — Holds the shell unlock: ensure with a reason, submit password, cancel, lapsed, lock, refusal sentences, sheet text; zustand store useUnlock. <!--hash:93c4bc2d-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
+- `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:3779d340-->
+- `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:91621f0c-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:739a3783-->
 - `waits.ts` — Types and pure helpers for nodes waiting for the owner: wait key, card kind, kind label, Picker choices, Display buttons, JSON check, strip text, answer outcome. <!--hash:551810f1-->
 - `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->

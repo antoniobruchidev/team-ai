@@ -9,6 +9,7 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Added
 
 - The phone app shows a full-screen card when a node in the picked workflow waits for you (Human input, Picker, Display with buttons), and marks waiting workflows in its list.
+- A waiting Display's images, audio, video and HTML page show on the phone app's card.
 - TeamAI can send your phone a notification when a node in a workflow is waiting for you (a per-workflow switch in the app).
 - While you cast a workflow, its Operator can move the TV's view: show a node and its last run, zoom out, open a box and go back.
 - The Operator can run a workflow again from a node, with that node's inputs from the last run.

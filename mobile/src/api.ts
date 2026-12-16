@@ -56,6 +56,13 @@ function requestHeaders(session: { token: string; device: string | null }, unloc
   return headers;
 }
 
+/** The headers `api()` sends, for players and images that fetch a file themselves. Needs the session loaded. */
+export function authHeaders(): Record<string, string> {
+  const session = cachedSession();
+  if (!session) throw new ApiError(401, null, 'Not signed in');
+  return requestHeaders(session);
+}
+
 /** How long a request may take, the body included, before it is given up: most calls. */
 export const TIMEOUT_MS = 15_000;
 /** The shell unlock, starting the super-operator and every `apiRaw` call. */
