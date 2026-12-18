@@ -44,9 +44,10 @@ function deviceClosed(code: number | undefined): boolean {
   return true
 }
 
-/** The super-operator's terminal. */
-export function superTerminalSocketUrl(): string {
-  return `${wsBase()}/ws/super/terminal`
+/** The super-operator's terminal. A remote device carries its unlock and asks to type; this machine needs neither. */
+export function superTerminalSocketUrl(unlock: string | null = null): string {
+  const base = `${wsBase()}/ws/super/terminal`
+  return unlock ? `${base}?type=1&unlock=${encodeURIComponent(unlock)}` : base
 }
 
 export function terminalSocketUrl(slug: string): string {
@@ -268,7 +269,7 @@ export function connectShellHandoffs(
   })
 }
 
-const SHELL_LOCKED = 4423
+export const SHELL_LOCKED = 4423
 
 export interface ShellSocket {
   keys(data: string): void

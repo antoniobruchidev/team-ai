@@ -18,10 +18,12 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn(), superIncidents: vi.fn(), clearIncident: vi.fn(), superReviews: vi.fn(), setDogs: vi.fn() } }
 })
 vi.mock('../components/TerminalPane', () => ({
-  default: ({ socketUrl }: { socketUrl?: string }) => <div data-testid="term">{socketUrl}</div>,
+  default: ({ socketUrl, onLocked }: { socketUrl?: string; onLocked?: () => void }) => (
+    <div data-testid="term">{socketUrl}<button type="button" onClick={onLocked}>lapse</button></div>
+  ),
 }))
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import FloatingWindow from '../components/FloatingWindow'
 import SuperOperatorButton from '../components/SuperOperator'
 import FilesButton from '../components/files/FilesButton'
@@ -796,5 +798,89 @@ describe('SuperOperatorButton', () => {
     await waitFor(() => expect(api.superReviews).toHaveBeenCalled())
     await within(win).findByRole('button', { name: 'Reviews' })
     expect(within(win).getByRole('button', { name: 'Reviews' })).not.toHaveClass('super-menu-alert')
+  })
+})
+
+describe('the super-operator from a browser on another device', () => {
+  const unlocks: string[] = []
+  beforeEach(() => {
+    unlocks.length = 0
+    const base = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shell/state') return json({ on: true, local: false, unlocked: false, has_password: true })
+      if (url === '/api/shell/unlock') {
+        unlocks.push(String(init?.body))
+        return json({ unlock: `tok${unlocks.length}` })
+      }
+      return base(url, init)
+    }))
+  })
+  const typePassword = async (win: HTMLElement) => {
+    await userEvent.type(await within(win).findByLabelText('Shell password'), 'secret-pw')
+    await userEvent.click(within(win).getByRole('button', { name: 'Unlock' }))
+  }
+
+  it('asks for the shell password before Start, then starts and opens a terminal it can type in', async () => {
+    const win = await open()
+    await waitFor(() => expect(useShell.getState().status).not.toBeNull())
+    await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
+    expect(api.startSuper).not.toHaveBeenCalled()
+    await typePassword(win)
+    await waitFor(() => expect(api.startSuper).toHaveBeenCalledTimes(1))
+    expect(await within(win).findByTestId('term')).toHaveTextContent('/ws/super/terminal?type=1&unlock=tok1')
+  })
+
+  it('asks before opening the terminal of one already running, and again when the unlock lapses', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle' }))
+    const win = await open()
+    await typePassword(win)
+    await userEvent.click(within(await within(win).findByTestId('term')).getByRole('button', { name: 'lapse' }))
+    expect(within(win).queryByTestId('term')).not.toBeInTheDocument()
+    expect(useShell.getState().unlock).toBeNull()
+    await typePassword(win)
+    expect(await within(win).findByTestId('term')).toHaveTextContent('unlock=tok2')
+    expect(api.startSuper).not.toHaveBeenCalled()
+  })
+
+  it('lets the dogs out after the password, asking to confirm once', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', dogs: false, dogs_blocked: null }))
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const win = await open()
+    await within(win).findByLabelText('Shell password')
+    await userEvent.click(within(win).getByRole('switch', { name: 'Dogs out' }))
+    expect(api.setDogs).not.toHaveBeenCalled()
+    await typePassword(win)
+    await waitFor(() => expect(api.setDogs).toHaveBeenCalledWith(true))
+    expect(ask).toHaveBeenCalledTimes(1)
+    ask.mockRestore()
+  })
+
+  it('stops it without the password', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle' }))
+    const win = await open()
+    await within(win).findByLabelText('Shell password')
+    await userEvent.click(within(win).getByRole('button', { name: 'Stop' }))
+    expect(api.stopSuper).toHaveBeenCalled()
+  })
+
+  it('asks again and retries when the server says the unlock ended', async () => {
+    useShell.setState({ unlock: 'old' })
+    vi.mocked(api.startSuper).mockRejectedValueOnce(new ApiError(403, { error: 'shell_locked', message: 'Unlock first.' }))
+    const win = await open()
+    await waitFor(() => expect(useShell.getState().status).not.toBeNull())
+    await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
+    await typePassword(win)
+    await waitFor(() => expect(api.startSuper).toHaveBeenCalledTimes(2))
+    expect(await within(win).findByTestId('term')).toHaveTextContent('unlock=tok1')
+  })
+
+  it('forgets a Start the owner did not unlock for once the window is hidden', async () => {
+    const win = await open()
+    await waitFor(() => expect(useShell.getState().status).not.toBeNull())
+    await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
+    await within(win).findByLabelText('Shell password')
+    await userEvent.click(within(win).getByRole('button', { name: 'Hide' }))
+    act(() => useShell.getState().setUnlock('later'))
+    expect(api.startSuper).not.toHaveBeenCalled()
   })
 })

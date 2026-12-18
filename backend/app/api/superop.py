@@ -108,8 +108,7 @@ def _desk_or_unlocked(conn: Request | WebSocket, p: Principal) -> bool:
     return conn.app.state.settings.shell_handoff and shell_allowed(conn, p, conn.app.state.shell_lock)
 
 
-LOCKED_MESSAGE = ("Unlock the shell on this device first. A browser on another device cannot do this yet: "
-                  "use this machine.")
+LOCKED_MESSAGE = "Unlock the shell on this device first, with the shell password."
 
 
 def _refuse(request: Request, off_message: str) -> HTTPException:
@@ -162,6 +161,7 @@ async def press(body: KeyRequest, request: Request, p: Principal = Depends(requi
     except RuntimeError:
         raise HTTPException(409, "the super-operator is not running") from None
     return Response(status_code=204)
+
 
 DOGS_HERE = "Let the dogs out from this machine only. You can bring them back in from any device."
 REVIEWS_MAX = 100
@@ -386,15 +386,39 @@ class _One:
 
 
 async def _drop_client_frames(ws: WebSocket) -> None:
-    """A remote viewer's keystrokes and resizes are read and dropped, until it disconnects."""
+    """A remote viewer's (the phone app's) keystrokes and resizes are read and dropped, until it disconnects."""
     while (await ws.receive())["type"] != "websocket.disconnect":
         pass
 
 
+async def _unlocked_to_pty(ws: WebSocket, who: Principal, service) -> None:
+    """A remote browser's keystrokes and resizes, each only while its unlock holds. A keystroke is
+    activity on the unlock, a resize is not; the first frame after it lapsed closes the socket."""
+    while True:
+        msg = await ws.receive()
+        if msg["type"] == "websocket.disconnect":
+            return
+        if not shell_allowed(ws, who, ws.app.state.shell_lock, refresh=bool(msg.get("bytes"))):
+            await ws.close(code=WS_LOCKED)
+            return
+        proc = service.process()
+        if proc is None:
+            continue
+        if msg.get("bytes"):
+            proc.write(msg["bytes"])
+        elif msg.get("text"):
+            try:
+                cols, rows = json.loads(msg["text"])["resize"]
+                proc.resize(int(cols), int(rows))
+            except (ValueError, KeyError, TypeError):
+                continue
+
+
 @ws_router.websocket("/ws/super/terminal")
 async def terminal(ws: WebSocket) -> None:
-    """This machine types into it. A remote owner device with its shell unlocked only watches: its
-    frames never reach the PTY, and the socket closes once the unlock lapses."""
+    """This machine types into it. A remote owner device needs its shell unlocked: it types when it asks
+    to (`type=1`, the web page) and only watches otherwise (the phone app, whose frames never reach the
+    PTY). Either way the socket closes once the unlock lapses."""
     await ws.accept()
     who = await principal_ws(ws)
     if who is None:
@@ -411,7 +435,12 @@ async def terminal(ws: WebSocket) -> None:
     queue = service.terminal_bus.subscribe(KEY)  # with the snapshot, so no chunk is lost or doubled
     backlog = service.scrollback()
     proc = service.process()
-    pump = _client_to_pty(ws, _One(service), KEY) if local else _drop_client_frames(ws)
+    if local:
+        pump = _client_to_pty(ws, _One(service), KEY)
+    elif ws.query_params.get("type") == "1":
+        pump = _unlocked_to_pty(ws, who, service)
+    else:
+        pump = _drop_client_frames(ws)
     receiver = asyncio.create_task(pump)
     getter: asyncio.Task | None = None
     try:

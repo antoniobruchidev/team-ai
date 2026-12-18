@@ -57,10 +57,10 @@ TeamAI also has a phone app for Android and iPhone, in `mobile/`. It signs in wi
 
 ## The super-operator from an allowed device
 
-The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. TeamAI now accepts these from an allowed device that has unlocked the shell with the shell password. This is for the phone app, which is not released yet. A browser on another device is still refused for now: the web page does not send the shell unlock when it starts the super-operator, lets the dogs out or opens its terminal, so do these from this machine. A device running the app may:
+The super-operator runs as you, so starting it and typing to it used to be possible only from this machine. TeamAI now accepts these from an allowed device that has unlocked the shell with the shell password, whether it uses the phone app or a browser. In a browser, the Super window asks for the password when you press `Start`, let the dogs out or open a running super-operator's terminal, and asks again after the unlock ends (10 idle minutes, or 30 seconds with the page hidden). Such a device may:
 
 - start the super-operator and let the dogs out;
-- watch its terminal. The terminal is output only from another device: what the device sends to it is dropped;
+- watch its terminal and, in a browser, type in it. The phone app only reads it: what the app sends to it is dropped;
 - send it a line of text, which goes in as if you had typed it and pressed Enter.
 
 Seeing whether it is running, stopping it, bringing the dogs in, and listing or reading the files it hands you need no unlock, as before. A command it hands you is listed, but its text stays hidden until the unlock, and attaching to its terminal needs the unlock too.
