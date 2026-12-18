@@ -10,6 +10,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 REPO = Path(__file__).resolve().parents[2]
 log = logging.getLogger(__name__)
 # An exact https origin, or a local preview over http; never `null`, `*`, a path or credentials.
+# Where the published TV page (the Cast receiver of the app ID in mobile/cast.json) is hosted.
+TV_PAGE_ORIGIN = "https://teamai.antoniobruchi.dev"
 TV_ORIGIN = re.compile(r"https://[a-z0-9.-]+(:\d+)?|http://(localhost|127\.0\.0\.1)(:\d+)?")
 
 
@@ -32,10 +34,11 @@ class Settings(BaseSettings):
         "http://localhost:7440", "http://localhost:7441",
         "http://127.0.0.1:7440", "http://127.0.0.1:7441",
     ]
-    # Origins of a TV page hosted elsewhere that may call /api/tv/ cross-origin (HARNESS_TV_ORIGINS,
-    # comma-separated exact origins, e.g. https://tv.example.com; http only for localhost and 127.0.0.1).
-    # Anything else is dropped with a warning. Empty: no cross-origin access.
-    tv_origins: Annotated[list[str], NoDecode] = []
+    # Origins of a TV page hosted elsewhere that may call /api/tv/ cross-origin. The default is the published
+    # page, so casting needs no setting. HARNESS_TV_ORIGINS replaces it (comma-separated exact origins, e.g.
+    # https://tv.example.com; http only for localhost and 127.0.0.1). Anything else is dropped with a warning.
+    # Set but empty: no cross-origin access.
+    tv_origins: Annotated[list[str], NoDecode] = [TV_PAGE_ORIGIN]
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
     # The address a phone reaches TeamAI at (HARNESS_PUBLIC_URL, e.g. https://<machine>.<tailnet>.ts.net):

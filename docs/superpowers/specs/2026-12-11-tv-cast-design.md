@@ -75,7 +75,9 @@ with no domain, no certificate and no account on anyone's server.
 - *(Built, owner's go 2026-12-11: a receiver page hosted on another origin
   than the user's TeamAI may call `/api/tv/` cross-origin when that origin is
   listed in `HARNESS_TV_ORIGINS`; CORS covers `/api/tv/` only, no
-  credentials, and an empty list, the default, allows no other origin.)*
+  credentials. Since 2026-12-18 the default list holds the published TV
+  page's origin, so casting needs no `.env` change on any install (owner's
+  call); the setting replaces it, and an empty one allows no other origin.)*
 
 ## Anti-goals (failure even if it works)
 

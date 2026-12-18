@@ -1,7 +1,7 @@
 """A TV page hosted on another origin may call the TV routes, and nothing else, when its origin is listed."""
 import pytest
 
-from app.config import Settings
+from app.config import TV_PAGE_ORIGIN, Settings
 
 TV = "https://tv.example.com"
 PREFLIGHT = {"Origin": TV, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"}
@@ -31,8 +31,27 @@ def _no_cors(r):
 def test_the_setting_reads_comma_separated_origins(monkeypatch, tmp_path):
     monkeypatch.setenv("HARNESS_TV_ORIGINS", " https://tv.example.com, https://b.example.com/ ,")
     assert Settings(env_file=None, _env_file=None).tv_origins == ["https://tv.example.com", "https://b.example.com"]
-    monkeypatch.delenv("HARNESS_TV_ORIGINS")
+
+
+def test_every_install_lets_in_the_published_tv_page_without_a_setting(monkeypatch):
+    monkeypatch.delenv("HARNESS_TV_ORIGINS", raising=False)
+    assert TV_PAGE_ORIGIN == "https://teamai.antoniobruchi.dev"
+    assert Settings(env_file=None, _env_file=None).tv_origins == [TV_PAGE_ORIGIN]
+
+
+def test_an_empty_setting_lets_no_other_site_in(monkeypatch):
+    monkeypatch.setenv("HARNESS_TV_ORIGINS", "")
     assert Settings(env_file=None, _env_file=None).tv_origins == []
+
+
+def test_the_published_tv_page_reads_the_tv_routes_and_nothing_else(client, tv_token, monkeypatch):
+    monkeypatch.delenv("HARNESS_TV_ORIGINS", raising=False)
+    _listed(client, *Settings(env_file=None, _env_file=None).tv_origins)
+    page = {"Origin": TV_PAGE_ORIGIN}
+    r = _bare(client).get(f"/api/tv/files/nope?tv={tv_token}", headers=page)
+    assert r.headers["access-control-allow-origin"] == TV_PAGE_ORIGIN
+    assert client.options("/api/tv/token/renew", headers={**PREFLIGHT, **page}).status_code == 204
+    _no_cors(client.get("/api/workflows", headers=page))
 
 
 @pytest.mark.parametrize("given, kept", [
@@ -72,12 +91,13 @@ def test_every_tv_response_varies_by_origin_once_origins_are_listed(client, tv_t
 
 
 def test_no_vary_header_is_added_while_no_origin_is_listed(client, tv_token):
+    _listed(client)
     r = _bare(client).get(f"/api/tv/files/nope?tv={tv_token}", headers={"Origin": TV})
     assert "Origin" not in r.headers.get("vary", "")
 
 
 def test_empty_setting_gives_no_cross_origin_access(client, tv_token):
-    assert client.app.state.settings.tv_origins == []
+    _listed(client)
     r = _bare(client).get(f"/api/tv/nodes/n/last-run?tv={tv_token}", headers={"Origin": TV})
     _no_cors(r)
     r = client.options("/api/tv/token/renew", headers=PREFLIGHT)
