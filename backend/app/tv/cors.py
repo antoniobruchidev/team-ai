@@ -1,6 +1,7 @@
 """Cross-origin access to the TV routes (/api/tv/) for a TV page hosted on another origin, and nothing else.
 
-Only origins listed in `settings.tv_origins` get CORS headers; an empty list (the default) changes nothing.
+Only origins listed in `settings.tv_origins` get CORS headers: the published TV page by default. An empty list
+changes nothing.
 With any origin listed, every /api/tv/ response carries `Vary: Origin`.
 A preflight needs no token (browsers send none); the route itself still checks the TV token."""
 from __future__ import annotations

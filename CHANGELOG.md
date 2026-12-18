@@ -21,7 +21,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
 - A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
 - The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV; while the phone passes the canvas on, it keeps its screen on. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked or the app is closed. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open).
-- A Cast receiver page hosted on another site can read the TV routes when its origin is listed in `HARNESS_TV_ORIGINS` in `.env`.
+- The published TV page can read the TV routes of any TeamAI install, with nothing to set up. If you host your own copy of the page, put its origin in `HARNESS_TV_ORIGINS` in `.env`; it replaces the published one.
 - The phone's Super pane shows a button per choice when the super-operator's session asks something, as the Operator pane does.
 
 ### Changed
@@ -39,6 +39,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
+- A TV page opened from a link reads the server's address and its TV token from the part after `#`, which the browser never sends to the site hosting the page. The old `?base=…&tv=…` form no longer works.
 - The super-operator's terminal is output-only in the phone app. From a browser on another device it takes keys only while the shell is unlocked.
 - The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 
