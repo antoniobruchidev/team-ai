@@ -40,8 +40,8 @@ Android and iPhone builds, each an installable "preview" build (`eas.json`: inte
 
 ```bash
 cd mobile
-eas build -p android --profile preview
-eas build -p ios --profile preview
+npx eas-cli@latest build -p android --profile preview
+npx eas-cli@latest build -p ios --profile preview
 ```
 
 Or build and install on an Android phone connected to this machine:
@@ -57,13 +57,13 @@ The iPhone build needs an Apple developer account and the phone registered with 
 
 Notifications for a workflow's waiting nodes (see "Answer waiting nodes on the phone" in `docs/guide/mobile-app.md`) need a Firebase project and an Expo project. Until then the app builds and works without them, and the bell on the workflow list is not shown.
 
-1. In `mobile/`, run `eas init` to create the EAS project under your Expo account. It prints the project ID. Keep it out of `app.json` and set `EAS_PROJECT_ID=<id>` where you build. For EAS cloud builds, add it as an EAS environment variable too.
+1. In `mobile/`, run `npx eas-cli@latest init` to create the EAS project under your Expo account. It prints the project ID. Keep it out of `app.json` and set `EAS_PROJECT_ID=<id>` where you build. For EAS cloud builds, add it as an EAS environment variable too.
 2. In the Firebase console, create a project and add an Android app with package `dev.teamai.app`. Download `google-services.json`.
-3. For a local build, put the file at `mobile/google-services.json`; git ignores it. For an EAS build, upload it as a file environment variable named `GOOGLE_SERVICES_JSON`.
-4. In Firebase, go to Project settings, Service accounts, and generate a new private key. In `mobile/`, run `eas credentials`, choose Android, then production, then Google Service Account, then "Manage your Google Service Account Key for Push Notifications (FCM V1)", and upload the key.
+3. For a local build, put the file at `mobile/google-services.json`; git ignores it. For an EAS build, upload it as a file environment variable named `GOOGLE_SERVICES_JSON`: `npx eas-cli@latest env:create --name GOOGLE_SERVICES_JSON --type file --visibility secret --environment preview --value ./google-services.json`.
+4. In Firebase, go to Project settings, Service accounts, and generate a new private key. In `mobile/`, run `npx eas-cli@latest credentials -p android`, choose a build profile (the key is kept for the app, so any profile will do), then Google Service Account, then "Manage your Google Service Account Key for Push Notifications (FCM V1)", and upload the key.
 5. Build a new preview APK and install it.
 6. In the app, open the workflow list, tap a workflow's bell and allow notifications. Then close the app and run a workflow with a Human input while the app is closed.
-7. Later, for iPhone: upload an Apple push key through `eas credentials` for iOS, and make a TestFlight build.
+7. Later, for iPhone: upload an Apple push key through `npx eas-cli@latest credentials` for iOS, and make a TestFlight build.
 
 People who install your APK need none of this. Their TeamAI only needs outbound internet to reach `exp.host`.
 

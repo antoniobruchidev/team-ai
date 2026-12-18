@@ -1312,7 +1312,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `LICENSE.md` — PolyForm Noncommercial License 1.0.0 for the phone app, with the required copyright notice. <!--hash:945c704b-->
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:4d3b14b0-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:650ff64f-->
 - `app.config.js` — Expo dynamic config: app.json plus the Cast plugin and receiver id, the notifications plugin, googleServicesFile and the EAS project id (all from the environment). <!--hash:1f41d789-->
 - `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:45641941-->
 - `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:6a5431a1-->
