@@ -5,6 +5,7 @@ import { reportFailure } from '@/authSignal';
 import { startPolling } from '@/polling';
 import { ensureUnlock, lapsed } from '@/unlock';
 import { sameGeneration } from './generation';
+import { useUi } from './ui';
 
 export const SUPER_POLL_MS = 5_000;
 
@@ -49,7 +50,7 @@ const failure = (e: unknown) => (e instanceof ApiError && e.code === 'shell_lock
 /** The super-operator's state, shared by the Super chip and its pane: it is polled once for the
  * whole app however many follow it. Starting it and letting the dogs out need the shell unlock:
  * they ask for the password first, and when the server says it lapsed they ask once more and retry once. */
-export const useSuperStatus = create<SuperState>((set) => {
+export const useSuperStatus = create<SuperState>((set, get) => {
   /** One POST per tap. The only resend is after `shell_locked` (the server refused it, so nothing was
    * done), once, with a fresh unlock; a timeout is never sent again: it may have been applied. */
   const act = async (path: string, init: { json?: unknown; unlock?: boolean; timeoutMs?: number } = {}, reason?: string) => {
@@ -95,7 +96,11 @@ export const useSuperStatus = create<SuperState>((set) => {
     loaded: false,
     error: null,
     start: () => act('/api/super/start', { unlock: true, timeoutMs: SLOW_TIMEOUT_MS }, 'to start the super-operator'),
-    stop: () => act('/api/super/stop'),
+    stop: async () => {
+      await act('/api/super/stop');
+      // Off: its pane goes too, and the Operator's under it shows. A failed stop keeps it, with the error.
+      if (!get().running && get().error === null) useUi.getState().setSuperOpen(false);
+    },
     setDogs: (on) => act('/api/super/dogs', on ? { json: { on }, unlock: true } : { json: { on } }, 'to let the dogs out'),
   };
 });

@@ -1,3 +1,4 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Choices } from '@/Choices';
@@ -82,6 +83,14 @@ function Open() {
             <Text style={[styles.buttonText, running && styles.stopText]}>{running ? 'Stop' : 'Start'}</Text>
           </Pressable>
         )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close the super-operator's pane"
+          onPress={() => useUi.getState().setSuperOpen(false)}
+          style={styles.close}
+        >
+          <MaterialCommunityIcons name="close" size={24} color={colors.text} />
+        </Pressable>
       </View>
       {!!sw.reason && <Text style={styles.note}>{sw.reason}</Text>}
       {!!line && <Text style={styles.error}>{line}</Text>}
@@ -140,6 +149,7 @@ const styles = StyleSheet.create({
   noteCenter: { color: colors.muted, fontSize: 15 },
   button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 8, backgroundColor: colors.accent },
   buttonText: { color: colors.bg, fontSize: 16, fontWeight: '600' },
+  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   stop: { backgroundColor: colors.panel2 },
   stopText: { color: colors.text },
 });

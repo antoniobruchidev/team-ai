@@ -1,6 +1,7 @@
 import { api, ApiError } from '@/api';
 import { ensureUnlock, lapsed } from '@/unlock';
 import { followSuperStatus, useSuperStatus, SUPER_POLL_MS } from './superStatus';
+import { useUi } from './ui';
 
 jest.mock('@/api', () => {
   class ApiError extends Error {
@@ -219,4 +220,29 @@ it('a double tap sends one request', async () => {
   mockApi.mockResolvedValue(status());
   await useSuperStatus.getState().stop();
   expect(mockApi).toHaveBeenCalledTimes(2);
+});
+
+describe('turning it off', () => {
+  beforeEach(() => useUi.setState({ superOpen: true }));
+
+  it('closes the pane, so the Operator under it shows', async () => {
+    useSuperStatus.setState({ running: true, loaded: true });
+    mockApi.mockResolvedValue(status({ state: 'stopped' }));
+    await useSuperStatus.getState().stop();
+    expect(useUi.getState().superOpen).toBe(false);
+  });
+
+  it('keeps the pane open when the stop failed, so its error shows', async () => {
+    useSuperStatus.setState({ running: true, loaded: true });
+    mockApi.mockRejectedValue(new ApiError(500, null, 'boom'));
+    await useSuperStatus.getState().stop();
+    expect(useUi.getState().superOpen).toBe(true);
+    expect(useSuperStatus.getState().error).toBe('boom');
+  });
+
+  it('turning the dogs off leaves the pane open', async () => {
+    mockApi.mockResolvedValue(status());
+    await useSuperStatus.getState().setDogs(false);
+    expect(useUi.getState().superOpen).toBe(true);
+  });
 });
