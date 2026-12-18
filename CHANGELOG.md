@@ -39,6 +39,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
+- A TV page opened from a link reads the server's address and its TV token from the part after `#`, which the browser never sends to the site hosting the page. The old `?base=…&tv=…` form no longer works.
 - The super-operator's terminal is output-only in the phone app. From a browser on another device it takes keys only while the shell is unlocked.
 - The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 

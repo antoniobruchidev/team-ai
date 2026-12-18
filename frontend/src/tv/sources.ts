@@ -53,6 +53,15 @@ export function startCastReceiver(framework: CastFramework, media: Map<string, s
 const enc = encodeURIComponent
 const encPath = (p: string) => p.split('/').map(enc).join('/')
 
+/** The server and TV token of a preview link, `tv.html#base=<host:port>&tv=<token>`. They ride after the `#`,
+ *  which a browser never sends, so the host serving the page doesn't see them. */
+export function previewLink(hash: string): { base: string; token: string } | null {
+  const params = new URLSearchParams(hash.replace(/^#/, ''))
+  const base = params.get('base')
+  const token = params.get('tv')
+  return base && token ? { base, token } : null
+}
+
 /** Media as the TV routes serve it, authorised by the token in `?tv=`. */
 function tvMediaResolver(origin: string, token: () => string): MediaResolver {
   return (kind, _slug, a, b) => {

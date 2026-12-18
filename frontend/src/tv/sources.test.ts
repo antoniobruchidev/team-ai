@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, handedFileUrl, setMediaResolver, storageFileUrl, storageThumbUrl } from '../api/client'
 import { encodeChunks } from './chunks'
 import type { TvMessage } from './protocol'
-import { castSource, DIRECT_WAIT_MS, directSource, HALF_LIFE_MS, NAMESPACE, startCastReceiver, type CastFramework, type CastReceiverContext } from './sources'
+import { previewLink, castSource, DIRECT_WAIT_MS, directSource, HALF_LIFE_MS, NAMESPACE, startCastReceiver, type CastFramework, type CastReceiverContext } from './sources'
 
 class FakeSocket {
   static all: FakeSocket[] = []
@@ -541,4 +541,12 @@ test('startCastReceiver starts the framework with the namespace as STRING and st
   phone(encodeChunks(JSON.stringify({ type: 'hello', v: 1, slug: 'a' }), 'x')[0])
   expect(got).toEqual([{ type: 'hello', v: 1, slug: 'a' }])
   src.stop()
+})
+
+test('a preview link carries its server and token after the #', () => {
+  expect(previewLink('#base=tv.example:8443&tv=t%2F1')).toEqual({ base: 'tv.example:8443', token: 't/1' })
+})
+
+test('a link without both a server and a token is no preview', () => {
+  for (const hash of ['', '#', '#base=h', '#tv=t', '#base=&tv=t']) expect(previewLink(hash)).toBeNull()
 })
