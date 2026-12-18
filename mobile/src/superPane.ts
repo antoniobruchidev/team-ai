@@ -23,9 +23,10 @@ export function dogsSwitch(a: { dogs: boolean; dogsBlocked: string | null }): {
   return { value: a.dogs, disabled: blocked, reason: blocked ? a.dogsBlocked : null };
 }
 
-/** Where the record button sends the text: the super-operator while its pane is open (none when it is
+/** Where the record button sends the text: the card's box while a Human input is up, else the super-operator while its pane is open (none when it is
  * stopped), else the chosen workflow's Operator, or none. */
-export function voiceTarget(a: { superOpen: boolean; running: boolean; slug: string | null }): Target | null {
+export function voiceTarget(a: { superOpen: boolean; running: boolean; slug: string | null; answering: boolean }): Target | null {
+  if (a.answering) return { kind: 'answer' };
   if (a.superOpen) return a.running ? { kind: 'super' } : null;
   return a.slug ? { kind: 'operator', slug: a.slug } : null;
 }

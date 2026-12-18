@@ -87,6 +87,19 @@ beforeEach(() => {
 })
 
 describe('TerminalPane', () => {
+  it('reports a lapsed shell unlock instead of writing disconnected', () => {
+    const onLocked = vi.fn()
+    render(<TerminalPane slug="super" popout={false} socketUrl="ws://x/ws/super/terminal" onLocked={onLocked} />)
+    const close = FakeSocket.instances[0]!.onclose as unknown as (e: { code: number }) => void
+    term.write.mockClear()
+    close({ code: 4423 })
+    expect(onLocked).toHaveBeenCalledTimes(1)
+    expect(term.write).not.toHaveBeenCalled()
+    close({ code: 1006 })
+    expect(onLocked).toHaveBeenCalledTimes(1)
+    expect(term.write).toHaveBeenCalledWith(expect.stringContaining('[disconnected]'))
+  })
+
   it('replays the scrollback at the size it was drawn for, then fits and sends its own size', () => {
     const { unmount } = render(<TerminalPane slug="example-loop" popout={false} />)
     const sock = FakeSocket.instances[0]!

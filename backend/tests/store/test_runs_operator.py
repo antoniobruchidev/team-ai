@@ -20,6 +20,7 @@ async def test_settings_default_to_edit(store):
         "operator_cap_usd": 5.0,
         "budget_usd": None,
         "ceiling_usd": None,
+        "notify_phone": False,
     }
 
 

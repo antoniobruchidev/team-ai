@@ -94,19 +94,26 @@ describe('shell and about', () => {
 });
 
 describe('signOut', () => {
-  it('ends the unlock on the server before the session is forgotten, and forgets it even when that fails', async () => {
+  it('drops the push token, then ends the unlock on the server, then forgets the session, whatever fails', async () => {
     const order: string[] = [];
-    await signOut({ lock: async () => void order.push('lock'), clear: async () => void order.push('clear') });
-    expect(order).toEqual(['lock', 'clear']);
-    order.length = 0;
-    await signOut({
+    const deps = (fail: 'none' | 'token' | 'lock') => ({
+      removeToken: async () => {
+        order.push('removeToken');
+        if (fail === 'token') throw new Error('down');
+      },
       lock: async () => {
         order.push('lock');
-        throw new Error('down');
+        if (fail === 'lock') throw new Error('down');
       },
       clear: async () => void order.push('clear'),
     });
-    expect(order).toEqual(['lock', 'clear']);
+    await signOut(deps('none'));
+    expect(order).toEqual(['removeToken', 'lock', 'clear']);
+    for (const fail of ['token', 'lock'] as const) {
+      order.length = 0;
+      await signOut(deps(fail));
+      expect(order).toEqual(['removeToken', 'lock', 'clear']);
+    }
   });
 });
 

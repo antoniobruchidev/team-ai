@@ -20,8 +20,7 @@ from conftest import OperatorClient, RemoteClient
 
 PW = "correct horse"
 LOCKED = {"error": "shell_locked",
-          "message": "Unlock the shell on this device first. A browser on another device cannot do this yet: "
-                     "use this machine."}
+          "message": "Unlock the shell on this device first, with the shell password."}
 
 
 class FakeProc:
@@ -190,8 +189,7 @@ def test_the_locked_refusal_names_the_error_first_and_says_what_to_do(app):
     detail = r.json()["detail"]
     assert list(detail) == ["error", "message"]  # the web's isShellLocked reads `error`, apiMessage `message`
     assert detail["error"] == "shell_locked"
-    assert detail["message"] == ("Unlock the shell on this device first. A browser on another device cannot do "
-                                 "this yet: use this machine.")
+    assert detail["message"] == "Unlock the shell on this device first, with the shell password."
 
 
 def _pending(client):
@@ -318,7 +316,7 @@ def test_remote_unlocked_terminal_streams_output(app):
         _until(ws, b"after")
 
 
-def test_remote_terminal_drops_what_the_client_sends(app):
+def test_remote_viewer_terminal_drops_what_the_client_sends(app):
     proc = _start_here(app)
     phone = _phone(app)
     with phone.websocket_connect(f"/ws/super/terminal?unlock={_unlock(phone)}") as ws:
@@ -331,6 +329,50 @@ def test_remote_terminal_drops_what_the_client_sends(app):
         _until(ws, b"still here")
     time.sleep(0.2)
     assert proc.writes == [] and proc.size == (80, 24)
+
+
+def test_remote_browser_that_asks_to_type_types(app):
+    """The web page opens its terminal with `type=1`; the phone app does not, and stays a viewer."""
+    proc = _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?type=1&unlock={_unlock(phone)}") as ws:
+        _recv(ws.receive_text)
+        _recv(ws.receive_bytes)
+        ws.send_bytes(b"hello\r")
+        ws.send_text(json.dumps({"resize": [100, 30]}))
+        _wait(lambda: proc.writes == [b"hello\r"] and proc.size == (100, 30))
+
+
+def test_asking_to_type_needs_the_unlock(app):
+    _start_here(app)
+    with _phone(app).websocket_connect("/ws/super/terminal?type=1") as ws:
+        assert _close_code(ws) == 4423
+
+
+def test_remote_keys_after_the_unlock_lapsed_are_not_typed(app, mono, monkeypatch):
+    monkeypatch.setattr(shell_api, "CHECK_S", 60)  # the keystroke's own check is what refuses it
+    proc = _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?type=1&unlock={_unlock(phone)}") as ws:
+        _recv(ws.receive_text)
+        _recv(ws.receive_bytes)
+        mono.t += IDLE_S + 1
+        ws.send_text(json.dumps({"resize": [10, 5]}))
+        ws.send_bytes(b"rm -rf ~\r")
+        assert _close_code(ws) == 4423
+    assert proc.writes == [] and proc.size == (80, 24)
+
+
+def test_remote_typing_keeps_the_unlock_alive(app, mono):
+    proc = _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?type=1&unlock={_unlock(phone)}") as ws:
+        _recv(ws.receive_text)
+        _recv(ws.receive_bytes)
+        for n in range(1, 4):
+            mono.t += IDLE_S - 10
+            ws.send_bytes(b"x")
+            _wait(lambda n=n: len(proc.writes) == n)
 
 
 def test_remote_terminal_closes_when_the_unlock_lapses(app, mono, monkeypatch):
@@ -418,3 +460,33 @@ def test_two_texts_do_not_interleave(app):
 
     app.portal.call(both)
     assert proc.writes == [paste_bytes("A"), b"\r", paste_bytes("B"), b"\r"]
+
+
+# -- menu keys -------------------------------------------------------------------
+
+def test_super_key_answers_a_menu(app):
+    """A tap on the phone's menu button: the digit (or Esc) is written as one keystroke."""
+    proc = _start_here(app)
+    phone = _phone(app)
+    r = phone.post("/api/super/key", json={"key": "1"}, headers={"X-Shell-Unlock": _unlock(phone)})
+    assert r.status_code == 204, r.text
+    assert app.post("/api/super/key", json={"key": "esc"}).status_code == 204
+    assert proc.writes == [b"1", b"\x1b"]
+
+
+def test_super_key_takes_only_menu_keys(app):
+    proc = _start_here(app)
+    for key in ("0", "10", "\r", "a", ""):
+        assert app.post("/api/super/key", json={"key": key}).status_code == 422
+    assert proc.writes == []
+
+
+def test_super_key_remote_locked_is_403(app):
+    proc = _start_here(app)
+    r = _phone(app).post("/api/super/key", json={"key": "1"})
+    assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    assert proc.writes == []
+
+
+def test_super_key_when_stopped_is_409(app):
+    assert app.post("/api/super/key", json={"key": "1"}).status_code == 409

@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
-import { terminalSocketUrl } from '../api/ws'
+import { SHELL_LOCKED, terminalSocketUrl } from '../api/ws'
 import { AGENT_LABEL, modeLimit, useOperator } from '../store/operator'
 import { copyText } from './copyText'
 
@@ -66,10 +66,16 @@ interface TerminalPaneProps {
   onScreen?: (lines: string[]) => void
   /** Another session's terminal socket (the super-operator's); the workflow Operator's when absent. */
   socketUrl?: string
+  /** The socket closed because this device's shell unlock ended. */
+  onLocked?: () => void
 }
 
 /** Floating window over the canvas showing the Operator's session (Claude Code, OpenCode or Codex). */
-export default function TerminalPane({ slug, popout, readOnly, fill, onScreen, socketUrl }: TerminalPaneProps) {
+export default function TerminalPane({ slug, popout, readOnly, fill, onScreen, socketUrl, onLocked }: TerminalPaneProps) {
+  const onLockedRef = useRef(onLocked)
+  useEffect(() => {
+    onLockedRef.current = onLocked
+  }, [onLocked])
   const onScreenRef = useRef(onScreen)
   useEffect(() => {
     onScreenRef.current = onScreen
@@ -140,7 +146,10 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen, s
       sendSize()
     }
 
-    ws.onclose = () => term.write('\r\n[disconnected]\r\n')
+    ws.onclose = (ev?: CloseEvent) => {
+      if (ev?.code === SHELL_LOCKED && onLockedRef.current) onLockedRef.current()
+      else term.write('\r\n[disconnected]\r\n')
+    }
     ws.onmessage = (m) => {
       if (typeof m.data === 'string') {
         const size = (JSON.parse(m.data) as { size?: [number, number] }).size

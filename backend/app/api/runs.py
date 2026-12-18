@@ -30,6 +30,7 @@ class StartRequest(BaseModel):
 class InputRequest(BaseModel):
     node_id: str
     value: Any = None
+    iteration: int | None = None  # the wait's iteration: a stale answer to an earlier wait is refused
 
 
 class RelayRequest(BaseModel):
@@ -202,11 +203,16 @@ async def step_run(run_id: str, request: Request) -> dict:
 async def provide_input(
     run_id: str, body: InputRequest, request: Request, p: Principal = Depends(principal)
 ) -> dict:
-    await _answer(request, run_id, body.node_id, body.value, by="operator" if p.kind == "operator" else "owner")
+    await _answer(
+        request, run_id, body.node_id, body.value, iteration=body.iteration,
+        by="operator" if p.kind == "operator" else "owner",
+    )
     return {}
 
 
-async def _answer(request: Request, run_id: str, node_id: str, value: Any, **provenance) -> None:
+async def _answer(
+    request: Request, run_id: str, node_id: str, value: Any, *, iteration: int | None = None, **provenance
+) -> None:
     try:  # a Picker's wait lists the choices shown: only one of those may answer it
         schema = _manager(request).waiting_schema(run_id, node_id)
     except (RunNotLive, KeyError):
@@ -214,7 +220,7 @@ async def _answer(request: Request, run_id: str, node_id: str, value: Any, **pro
     if schema and "x-choices" in schema and value not in schema.get("enum", []):
         raise HTTPException(422, "not one of the choices shown")
     try:
-        await _control(request, "provide_input", run_id, node_id, value, **provenance)
+        await _control(request, "provide_input", run_id, node_id, value, iteration=iteration, **provenance)
     except KeyError:
         raise HTTPException(409, f"node {node_id} is not waiting for input")
 

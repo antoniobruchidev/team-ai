@@ -18,9 +18,29 @@ A link from outside the app (a `teamai:` link on a web page, for example) cannot
 
 The top bar holds the workflow picker and five buttons: the super-operator (the robot icon), proposals, tickets, files and settings. Proposals and tickets show a count, and files shows a dot when something new was handed to you. Under the bar is the pane for the chosen workflow's Operator, and a record button at the bottom.
 
+## Answer waiting nodes on the phone
+
+When a node in the chosen workflow is waiting for you (a Human input for text, JSON or yes/no, a Picker, or a Display with buttons), a card covers the Operator and Super panes on the main screen, below the top bar. The top bar stays usable.
+
+- **Human input**: type the answer, or use the record button (below). A JSON answer is checked before it is sent.
+- **Picker**: one tap on a choice sends it.
+- **Display**: images, audio and video from Storage show above the markdown, then the node's HTML page, which is sealed off: it cannot reach TeamAI or load anything from the internet, and its links and forms are blocked. The buttons are at the bottom.
+
+If several nodes wait, the oldest comes first. `Aside` hides the card. An amber strip above the record button, "<Kind> waiting: <name>", brings it back. On the other screens (Settings, Proposals, Files, Tickets and so on) nothing is covered: the strip shows at the bottom, and a tap goes back to the main screen with the card.
+
+If the node was answered somewhere else, or the run stopped, the card closes by itself. An answer that arrives too late says "Already answered". In the workflow list, a workflow with a waiting node has an amber "waiting for you" pill.
+
+While the card is up, the record button types what you say into a waiting Human input's box instead of sending it to the Operator. With the card put aside, the record button goes to the pane as before.
+
+### Notifications
+
+Each row of the workflow list has a bell, shown only in builds with push set up. It is off by default. The first time you switch one on, the phone asks permission. A notification carries only the workflow's name and "<Kind> is waiting for you" (Human input, Picker or Display), never the prompt or choices. It goes through Expo and Google. Tapping it opens that workflow's card. Nothing is shown while the app is open on that workflow. Signing out in the app asks TeamAI to stop notifications for that phone; if TeamAI cannot be reached at that moment, it cannot.
+
+The one-time setup is in `mobile/README.md`, "Push notifications (the owner sets these up once)". Your TeamAI needs outbound internet to reach `exp.host`.
+
 ## When TeamAI cannot be reached
 
-At launch the app shows "Connecting…" until TeamAI answers or a request gives up. A request gives up after 15 seconds (30 for the shell password and starting the super-operator, about 4 and a half minutes for a voice clip sent to the machine). While TeamAI cannot be reached, the top bar says "Cannot reach TeamAI, retrying", the Operator's menu buttons are hidden, and once it answers again both terminals reopen and the workflow list is read again. The app never sends anything a second time by itself: a voice message that got no answer says "No answer from TeamAI: it may have arrived. Check the session before sending again.", and an approve, reject, dismiss or return that got no answer says it may have been applied and to pull to refresh before trying again.
+At launch the app shows "Connecting…" until TeamAI answers or a request gives up. A request gives up after 15 seconds (30 for the shell password and starting the super-operator, about 4 and a half minutes for a voice clip sent to the machine). While TeamAI cannot be reached, the top bar says "Cannot reach TeamAI, retrying", the menu buttons are hidden, and once it answers again both terminals reopen and the workflow list is read again. The app never sends anything a second time by itself: a voice message that got no answer says "No answer from TeamAI: it may have arrived. Check the session before sending again.", and an approve, reject, dismiss or return that got no answer says it may have been applied and to pull to refresh before trying again.
 
 ## The Operator pane
 
@@ -41,12 +61,15 @@ If the phone has no speech recognition, Settings says so and `On this phone` is 
 
 The robot icon in the top bar opens the super-operator's pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The password sheet names the server it is for and what it is about to do (for example "Type it to start the super-operator."), and it closes by itself, doing nothing, if the app goes to the background. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out first ends the unlock on the server, as `Lock now` does, then forgets it on the phone; if the server cannot be reached then, its copy lapses after 10 idle minutes.
 
+When the super-operator's session shows a numbered menu, such as a warning at start or a permission prompt, its pane shows one button per choice plus `Esc`, as the Operator's pane does.
+
 Need the shell password:
 
 - starting the super-operator;
 - letting the dogs out;
 - watching its terminal;
 - speaking to it (a voice message sent to it);
+- answering a menu on its screen (the buttons below).
 - the text of a handed shell command, and running it.
 
 Do not need it:

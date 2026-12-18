@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, apiMessage, SUPER_SLUG } from '../api/client'
+import { api, apiMessage, isShellLocked, SUPER_SLUG } from '../api/client'
 import { connectHanded, superTerminalSocketUrl } from '../api/ws'
 import { createHanded, HandedContext, type HandedStore } from '../store/handed'
-import { createShell, followDeviceLock, ShellContext } from '../store/shell'
+import { createShell, followDeviceLock, ShellContext, useShell } from '../store/shell'
 import { followSuperStatus, useSuperStatus } from '../store/superStatus'
 import type { Incident, IncidentNote, Review, SuperOperatorRow, SuperStatus } from '../types'
 import FileWindow from './files/FileWindow'
 import FloatingWindow from './FloatingWindow'
+import ShellUnlock from './shell/ShellUnlock'
 import ShellWindows from './shell/ShellWindow'
 import TerminalPane from './TerminalPane'
 
@@ -229,6 +230,16 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const running = status !== null && status.state !== 'stopped'
+  // Another device needs the shell password to start it, let the dogs out and open its terminal.
+  const shell = useShell((s) => s.status)
+  const unlock = useShell((s) => s.unlock)
+  const remote = shell !== null && !shell.local
+  const locked = remote && shell.on && unlock === null
+  /** What the owner pressed while locked: it runs once the password is accepted. */
+  const [pending, setPending] = useState<{ what: string; run: () => Promise<unknown> } | null>(null)
+  useEffect(() => {
+    if (unlock !== null) setPending(null) // unlocked, here or elsewhere: nothing old runs at a later unlock
+  }, [unlock])
   const liveIncidents = (incidents ?? []).filter((i) => i.state !== 'closed')
   const waiting = (rows ?? []).reduce((n, r) => n + r.pending_wakes, 0)
   const workflowsLabel = `Workflows${rows ? ` (${rows.length})` : ''}${waiting > 0 ? ` · ${waiting} waiting` : ''}`
@@ -270,7 +281,7 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   const setDogs = (on: boolean) => {
     if (busy) return
     if (on && !window.confirm(DOGS_ASK)) return
-    void act(() => api.setDogs(on))
+    void (on ? guarded('let the dogs out', () => api.setDogs(true)) : act(() => api.setDogs(false)))
   }
   // The note is for a reason the Start button does not already show; the switch's title still carries every reason.
   const dogsBlocked = status && !status.dogs && !status.dogs_needs_start ? (status.dogs_blocked ?? null) : null
@@ -308,6 +319,21 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
     }
   }
 
+  /** An action another device needs the shell unlock for: it asks for the password first, and again if the
+   * server says the unlock has ended. */
+  const guarded = async (what: string, run: () => Promise<unknown>) => {
+    if (locked) return setPending({ what, run })
+    await act(async () => {
+      try {
+        return await run()
+      } catch (err) {
+        if (!isShellLocked(err) || useShell.getState().status?.local) throw err
+        useShell.getState().setUnlock(null)
+        setPending({ what, run })
+      }
+    })
+  }
+
   /** The same guard the super-operator's own tool has: only an Operator that is idle right now. */
   const stopIdle = async (row: SuperOperatorRow) => {
     const now = (await api.operator(row.slug)).state
@@ -332,7 +358,7 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
           {running ? (
             <button type="button" disabled={busy} onClick={() => void act(api.stopSuper)}>Stop</button>
           ) : (
-            <button type="button" disabled={busy || status === null} onClick={() => void act(api.startSuper)}>Start</button>
+            <button type="button" disabled={busy || status === null} onClick={() => void guarded('start the super-operator', api.startSuper)}>Start</button>
           )}
           <DogsSwitch status={status} busy={busy} onToggle={setDogs} />
           <HeaderMenu
@@ -418,9 +444,24 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
           )}
         </section>
         <SuperCommands />
-        {running ? (
+        {unlock === null && (pending !== null || (locked && running)) ? (
+          <div className="shell-lockbox super-lockbox">
+            <p className="shell-locked">Locked</p>
+            <p className="file-note">{`Type the shell password to ${pending?.what ?? "open the super-operator's terminal"}.`}</p>
+            <ShellUnlock onUnlocked={() => pending && void act(pending.run)} />
+            {pending && <button type="button" onClick={() => setPending(null)}>Cancel</button>}
+          </div>
+        ) : running && shell === null ? (
+          <p className="super-note">Loading…</p>
+        ) : running ? (
           <div className="super-term">
-            <TerminalPane slug={SUPER_SLUG} popout={false} fill socketUrl={superTerminalSocketUrl()} />
+            <TerminalPane
+              slug={SUPER_SLUG}
+              popout={false}
+              fill
+              socketUrl={superTerminalSocketUrl(remote ? unlock : null)}
+              onLocked={() => useShell.getState().setUnlock(null)}
+            />
           </div>
         ) : (
           <p className="super-note">Start it to open its terminal.</p>

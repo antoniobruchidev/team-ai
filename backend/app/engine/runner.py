@@ -983,6 +983,32 @@ class RunManager:
         """The live runs of one workflow."""
         return [live for live in self._live.values() if live.slug == slug]
 
+    def owner_waits(self, slug: str) -> list[dict]:
+        """The nodes of `slug`'s live runs that wait for the owner (wait_input only), oldest first."""
+        out: list[dict] = []
+        for live in self.live_runs(slug):
+            nodes = {n.id: n for n in live.workflow.nodes}
+            for w in live.scheduler.open_waits():
+                node = nodes.get(w["node_id"])
+                kind = node.type if node is not None else ""
+                try:
+                    type_title = live.registry.get(kind).title
+                except KeyError:
+                    type_title = kind
+                display = None
+                if kind == "display":
+                    seen = live.io.get((w["node_id"], w["iteration"]), {}).get("inputs", {})
+                    display = {"clip": seen.get("clip"), "html": seen.get("html")}
+                out.append({
+                    "run_id": live.run_id, **w,
+                    "name": (node.title if node is not None and node.title else type_title) or w["node_id"],
+                    "type": kind, "display": display,
+                })
+        return sorted(out, key=lambda w: w["since"])
+
+    def slugs_waiting_for_owner(self) -> set[str]:
+        return {live.slug for live in self._live.values() if live.scheduler.open_waits()}
+
     def live_by_slug(self) -> dict[str, str]:
         """The scheduler status (running, waiting, paused, serving) of each workflow's live run."""
         return {
@@ -1029,10 +1055,12 @@ class RunManager:
         live.scheduler.step()
 
     async def provide_input(
-        self, run_id: str, node_id: str, value: Any, *, by: str = "owner", message_id: int | None = None
+        self, run_id: str, node_id: str, value: Any, *, by: str = "owner", message_id: int | None = None,
+        iteration: int | None = None,
     ) -> None:
-        """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
-        self._get(run_id).scheduler.provide_input(node_id, value, by, message_id)
+        """Raises RunNotLive, or KeyError when nothing is waiting on node_id (or, given `iteration`,
+        when the open wait is another iteration's)."""
+        self._get(run_id).scheduler.provide_input(node_id, value, by, message_id, iteration)
 
     async def decide_write(
         self, run_id: str, approval_id: int, approved: bool, reason: str | None, via: str

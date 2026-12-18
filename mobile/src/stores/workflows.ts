@@ -15,6 +15,8 @@ export interface WorkflowListItem {
   run: 'running' | 'waiting' | 'paused' | null;
   source: 'user' | 'example';
   has_example: boolean;
+  /** A node of it waits for the owner (Human input, Picker, Display with buttons). */
+  waiting_for_you?: boolean;
 }
 
 interface WorkflowsState {

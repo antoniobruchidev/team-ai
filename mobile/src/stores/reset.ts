@@ -6,6 +6,7 @@ import { useUi } from './ui';
 import { resetUnlock } from '@/unlock';
 import { setUnreachable } from '@/reach';
 import { nextGeneration } from './generation';
+import { stopWaitsPolling, useWaits } from './waits';
 import { WORKFLOW_KEY, useWorkflows } from './workflows';
 
 /** Sign-out (and any return to the gate): stops every poller, puts the stores back to their start
@@ -16,6 +17,8 @@ export async function resetStores(): Promise<void> {
   resetUnlock();
   stopOperatorPolling();
   stopCountsPolling();
+  stopWaitsPolling();
+  useWaits.getState().reset();
   useWorkflows.setState({ list: [], slug: null });
   useCounts.setState({ proposals: 0, tickets: 0, filesNew: false, seen: null, newest: {} });
   useSuperStatus.setState(initialSuperStatus);

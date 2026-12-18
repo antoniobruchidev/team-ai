@@ -8,6 +8,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- The phone app shows a full-screen card when a node in the picked workflow waits for you (Human input, Picker, Display with buttons), and marks waiting workflows in its list.
+- A waiting Display's images, audio, video and HTML page show on the phone app's card.
+- On the phone app, the record button types what you say into the box of a waiting Human input; you send it from the card.
+- TeamAI can send your phone a notification when a node in a workflow is waiting for you (a per-workflow switch in the app).
 - While you cast a workflow, its Operator can move the TV's view: show a node and its last run, zoom out, open a box and go back.
 - The Operator can run a workflow again from a node, with that node's inputs from the last run.
 - A phone app for Android and iPhone (in `mobile/`): the Operator by voice, the super-operator, proposals, tickets, handed files and shell commands.
@@ -18,6 +22,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
 - The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV; while the phone passes the canvas on, it keeps its screen on. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked or the app is closed. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open).
 - A Cast receiver page hosted on another site can read the TV routes when its origin is listed in `HARNESS_TV_ORIGINS` in `.env`.
+- The phone's Super pane shows a button per choice when the super-operator's session asks something, as the Operator pane does.
 
 ### Changed
 
@@ -26,11 +31,15 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
 - A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
 - Applying a workflow change to a live run with a budget is refused while something it adds has no price.
-- The backend now lets a paired device that has unlocked the shell start the super-operator, let the dogs out, watch its terminal and send it text. This is for the phone app, which is not released yet: a browser on another device is still refused these for now.
+- A paired device that has unlocked the shell with the shell password, in the phone app or a browser, can start the super-operator, let the dogs out and open its terminal. A browser can also type in it. Before, only this machine could.
+
+### Fixed
+
+- The Operator and Super no longer stop at Claude Code's "Loading development channels" warning after Claude Code 2.1.352 changed its wording.
 
 ### Security
 
-- The super-operator's terminal is output-only from another device.
+- The super-operator's terminal is output-only in the phone app. From a browser on another device it takes keys only while the shell is unlocked.
 - The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 
 ## [0.2.0] - 2026-12-06

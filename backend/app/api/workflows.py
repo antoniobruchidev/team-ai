@@ -112,7 +112,9 @@ def list_workflows(request: Request, p: Principal = Depends(principal)) -> list[
         rows = [r for r in rows if r["slug"] == p.slug]
     runs = request.app.state.run_manager.live_by_slug()
     operator = request.app.state.operator
-    return [{**r, "operator": operator.is_running(r["slug"]), "run": runs.get(r["slug"])} for r in rows]
+    waiting = request.app.state.run_manager.slugs_waiting_for_owner()
+    return [{**r, "operator": operator.is_running(r["slug"]), "run": runs.get(r["slug"]),
+             "waiting_for_you": r["slug"] in waiting} for r in rows]
 
 
 @router.post("/workflows", status_code=201, dependencies=[Depends(require_owner)])
@@ -288,6 +290,7 @@ async def delete_workflow(slug: str, request: Request) -> Response:
         except FileNotFoundError:
             raise HTTPException(404, "workflow not found")
         state.tv_tokens.revoke_slug(slug)  # a later workflow under this slug is not the one cast
+        await state.run_store.clear_notify_phone(slug)  # nor does it inherit the phone switch
     async with state.webhooks_lock:
         for name in await state.run_store.webhooks_delete_workflow(slug):
             state.webhook_secrets.delete(name)

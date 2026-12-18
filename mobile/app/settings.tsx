@@ -22,6 +22,7 @@ import {
   transcriptionNote,
   versionLine,
 } from '@/settings';
+import { removeToken } from '@/usePush';
 import { usePrefs } from '@/stores/prefs';
 import { colors } from '@/theme';
 import { useUnlock } from '@/unlock';
@@ -95,7 +96,7 @@ export default function SettingsScreen() {
   const askSignOut = () =>
     Alert.alert(SIGN_OUT_QUESTION, undefined, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void signOut({ lock, clear: clearSession }) },
+      { text: 'Sign out', style: 'destructive', onPress: () => void signOut({ removeToken, lock, clear: clearSession }) },
     ]);
 
   return (

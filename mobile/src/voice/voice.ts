@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import { usePrefs } from '@/stores/prefs';
+import { useWaits } from '@/stores/waits';
 import { ensureUnlock, lapsed } from '@/unlock';
 import { createVoiceFlow, VoiceError, MESSAGES, type ClipRecorder, type VoiceState } from './flow';
 import { removeClip } from './recorder';
@@ -32,6 +33,7 @@ export const voice = createVoiceFlow({
   phone: onPhone,
   transcribe: onMachine,
   remove: removeClip,
+  toCard: (text) => useWaits.getState().appendDraft(text),
   post: (path, json, opts) => api(path, { method: 'POST', json, unlock: opts?.unlock }),
   unlock: { ensure: ensureUnlock, lapsed },
   now: () => Date.now(),

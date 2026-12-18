@@ -12,8 +12,8 @@ from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 # The CLI paints this prompt by positioning words with cursor moves, so spaces between words
-# never reach the byte stream. Match on whitespace-stripped tokens.
-CHANNEL_PROMPT_MARKERS = (b"developmentchannels", b"Entertoconfirm")
+# never reach the byte stream. Match on whitespace-stripped, lowercased tokens (2.1.352 paints "enter to confirm").
+CHANNEL_PROMPT_MARKERS = (b"developmentchannels", b"entertoconfirm")
 
 _KEEP = {"\n", "\t"}
 UMASK = 0o007
@@ -21,7 +21,7 @@ UMASK = 0o007
 
 def _asks_channel_confirmation(scrollback: bytes) -> bool:
     """True once the CLI's --dangerously-load-development-channels prompt is fully painted."""
-    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback)))
+    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback))).lower()
     return all(m in plain for m in CHANNEL_PROMPT_MARKERS)
 
 

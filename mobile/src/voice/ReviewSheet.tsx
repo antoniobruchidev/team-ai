@@ -9,6 +9,7 @@ function useTargetName(target: Target | null): string {
   const list = useWorkflows((s) => s.list);
   if (!target) return '';
   if (target.kind === 'super') return 'Super';
+  if (target.kind === 'answer') return 'the card';
   return list.find((w) => w.slug === target.slug)?.name ?? target.slug;
 }
 

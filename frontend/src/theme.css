@@ -1584,6 +1584,7 @@ img.dw-clip { object-fit: contain; }
 .super-incident-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .super-incident-earlier summary { padding: 3px 12px; color: var(--mut); cursor: pointer; }
 .super-handed { background: var(--err); }
+.super-lockbox { padding: 8px 12px; border-top: 1px solid var(--line); }
 .super-term { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }
 /* Dogs out: the switch in the Super window's header, its badge in the top bar and the phone header */
 .super-dogs { display: inline-flex; align-items: center; gap: 6px; }

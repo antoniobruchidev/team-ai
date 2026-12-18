@@ -2,7 +2,7 @@
 // with error(message). Every side effect is injected (recorder, recogniser, transcriber, sender, unlock,
 // clock), so nothing here imports React or Expo.
 
-export type Target = { kind: 'operator'; slug: string } | { kind: 'super' };
+export type Target = { kind: 'operator'; slug: string } | { kind: 'super' } | { kind: 'answer' };
 export type Mode = 'phone' | 'machine';
 export type PhoneLanguage = 'it-IT' | 'en-US';
 
@@ -87,6 +87,8 @@ export interface FlowDeps {
   transcribe(uri: string): Promise<string>;
   /** Deletes a temporary clip. */
   remove(uri: string): void;
+  /** Types the text into the waiting card's box (nothing goes to the server; the owner sends from the card). */
+  toCard(text: string): void;
   post(path: string, json: unknown, opts?: { unlock?: boolean }): Promise<unknown>;
   unlock: { ensure(reason?: string): Promise<boolean>; lapsed(): void };
   now(): number;
@@ -172,7 +174,7 @@ const SUPER_REASON = 'to send to Super';
 const isShellLocked = (e: unknown) =>
   statusOf(e) === 403 && (e as { code?: unknown }).code === 'shell_locked';
 
-export function textPath(target: Target): string {
+export function textPath(target: Exclude<Target, { kind: 'answer' }>): string {
   return target.kind === 'super' ? '/api/super/text' : `/api/workflows/${encodeURIComponent(target.slug)}/operator/text`;
 }
 
@@ -304,6 +306,10 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
   }
 
   async function deliver(target: Target, text: string): Promise<'sent' | 'cancelled' | { gesture: GestureAnswer }> {
+    if (target.kind === 'answer') {
+      deps.toCard(text);
+      return 'sent';
+    }
     if (target.kind === 'operator') {
       const answer = (await deps.post(textPath(target), { text })) as { gesture?: GestureAnswer } | undefined;
       return answer?.gesture ? { gesture: answer.gesture } : 'sent';
@@ -337,7 +343,7 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       }
     } catch (e) {
       deps.failed?.(e);
-      if (mine === generation) fail(voiceMessage(e, target.kind));
+      if (mine === generation) fail(voiceMessage(e, target.kind === 'answer' ? 'record' : target.kind));
     }
   }
 

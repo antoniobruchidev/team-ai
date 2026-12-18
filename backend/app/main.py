@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, tv, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, tv, voice, waits, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.folders import ServerFolders
@@ -61,6 +61,8 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService, shell_ended
+from app.push.expo import ExpoPush
+from app.push.notifier import PhoneNotifier, compose_hooks
 from app.superop.incidents import Incidents
 from app.superop.reviews import Reviews
 from app.superop.service import SuperService
@@ -192,7 +194,13 @@ async def lifespan(app: FastAPI):
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
-        manager.on_waiting_input = wake.on_waiting_input
+        def workflow_name(slug: str) -> str:
+            return next((r.get("name") or slug for r in app.state.workflow_store.list() if r["slug"] == slug), slug)
+
+        expo = ExpoPush()
+        notifier = PhoneNotifier(run_store, app.state.devices, workflow_name, expo)
+        app.state.phone_notifier = notifier
+        manager.on_waiting_input = compose_hooks(wake.on_waiting_input, notifier.on_waiting_input)
         gate = CodeGate()
         await gate.load(run_store)
         await gate.approve_builtin_defaults(app.state.registry)
@@ -482,6 +490,8 @@ async def lifespan(app: FastAPI):
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
+            await notifier.aclose()  # a send still in flight is dropped
+            await expo.aclose()
             await tester.settle()  # each stopped test records its end before the store closes
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
@@ -584,7 +594,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.canvas_gestures.forget_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv, waits, push):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets

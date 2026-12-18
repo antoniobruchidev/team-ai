@@ -36,3 +36,13 @@ export function shownMenu(a: {
 
 /** TeamAI can be reached again: a terminal that may have been frozen meanwhile is opened afresh. */
 export const reconnected = (wasUnreachable: boolean, unreachable: boolean): boolean => wasUnreachable && !unreachable;
+
+/** Whose menu a choice button answers. */
+export type MenuTarget = { kind: 'operator'; slug: string } | { kind: 'super' };
+
+/** Where a menu key is posted. Super's terminal is watched unlocked, so its key carries the unlock. */
+export function keyRequest(target: MenuTarget): { path: string; unlock: boolean } {
+  return target.kind === 'super'
+    ? { path: '/api/super/key', unlock: true }
+    : { path: `/api/workflows/${encodeURIComponent(target.slug)}/operator/key`, unlock: false };
+}

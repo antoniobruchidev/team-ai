@@ -1,5 +1,5 @@
 import type { MenuChoice } from './menu';
-import { paneState, reconnected, sameMenu, shownMenu } from './operatorPane';
+import { keyRequest, paneState, reconnected, sameMenu, shownMenu } from './operatorPane';
 
 describe('paneState', () => {
   it('asks to pick a workflow when there is none', () => {
@@ -59,5 +59,14 @@ describe('reconnected', () => {
     expect(reconnected(false, false)).toBe(false);
     expect(reconnected(false, true)).toBe(false);
     expect(reconnected(true, true)).toBe(false);
+  });
+});
+
+describe('keyRequest', () => {
+  it("posts an Operator's key to its workflow, without the unlock", () => {
+    expect(keyRequest({ kind: 'operator', slug: 'my flow' })).toEqual({ path: '/api/workflows/my%20flow/operator/key', unlock: false });
+  });
+  it("posts Super's key to Super, carrying the unlock", () => {
+    expect(keyRequest({ kind: 'super' })).toEqual({ path: '/api/super/key', unlock: true });
   });
 });
