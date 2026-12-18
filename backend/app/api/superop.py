@@ -12,7 +12,7 @@ from typing import Annotated
 from app.api import shell as shell_api
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
-from app.api.operator import _client_to_pty
+from app.api.operator import ViewerSize, _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.voice import KeyRequest, TextRequest, check_text
@@ -391,7 +391,7 @@ async def _drop_client_frames(ws: WebSocket) -> None:
         pass
 
 
-async def _unlocked_to_pty(ws: WebSocket, who: Principal, service) -> None:
+async def _unlocked_to_pty(ws: WebSocket, who: Principal, service, viewer: ViewerSize) -> None:
     """A remote browser's keystrokes and resizes, each only while its unlock holds. A keystroke is
     activity on the unlock, a resize is not; the first frame after it lapsed closes the socket."""
     while True:
@@ -410,6 +410,7 @@ async def _unlocked_to_pty(ws: WebSocket, who: Principal, service) -> None:
             try:
                 cols, rows = json.loads(msg["text"])["resize"]
                 proc.resize(int(cols), int(rows))
+                viewer.known = (int(cols), int(rows))
             except (ValueError, KeyError, TypeError):
                 continue
 
@@ -435,17 +436,18 @@ async def terminal(ws: WebSocket) -> None:
     queue = service.terminal_bus.subscribe(KEY)  # with the snapshot, so no chunk is lost or doubled
     backlog = service.scrollback()
     proc = service.process()
+    viewer = ViewerSize(ws)
     if local:
-        pump = _client_to_pty(ws, _One(service), KEY)
+        pump = _client_to_pty(ws, _One(service), KEY, viewer)
     elif ws.query_params.get("type") == "1":
-        pump = _unlocked_to_pty(ws, who, service)
+        pump = _unlocked_to_pty(ws, who, service, viewer)
     else:
         pump = _drop_client_frames(ws)
     receiver = asyncio.create_task(pump)
     getter: asyncio.Task | None = None
     try:
-        if proc is not None and proc.size:
-            await ws.send_text(json.dumps({"size": list(proc.size)}))
+        if proc is not None:
+            await viewer.tell(proc.size)
         await ws.send_bytes(backlog)
         while True:
             if getter is None:
@@ -460,6 +462,8 @@ async def terminal(ws: WebSocket) -> None:
                 await ws.close(code=WS_LOCKED)
                 return
             if getter.done():
+                if (proc := service.process()) is not None:
+                    await viewer.tell(proc.size)
                 await ws.send_bytes(getter.result()["data"])
                 getter = None
     except WebSocketDisconnect:

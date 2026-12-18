@@ -147,7 +147,22 @@ async def set_agent(
     return await operator.status(slug)
 
 
-async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
+class ViewerSize:
+    """The terminal size one socket's viewer draws at. Output is drawn for the PTY's size, so a viewer
+    is told before output that follows a resize by another window. Its own resize is not sent back: an
+    echo could undo a newer one while its window is being dragged."""
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self.known: tuple[int, int] | None = None
+
+    async def tell(self, size) -> None:
+        if size and tuple(size) != self.known:
+            self.known = tuple(size)
+            await self.ws.send_text(json.dumps({"size": list(size)}))
+
+
+async def _client_to_pty(ws: WebSocket, service, slug: str, viewer: ViewerSize) -> None:
     """Binary frames are keystrokes; text frames `{"resize": [cols, rows]}`. Runs until disconnect."""
     while True:
         msg = await ws.receive()
@@ -162,6 +177,7 @@ async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
             try:
                 cols, rows = json.loads(msg["text"])["resize"]
                 proc.resize(int(cols), int(rows))
+                viewer.known = (int(cols), int(rows))
             except (ValueError, KeyError, TypeError):
                 continue
 
@@ -181,10 +197,10 @@ async def terminal(ws: WebSocket, slug: str) -> None:
     backlog = service.scrollback(slug)
     proc = service.process(slug)
     size = proc.size if proc else None
-    receiver = asyncio.create_task(_client_to_pty(ws, service, slug))
+    viewer = ViewerSize(ws)
+    receiver = asyncio.create_task(_client_to_pty(ws, service, slug, viewer))
     try:
-        if size:  # the scrollback was drawn for this size: the viewer replays it at that size first
-            await ws.send_text(json.dumps({"size": list(size)}))
+        await viewer.tell(size)  # the scrollback was drawn for this size: the viewer replays it at that size first
         await ws.send_bytes(backlog)
         while True:
             getter = asyncio.create_task(queue.get())
@@ -192,6 +208,8 @@ async def terminal(ws: WebSocket, slug: str) -> None:
             if not getter.done():  # client went away
                 getter.cancel()
                 return
+            if (proc := service.process(slug)) is not None:
+                await viewer.tell(proc.size)
             await ws.send_bytes(getter.result()["data"])
     except WebSocketDisconnect:
         pass

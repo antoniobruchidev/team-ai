@@ -343,6 +343,26 @@ def test_remote_browser_that_asks_to_type_types(app):
         _wait(lambda: proc.writes == [b"hello\r"] and proc.size == (100, 30))
 
 
+def test_a_viewer_is_told_when_another_window_resizes_the_terminal(app):
+    """Output after a resize is drawn for the new size: the phone must draw it at that size too."""
+    proc = _start_here(app)
+    phone, laptop = _phone(app), _phone(app)
+    with phone.websocket_connect(f"/ws/super/terminal?unlock={_unlock(phone)}") as viewer, \
+            laptop.websocket_connect(f"/ws/super/terminal?type=1&unlock={_unlock(laptop)}") as browser:
+        for ws in (viewer, browser):
+            assert json.loads(_recv(ws.receive_text)) == {"size": [80, 24]}
+            _recv(ws.receive_bytes)
+        browser.send_text(json.dumps({"resize": [100, 30]}))
+        _wait(lambda: proc.size == (100, 30))
+        app.portal.call(proc.feed, b"redrawn")
+        assert json.loads(_recv(viewer.receive_text)) == {"size": [100, 30]}
+        assert _recv(viewer.receive_bytes) == b"redrawn"
+        # The window that resized knows its size: an echo could undo a newer one while it is dragged.
+        assert _recv(browser.receive_bytes) == b"redrawn"
+        app.portal.call(proc.feed, b"more")
+        assert _recv(viewer.receive_bytes) == b"more"  # told once
+
+
 def test_asking_to_type_needs_the_unlock(app):
     _start_here(app)
     with _phone(app).websocket_connect("/ws/super/terminal?type=1") as ws:

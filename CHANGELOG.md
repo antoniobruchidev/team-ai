@@ -35,6 +35,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
+- The Operator's, Super's and a handed command's terminal no longer garbles its text on the phone or in a second window after another window changes its size.
 - The Operator and Super no longer stop at Claude Code's "Loading development channels" warning after Claude Code 2.1.352 changed its wording.
 
 ### Security
