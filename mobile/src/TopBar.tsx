@@ -24,13 +24,16 @@ function Chip(props: {
   color?: string;
   badge?: string;
   dot?: boolean;
+  /** What the chip opens is open now: a white ring around it. Left out for a chip that toggles nothing. */
+  on?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      accessibilityState={props.on === undefined ? undefined : { expanded: props.on }}
       onPress={props.onPress}
-      style={[styles.chip, { backgroundColor: props.background ?? colors.panel2 }]}
+      style={[styles.chip, { backgroundColor: props.background ?? colors.panel2 }, props.on && styles.chipOn]}
     >
       <MaterialCommunityIcons name={props.icon} size={22} color={props.color ?? colors.text} />
       {!!props.badge && (
@@ -118,7 +121,7 @@ export function TopBar() {
               />
             </View>
           )}
-          <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} />
+          <Chip label={superLabel} icon="robot" onPress={toggleSuper} background={color.chip} color={color.icon} on={superOpen} />
           <Chip
             label={`Proposals, ${proposals} waiting`}
             icon="lightbulb-on-outline"
@@ -210,6 +213,7 @@ const styles = StyleSheet.create({
   picker: { flex: 1, minWidth: 0, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 2 },
   pickerText: { flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: '600' },
   chips: { flexDirection: 'row', gap: 4 },
+  chipOn: { borderWidth: 3, borderColor: '#ffffff' },
   chip: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   castButton: { width: 40, height: 40 },
   badge: {
