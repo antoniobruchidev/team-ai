@@ -85,7 +85,7 @@ The owner drives TeamAI from the phone app: they talk to the Operator and cast t
   - **Human input, JSON:** the same box. The JSON is checked before sending, with a plain message when it doesn't parse.
   - **Human input, yes/no:** two big buttons.
   - **Picker:** the prompt and one row per choice, with its label and details. One tap sends that choice's id.
-  - **Display:** media in order above the markdown (images, audio and video play on the card). The HTML page shows in a sandboxed web view with no network and no access to TeamAI. The buttons go at the bottom, and a tap sends that button's label.
+  - **Display:** media in order above the markdown (images, audio and video play on the card). The HTML page shows in a sandboxed web view that cannot reach TeamAI or load anything from the internet, and its links and forms are blocked. Its scripts run, as on the desktop: the owner accepted (2026-12-18) that a script could still send a small signal out through browser features the page rules don't cover (WebRTC, connection hints), the same gap the desktop has. The buttons go at the bottom, and a tap sends that button's label.
 - **More than one wait.** The card shows the oldest first. After it is answered, the next one shows.
 - **Aside and back:** "aside" hides the card and shows the Operator pane. An amber strip above the record button reads "<Node kind> waiting: <node name>" and brings the card back on a tap. The strip stays until the wait is gone. A new wait brings the card up again by itself.
 - **Gone elsewhere.** If the wait disappears, because it was answered elsewhere or the run stopped, the card or strip closes. An answer refused with 409 closes it with a short notice, "already answered".
