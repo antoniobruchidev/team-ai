@@ -336,7 +336,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Selects the Operator agent (Claude Code, Codex or OpenCode) by the name stored for the workflow. <!--hash:cad4f16b-->
 - `base.py` — Interface every Operator agent implements: its launch context, launched process, and how wakes and text reach it. <!--hash:d1d4f32c-->
-- `claude_code.py` — Claude Code as the Operator: runs the CLI in a terminal, pulls wakes through its MCP channel and pastes text safely. <!--hash:db968af6-->
+- `claude_code.py` — Claude Code as the Operator: runs the CLI in a terminal, pulls wakes through its MCP channel and pastes text safely. <!--hash:12b81e69-->
 - `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:964abc0e-->
 - `codex_client.py` — JSON-RPC WebSocket client for the Codex app-server, classifying usage-limit and stale-turn errors. <!--hash:78e29d47-->
 - `codex_config.py` — Builds the Codex config overrides for each Operator mode and pins the supported Codex version. <!--hash:2bcf2e7a-->
@@ -712,7 +712,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `fake_sudo.py` — Stand-in for sudo in Operator tests that drops to the operator user and optionally mimics real sudo's environment reset. <!--hash:7b89336b-->
 - `op_user.py` — Test helper that runs an Operator as the harness-operator user through the fake sudo, with patched user lookups. <!--hash:d9044b35-->
 - `test_agent_env.py` — Tests that no Operator agent process inherits the owner's desktop display or clipboard variables. <!--hash:a5395ae5-->
-- `test_agents.py` — Tests agent selection and the Claude Code agent launch with its argv and environment in a pty. <!--hash:235f724a-->
+- `test_agents.py` — Tests agent selection and the Claude Code agent launch with its argv and environment in a pty. <!--hash:6e6b3318-->
 - `test_box_mcp.py` — Tests the box-level Operator MCP tools: read-only box and run tools and their API calls. <!--hash:af0ff794-->
 - `test_codex_client.py` — Tests the Codex app-server client against the fake codex server, including error classification. <!--hash:7b9e3229-->
 - `test_codex_config.py` — Tests the Codex configuration overrides generated for each Operator mode. <!--hash:aecdb91c-->

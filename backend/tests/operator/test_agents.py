@@ -72,6 +72,15 @@ def test_claude_on_output_confirms_once():
     assert a.on_output(launched, prompt) is None
 
 
+def test_claude_confirms_the_lowercase_prompt():
+    """Claude Code 2.1.352 paints "enter to confirm" in lowercase; the prompt is still answered."""
+    a = get_agent("claude_code", Settings())
+    launched = Launched(proc=None, session_id=None, files=[])
+    prompt = (b"WARNING: Loading development channels\n\x1b[1m\xe2\x9d\xaf\x1b[0m I am using this for local development\n"
+              b"  Exit\n\nenter to confirm \xc2\xb7 esc to cancel")
+    assert a.on_output(launched, prompt) == b"\r"
+
+
 def test_claude_resumes_only_a_session_that_reported_it():
     """Only the session's own report counts: a transcript in the owner's ~/.claude never does."""
     a = get_agent("claude_code", Settings())

@@ -32,6 +32,10 @@ Notable changes to TeamAI, in plain language. The format follows
 - Applying a workflow change to a live run with a budget is refused while something it adds has no price.
 - The backend now lets a paired device that has unlocked the shell start the super-operator, let the dogs out, watch its terminal and send it text. This is for the phone app, which is not released yet: a browser on another device is still refused these for now.
 
+### Fixed
+
+- The Operator and Super no longer stop at Claude Code's "Loading development channels" warning after Claude Code 2.1.352 changed its wording.
+
 ### Security
 
 - The super-operator's terminal is output-only from another device.
