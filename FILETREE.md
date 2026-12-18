@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:87bb3192-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:4cede8be-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -202,7 +202,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:ab2c1c0a-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
 - `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:248a5cc9-->
-- `superop.py` — Routes for the super-operator: owner start, stop and watch, its own agent API, and its channel messages. <!--hash:c981fde3-->
+- `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:a5987eec-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
@@ -466,7 +466,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reviewer.py` — Launches a fresh headless Claude Code session as the reviewer on the owner's subscription and reads its verdict. <!--hash:45614b57-->
 - `reviews.py` — The dogs-out switch: holds approval requests of edit workflows, applies the money rule and the reviewer's verdict. <!--hash:96a0be11-->
 - `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
-- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:77d78e9c-->
+- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:6035fea7-->
 
 ## backend/app/tv/
 
@@ -556,7 +556,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:34f1e079-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
-- `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs and text, and the output-only terminal. <!--hash:8e94da81-->
+- `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs, text and menu keys, and the output-only terminal. <!--hash:c4070f24-->
 - `test_telegram_api.py` — Tests the Telegram settings API: saving and removing the bot token and refusing operator access. <!--hash:bc3ee4bd-->
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
@@ -886,7 +886,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:74f30737-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:22792be7-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:b87e1529-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -1347,10 +1347,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/
 
-- `Choices.tsx` — Buttons for each choice of the Operator's on-screen menu plus Esc, woken shortly after the menu appears; a tap posts the key once. <!--hash:773a6d57-->
+- `Choices.tsx` — Buttons for each choice of an Operator's or Super's on-screen menu plus Esc, woken shortly after the menu appears; a tap posts the key once. <!--hash:16dd9e34-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
-- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:282b37f8-->
-- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal, unlock button. <!--hash:b747f8cf-->
+- `OperatorPane.tsx` — The main screen's Operator pane: start button, read-only terminal, menu choice buttons and the voice review sheet. <!--hash:7b918537-->
+- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, read-only terminal with menu choice buttons, unlock button. <!--hash:335881ee-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows. <!--hash:c9186eea-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:d98e1370-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
@@ -1381,8 +1381,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
 - `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
-- `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison and reconnect detection. <!--hash:8aaa5306-->
-- `operatorPane.ts` — Pure decisions for the Operator screen: pane state, which menu to offer (none while unreachable), menu signatures, reconnect detection. <!--hash:c4e6381e-->
+- `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, reconnect detection and where a menu key is posted. <!--hash:4b82850c-->
+- `operatorPane.ts` — Pure decisions for the Operator and Super screens: pane state, which menu to offer (none while unreachable), menu signatures, reconnect detection, where a menu key goes. <!--hash:cbad44fa-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
 - `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:b2f2baf5-->
@@ -1415,6 +1415,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
 - `usePush.ts` — Registers the Expo push token, sets the handler and Android channel, opens the card on a tap, per-workflow notify switch. <!--hash:c7033a53-->
+- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen and gives the choices to offer as buttons, hiding an answered one briefly; shared by the Operator and Super panes. <!--hash:a51a92f9-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->

@@ -274,6 +274,13 @@ class SuperService:
                 raise RuntimeError("the super-operator is not running")
             s.proc.write(b"\r")
 
+    def key(self, data: bytes) -> None:
+        """One menu keystroke (a digit or Esc) from the owner's phone. RuntimeError when no session is live."""
+        s = self._live()
+        if s is None:
+            raise RuntimeError("the super-operator is not running")
+        s.proc.write(data)
+
     async def shutdown(self) -> None:
         await self.stop()
 

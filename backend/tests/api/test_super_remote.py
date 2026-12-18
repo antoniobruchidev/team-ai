@@ -418,3 +418,33 @@ def test_two_texts_do_not_interleave(app):
 
     app.portal.call(both)
     assert proc.writes == [paste_bytes("A"), b"\r", paste_bytes("B"), b"\r"]
+
+
+# -- menu keys -------------------------------------------------------------------
+
+def test_super_key_answers_a_menu(app):
+    """A tap on the phone's menu button: the digit (or Esc) is written as one keystroke."""
+    proc = _start_here(app)
+    phone = _phone(app)
+    r = phone.post("/api/super/key", json={"key": "1"}, headers={"X-Shell-Unlock": _unlock(phone)})
+    assert r.status_code == 204, r.text
+    assert app.post("/api/super/key", json={"key": "esc"}).status_code == 204
+    assert proc.writes == [b"1", b"\x1b"]
+
+
+def test_super_key_takes_only_menu_keys(app):
+    proc = _start_here(app)
+    for key in ("0", "10", "\r", "a", ""):
+        assert app.post("/api/super/key", json={"key": key}).status_code == 422
+    assert proc.writes == []
+
+
+def test_super_key_remote_locked_is_403(app):
+    proc = _start_here(app)
+    r = _phone(app).post("/api/super/key", json={"key": "1"})
+    assert r.status_code == 403 and r.json()["detail"] == LOCKED
+    assert proc.writes == []
+
+
+def test_super_key_when_stopped_is_409(app):
+    assert app.post("/api/super/key", json={"key": "1"}).status_code == 409

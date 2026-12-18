@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { reconnected } from '@/operatorPane';
+import { Choices } from '@/Choices';
+import { menuSig, reconnected } from '@/operatorPane';
 import { useReach } from '@/reach';
 import { dogsLabel, dogsSwitch, errorLine, paneBody, staleLock, superView } from '@/superPane';
 import { useSuperStatus } from '@/stores/superStatus';
@@ -8,10 +9,11 @@ import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 import { TerminalView } from '@/TerminalView';
 import { useUnlock } from '@/unlock';
+import { useScreenMenu } from '@/useScreenMenu';
 
 /** The super-operator's pane: laid over the Operator's pane (which stays mounted underneath) while
- * the Super chip is on. Its terminal is read-only. Mounted only while open, so closing it closes
- * the terminal's socket. */
+ * the Super chip is on. Its terminal is read-only, with a button per choice of any menu on it. Mounted
+ * only while open, so closing it closes the terminal's socket. */
 export function SuperPane() {
   const open = useUi((s) => s.superOpen);
   if (!open) return null;
@@ -38,9 +40,13 @@ function Open() {
 
   // TeamAI answers again: the terminal's socket may be half-open, so a fresh one replaces it.
   const unreachable = useReach((s) => s.unreachable);
+  const { offered, onScreen, reset, answer } = useScreenMenu({ hasMenus: true, running, unreachable });
   const wasUnreachable = useRef(unreachable);
   useEffect(() => {
-    if (reconnected(wasUnreachable.current, unreachable)) setSession((n) => n + 1);
+    if (reconnected(wasUnreachable.current, unreachable)) {
+      reset();
+      setSession((n) => n + 1);
+    }
     wasUnreachable.current = unreachable;
   }, [unreachable]);
 
@@ -93,7 +99,11 @@ function Open() {
             </Pressable>
           </View>
         ) : (
-          <TerminalView key={session} path="/ws/super/terminal" unlock onClosed={onClosed} />
+          <>
+            <TerminalView key={session} path="/ws/super/terminal" unlock onScreen={onScreen} onClosed={onClosed} />
+            {/* Keyed by the menu: a new question gets fresh buttons, with no busy state or error line left over. */}
+            {offered && <Choices key={menuSig(offered)} target={{ kind: 'super' }} choices={offered} onSent={() => answer(offered)} />}
+          </>
         )}
       </View>
     </View>

@@ -22,6 +22,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - A view-only TV page that shows a workflow's live canvas full screen, for casting from the phone app.
 - The phone app can cast the picked workflow's live canvas to a Chromecast or Google TV; while the phone passes the canvas on, it keeps its screen on. A new TV address setting lets the TV read TeamAI itself, so it keeps updating while the phone is locked or the app is closed. Stop casting ends it; a TV left casting stops 12 hours after the phone last renewed it (the app renews while it is open).
 - A Cast receiver page hosted on another site can read the TV routes when its origin is listed in `HARNESS_TV_ORIGINS` in `.env`.
+- The phone's Super pane shows a button per choice when the super-operator's session asks something, as the Operator pane does.
 
 ### Changed
 

@@ -15,7 +15,7 @@ from app.api.handed import HandBody, store_file
 from app.api.operator import _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
-from app.api.voice import TextRequest, check_text
+from app.api.voice import KeyRequest, TextRequest, check_text
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
 from app.shell.lock import shell_allowed
@@ -150,6 +150,18 @@ async def say(body: TextRequest, request: Request, p: Principal = Depends(requir
         raise HTTPException(409, "the super-operator is not running") from None
     return Response(status_code=204)
 
+
+
+@router.post("/super/key", status_code=204)
+async def press(body: KeyRequest, request: Request, p: Principal = Depends(require_owner)) -> Response:
+    """A choice of the menu on its screen (the phone's button), typed as that one key."""
+    if not _desk_or_unlocked(request, p):
+        raise _refuse(request, THIS_MACHINE)
+    try:
+        request.app.state.superop.key(b"\x1b" if body.key == "esc" else body.key.encode())
+    except RuntimeError:
+        raise HTTPException(409, "the super-operator is not running") from None
+    return Response(status_code=204)
 
 DOGS_HERE = "Let the dogs out from this machine only. You can bring them back in from any device."
 REVIEWS_MAX = 100

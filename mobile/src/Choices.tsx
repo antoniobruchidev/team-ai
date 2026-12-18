@@ -3,14 +3,14 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import type { MenuChoice } from '@/menu';
-import { MENU_SETTLE_MS } from '@/operatorPane';
+import { keyRequest, MENU_SETTLE_MS, type MenuTarget } from '@/operatorPane';
 import { colors } from '@/theme';
 
-/** One button per choice of the Operator's on-screen menu, and Esc. A tap posts the key once (never again
- * after a timeout); `onSent` runs when the server took it, so the pane can hide this menu until the screen
+/** One button per choice of the on-screen menu (an Operator's or Super's), and Esc. A tap posts the key
+ * once (never again after a timeout); `onSent` runs when the server took it, so the pane can hide this menu until the screen
  * changes. Mount it keyed by the menu: the buttons wake MENU_SETTLE_MS after a menu appears, so a tap meant
  * for the menu before cannot land on this one. */
-export function Choices({ slug, choices, onSent }: { slug: string; choices: MenuChoice[]; onSent: () => void }) {
+export function Choices({ target, choices, onSent }: { target: MenuTarget; choices: MenuChoice[]; onSent: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [settled, setSettled] = useState(false);
@@ -27,7 +27,8 @@ export function Choices({ slug, choices, onSent }: { slug: string; choices: Menu
     setBusy(true);
     setError('');
     try {
-      await api(`/api/workflows/${encodeURIComponent(slug)}/operator/key`, { method: 'POST', json: { key } });
+      const { path, unlock } = keyRequest(target);
+      await api(path, { method: 'POST', json: { key }, unlock });
       onSent();
     } catch (e) {
       reportFailure(e);
