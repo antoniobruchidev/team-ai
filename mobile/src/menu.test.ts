@@ -133,10 +133,27 @@ describe('menuQuestion', () => {
     expect(menuQuestion([rule(40), ' Skript', '   if x:', '     y()', ' Weiter?', ...choices])).toBe('Skript\n  if x:\n    y()\nWeiter?');
   });
 
-  it('ends at a box edge as wide as the screen', () => {
-    for (const edge of [`╭${rule(38)}╮`, `╰${rule(38)}╯`, rule(40, '▔')]) {
-      expect(menuQuestion([' outside', edge, ' Weiter?', ...choices])).toBe('Weiter?');
+  it('is null at any other full-width line or box edge: only a ─ rule ends the block', () => {
+    for (const edge of [`╭${rule(38)}╮`, `╰${rule(38)}╯`, rule(40, '▔'), rule(40, '━'), rule(40, '═')]) {
+      expect(menuQuestion([rule(40), ' outside', edge, ' Weiter?', ...choices])).toBeNull();
     }
+  });
+
+  it('never gives a part of a block with a box in it', () => {
+    const box = [`╭${rule(38)}╮`, `│ rm -r build${' '.repeat(26)}│`, `╰${rule(38)}╯`];
+    const around = (b: string[]) => [rule(40), ' Bash command', ...b, ' Do you want to proceed?', ...choices];
+    expect(menuQuestion(around(box))).toBeNull();
+    const indented = [` ╭${rule(37)}╮`, ` │ rm -r build${' '.repeat(25)}│`, ` ╰${rule(37)}╯`];
+    expect(menuQuestion(around(indented))).toBe(['Bash command', ...indented.map((l) => l.slice(1)), 'Do you want to proceed?'].join('\n'));
+  });
+
+  it('is null when a solid rule stands between the two dashed ones', () => {
+    expect(menuQuestion(permissionScreen(60, [' rm -r build', rule(60), ' echo ok']))).toBeNull();
+  });
+
+  it('marks that take no column do not make a line wider than the rule', () => {
+    const line = ` ${'e\u0301'.repeat(30)}`;
+    expect(menuQuestion([rule(40), line, ...choices])).toBe(line.trim());
   });
 
   it('is null with nothing above the menu, or only blank lines', () => {
@@ -160,10 +177,32 @@ describe('menuQuestion', () => {
     expect(menuQuestion([])).toBeNull();
   });
 
-  it('does not take a line drawn inside the command for the edge of the block', () => {
-    const got = menuQuestion(permissionScreen(60, [' rm -r build', ` ${rule(59)}`, ' ┌───┐', ' echo ok']));
-    expect(got).toContain('rm -r build\n───');
-    expect(got).toContain('Bash command');
+  it('gives a long command whole, with the lines and the menu drawn inside it', () => {
+    const command = [
+      ' rm -r build && cp -r a/very/long/path/to/some/folder another',
+      ' /long/path',
+      ` ${rule(59)}`,
+      ' ┌───┐',
+      ' ❯ 1. Yes',
+      '   2. No',
+      ' echo ok',
+    ];
+    expect(menuQuestion(permissionScreen(62, command))).toBe(
+      [
+        'Bash command',
+        'Write "first" into first.txt',
+        '',
+        'rm -r build && cp -r a/very/long/path/to/some/folder another',
+        '/long/path',
+        rule(59),
+        '┌───┐',
+        '❯ 1. Yes',
+        '  2. No',
+        'echo ok',
+        '',
+        'Do you want to proceed?',
+      ].join('\n'),
+    );
   });
 
   it('does not take a short line for a full-width rule', () => {
@@ -171,12 +210,8 @@ describe('menuQuestion', () => {
     expect(menuQuestion(['───', ' Weiter?', ...choices])).toBeNull();
   });
 
-  it('keeps the 12 lines nearest the menu, the first saying that some are missing', () => {
-    const body = (n: number) => Array.from({ length: n }, (_, i) => ` line ${i + 1}`);
-    expect(menuQuestion([rule(40), ...body(12), ...choices])!.split('\n')).toEqual(body(12).map((l) => l.trim()));
-    const cut = menuQuestion([rule(40), ...body(20), ...choices])!.split('\n');
-    expect(cut).toHaveLength(12);
-    expect(cut[0]).toBe('…');
-    expect(cut.slice(1)).toEqual(body(20).slice(9).map((l) => l.trim()));
+  it('gives a long block whole', () => {
+    const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+    expect(menuQuestion([rule(40), ...body.map((l) => ` ${l}`), ...choices])).toBe(body.join('\n'));
   });
 });

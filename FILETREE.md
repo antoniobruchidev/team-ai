@@ -1403,8 +1403,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `linkIntent.ts` — Pure rule for links from outside the app: home screen on a cold start, ignored while running, so no link opens a screen. <!--hash:691fbfc2-->
 - `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:fbffd526-->
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
-- `menu.test.ts` — Tests menu parsing (permission prompts, wrapped labels, prose and old menus ignored) and the question above a menu, null when not understood. <!--hash:486a2a25-->
-- `menu.ts` — Reads a numbered selection menu off the bottom of a terminal screen, and the question in its own block above the choices, from the layout only. <!--hash:4787d51e-->
+- `menu.test.ts` — Tests menu parsing (permission prompts, wrapped labels, prose and old menus ignored) and the question above a menu: whole, or null when not understood. <!--hash:8f6ea036-->
+- `menu.ts` — Reads a numbered selection menu off the bottom of a terminal screen, and the whole question in its own block above the choices (or null), from the layout only. <!--hash:4cf414d5-->
 - `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, reconnect detection and where a menu key is posted. <!--hash:4b82850c-->
