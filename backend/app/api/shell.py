@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel
 
 from app.aio import end_tasks
-from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.api.identity import Principal, owner_ws, require_owner, require_same_slug
 from app.api.operator import ViewerSize
 from app.shell.handoffs import SHELL_OFF, UNKNOWN, HandoffRefused, ShellOff, UnknownHandoff, without_command
 from app.shell.lock import shell_allowed
@@ -121,11 +121,8 @@ async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue,
 @ws_router.websocket("/ws/shell/{id}")
 async def terminal(ws: WebSocket, id: str) -> None:
     await ws.accept()
-    who = await principal_ws(ws)
+    who = await owner_ws(ws)
     if who is None:  # refused, and already closed
-        return
-    if who.kind != "owner":
-        await ws.close(code=4403)
         return
     if not shell_allowed(ws, who, ws.app.state.shell_lock):
         await ws.close(code=WS_LOCKED)

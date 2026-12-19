@@ -11,7 +11,7 @@ from typing import Annotated
 
 from app.aio import end_tasks
 from app.api import shell as shell_api
-from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
+from app.api.identity import Principal, from_this_machine, owner_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
 from app.api.operator import ViewerSize, _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
@@ -102,12 +102,25 @@ async def clear_incident(id: int, request: Request, _: Principal = Depends(requi
 THIS_MACHINE = "The super-operator runs as your own user: start it and type in it from this machine only."
 
 
-def _desk_or_unlocked(conn: Request | WebSocket, p: Principal) -> bool:
+def _desk_or_unlocked(conn: Request | WebSocket, p: Principal, refresh: bool = True) -> bool:
     """A terminal as the owner's own user is a shell: this machine, or a remote owner device whose
-    shell unlock holds while shell handoffs are on. An HTTP check is activity on the unlock."""
+    shell unlock holds while shell handoffs are on. The check is activity on the unlock, unless `refresh` is False."""
     if from_this_machine(conn):
         return True
-    return conn.app.state.settings.shell_handoff and shell_allowed(conn, p, conn.app.state.shell_lock)
+    return conn.app.state.settings.shell_handoff and shell_allowed(
+        conn, p, conn.app.state.shell_lock, refresh=refresh)
+
+
+async def _watcher(ws: WebSocket, refresh: bool) -> Principal | None:
+    """The owner, where they may watch its session: one check for its terminal and its conversation.
+    None when refused, and the socket is already closed. `refresh`: opening it is activity on the unlock."""
+    who = await owner_ws(ws)
+    if who is None:
+        return None
+    if not _desk_or_unlocked(ws, who, refresh):
+        await ws.close(code=WS_LOCKED if ws.app.state.settings.shell_handoff else 4403)
+        return None
+    return who
 
 
 LOCKED_MESSAGE = "Unlock the shell on this device first, with the shell password."
@@ -423,18 +436,11 @@ async def terminal(ws: WebSocket) -> None:
     to (`type=1`, the web page) and only watches otherwise (the phone app, whose frames never reach the
     PTY). Either way the socket closes once the unlock lapses."""
     await ws.accept()
-    who = await principal_ws(ws)
+    who = await _watcher(ws, refresh=True)
     if who is None:
         return
-    if who.kind != "owner":
-        await ws.close(code=4403)
-        return
     local = from_this_machine(ws)
-    if not _desk_or_unlocked(ws, who):
-        await ws.close(code=WS_LOCKED if ws.app.state.settings.shell_handoff else 4403)
-        return
     service = ws.app.state.superop
-    lock = ws.app.state.shell_lock
     queue = service.terminal_bus.subscribe(KEY)  # with the snapshot, so no chunk is lost or doubled
     backlog = service.scrollback()
     proc = service.process()
@@ -460,7 +466,7 @@ async def terminal(ws: WebSocket) -> None:
                 return
             # Watching is not activity: the check does not keep the unlock alive, and a lapsed one
             # ends the socket before anything more is sent.
-            if not local and not shell_allowed(ws, who, lock, refresh=False):
+            if not _desk_or_unlocked(ws, who, refresh=False):
                 await ws.close(code=WS_LOCKED)
                 return
             if getter.done():
@@ -481,24 +487,11 @@ async def transcript(ws: WebSocket) -> None:
     watches; a remote owner device only while its shell unlock holds. Neither opening this socket nor
     watching it is activity on the unlock, and a lapse closes it with 4423 before anything more is sent."""
     await ws.accept()
-    who = await principal_ws(ws)
+    who = await _watcher(ws, refresh=False)
     if who is None:
         return
-    if who.kind != "owner":
-        await ws.close(code=4403)
-        return
-    state = ws.app.state
-    if from_this_machine(ws):
-        await serve(ws, state.super_transcript, KEY)
-        return
-
-    def allowed() -> bool:
-        return state.settings.shell_handoff and shell_allowed(ws, who, state.shell_lock, refresh=False)
-
-    if not allowed():
-        await ws.close(code=WS_LOCKED if state.settings.shell_handoff else 4403)
-        return
-    await serve(ws, state.super_transcript, KEY, allowed)
+    allowed = None if from_this_machine(ws) else lambda: _desk_or_unlocked(ws, who, refresh=False)
+    await serve(ws, ws.app.state.super_transcript, KEY, allowed)
 
 
 async def _acks(ws: WebSocket, store) -> None:

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.aio import end_tasks
-from app.api.identity import principal_ws
+from app.api.identity import owner_ws
 from app.api.shell import WS_LOCKED
 from app.transcript.entries import ID_MAX
 from app.transcript.store import PAGE, TranscriptStore
@@ -100,10 +100,6 @@ async def serve(ws: WebSocket, store: TranscriptStore, key: str, allowed: Callab
 async def transcript(ws: WebSocket, slug: str) -> None:
     """An Operator's conversation, for whoever may watch its terminal (app/api/operator.py)."""
     await ws.accept()
-    who = await principal_ws(ws)
-    if who is None:  # refused, and already closed
-        return
-    if who.kind != "owner":
-        await ws.close(code=4403)
+    if await owner_ws(ws) is None:  # refused, and already closed
         return
     await serve(ws, ws.app.state.transcripts, slug)

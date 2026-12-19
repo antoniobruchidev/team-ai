@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from pydantic import BaseModel, Field
 
 from app.aio import end_tasks
-from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.api.identity import Principal, owner_ws, principal_ws, require_owner, require_same_slug
 from app.operator.agents.opencode_config import ProviderKeyError
 from app.operator import wake_feed
 from app.operator.replies import REPLY_MAX
@@ -189,11 +189,7 @@ async def _client_to_pty(ws: WebSocket, service, slug: str, viewer: ViewerSize) 
 @ws_router.websocket("/ws/operator/{slug}/terminal")
 async def terminal(ws: WebSocket, slug: str) -> None:
     await ws.accept()
-    who = await principal_ws(ws)
-    if who is None:  # refused, and already closed
-        return
-    if who.kind != "owner":
-        await ws.close(code=4403)
+    if await owner_ws(ws) is None:  # refused, and already closed
         return
     service = ws.app.state.operator
     # Subscribe and snapshot in the same step, so no chunk is lost or doubled.
