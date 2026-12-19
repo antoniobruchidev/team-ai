@@ -471,6 +471,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/transcript/
 
 - `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
+- `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib and entries.py only <!--hash:4235ea9f-->
 - `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:c81aebaf-->
 - `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames <!--hash:ea72f07f-->
 
@@ -871,6 +872,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/transcript/
 
 - `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:f2925d40-->
+- `test_transcript_claude.py` — Tests for the Claude Code session parser and follower, on made-up session lines <!--hash:ab720200-->
 - `test_transcript_store.py` — Tests for the transcript store <!--hash:f4dfeae7-->
 
 ## backend/tests/tv/

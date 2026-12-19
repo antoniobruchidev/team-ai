@@ -191,7 +191,7 @@ Also: an unknown key gives an empty, unavailable head; `broken` gives `available
 
 **Files:**
 - Create: `backend/app/transcript/claude.py`
-- Test: `backend/tests/transcript/test_claude.py`, with line builders in the test file
+- Test: `backend/tests/transcript/test_transcript_claude.py`, with line builders in the test file
 
 **Interfaces:**
 - Consumes: `step_title`, `cut`.
@@ -205,16 +205,16 @@ Rules the tests pin:
 | Record | Entry |
 |---|---|
 | typed text | `owner` |
-| `<channel ... port="telegram">` | `owner`, the body without its tag |
+| `<channel ... port="telegram">` | `owner`, the body without its tag and without the sentences TeamAI puts around the owner's text |
 | any other channel message, direct or queued | `event`: the body's first non-empty line, at most 140 characters |
 | `queued_command` from the owner | `owner`, once |
 | assistant `text` block | `say` |
 | `tool_use` | `step`, `running`, until its `tool_result`: `done`, or `failed` when `is_error` |
-| a refused permission | the step's state is `refused` |
-| the question tool | `question`, with `answer` from its result |
+| a refused permission (`toolDenialByPerson` is true) | the step's state is `refused`; any other denial or interrupt is `failed` |
+| the question tool | `question`, with `answer` from its result's `toolUseResult.answers` |
 | `compact_boundary` | `note` "Conversation summarised" |
-| `[Request interrupted by user...` | `note` "Interrupted"; steps still running become `failed` |
-| thinking, `isCompactSummary`, other `isMeta`, `isSidechain`, task notifications, messages from other sessions, hook output, `queue-operation`, unknown kinds | nothing |
+| `[Request interrupted by user...` | `note` "Interrupted"; steps still running become `failed`. No note for `... for tool use]` right after a refused step |
+| thinking, `isCompactSummary`, other `isMeta`, `isSidechain`, task notifications, messages from other sessions, hook output, `queue-operation`, slash and `!` commands with their output (`<command-name>`, `<local-command-...>`, `<bash-...>`), unknown kinds | nothing |
 
 - [ ] **Step 1: Write the failing tests:** one per table row, and:
   - `test_a_half_written_line_waits_for_its_newline`: write the bytes of one line in two parts, split inside `é`; the first read gives nothing, the second gives the entry.
@@ -227,7 +227,7 @@ Rules the tests pin:
   - `test_a_new_session_id_starts_a_new_list`, and `test_a_session_with_no_file_yet` gives `transcript_start` only.
   - `test_frames_stay_under_512_kb` for a file that makes several megabytes of entries.
   - `test_a_truncated_file_is_read_again`: the file becomes shorter than the place kept; a new list starts.
-- [ ] **Step 2:** Run `scripts/test.sh tests/transcript/test_claude.py`. Expected: fails.
+- [ ] **Step 2:** Run `scripts/test.sh tests/transcript/test_transcript_claude.py`. Expected: fails.
 - [ ] **Step 3: Implement.** The file is the one match of `projects/*/{session_id}.jsonl`, and the session id must match `[0-9a-f-]{36}` before it goes into a glob. Keep the byte offset and the unfinished tail. The rewind rule, which the tests don't fully determine: keep `uuid -> parentUuid or logicalParentUuid` for every line. On each new prompt (typed or wake), walk up its ancestors to the nearest prompt already shown. If other shown prompts came after that one, drop from the first of them. If the walk reaches an unknown id, drop nothing. Take details from Task 1's record where it differs from this table, and correct the table.
 - [ ] **Step 4:** Run it again. Expected: passes.
 - [ ] **Step 5: Commit** `feat(transcript): read Claude Code's conversation file as entries`
