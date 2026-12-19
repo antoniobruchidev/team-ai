@@ -653,3 +653,159 @@ def test_nothing_is_sent_while_a_pane_turn_is_starting(client_voice, fake_log, m
     got = wait_replies(c, 1)
     assert got[0]["text"] == "echo: typed in the pane | " + _input(steers[0])
     _stop(c, fake_log)
+
+
+# --- the conversation ---
+
+
+def _conversation(c, slug="wf"):
+    return c.app.state.transcripts.page(slug, limit=100_000)["entries"]
+
+
+def _texts(c):
+    return [e.get("text", e.get("title")) for e in _conversation(c)]
+
+
+def _available(c):
+    return c.app.state.transcripts.head("wf")["available"]
+
+
+def _say(c, text):
+    live = c.app.state.operator.session_for("wf")
+    c.portal.call(live.agent.send_text, live.launched, live.proc, text)
+
+
+def _history(monkeypatch, tmp_path, turns):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps(turns))
+    monkeypatch.setenv("FAKE_CODEX_HISTORY", str(path))
+
+
+def test_the_conversation_holds_the_owner_the_wake_and_the_replies(client_codex, fake_log):
+    _start(client_codex)
+    _wait(lambda: _available(client_codex))
+    assert _texts(client_codex) == []
+    _say(client_codex, "hello")
+    wait_replies(client_codex, 1)
+    _enqueue(client_codex)
+    wait_replies(client_codex, 2)
+    _wait(lambda: len(_conversation(client_codex)) == 6)
+    assert [e["kind"] for e in _conversation(client_codex)] == ["owner", "say", "say", "event", "say", "say"]
+    assert _texts(client_codex)[:3] == ["hello", "working: hello", "echo: hello"]
+    assert _texts(client_codex)[3].startswith("Ticket 26 is live")
+    _stop(client_codex, fake_log, "wf")
+    assert client_codex.app.state.transcripts.epoch("wf") == 0
+
+
+def test_a_resumed_thread_sends_its_whole_history_and_goes_on(client_codex, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_TOOL_ONLY", "1")
+    _start(client_codex)
+    _say(client_codex, "one")
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "Ran: true"])
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    before = _conversation(client_codex)
+    _stop(client_codex, fake_log, "wf")
+    monkeypatch.delenv("FAKE_CODEX_TOOL_ONLY")
+    _start(client_codex)
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "Ran: true"])
+    assert _conversation(client_codex) == before
+    _say(client_codex, "two")
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "Ran: true", "two", "working: two", "echo: two"])
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_after_the_servers_connection_dropped_a_start_has_the_whole_conversation(client_codex, fake_log):
+    _start(client_codex)
+    _say(client_codex, "one")
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "echo: one"])
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    st = client_codex.app.state.operator.session_for("wf").launched.state
+    client_codex.portal.call(st.client._ws.close)
+    _wait(lambda: _status(client_codex)["state"] == "disconnected")
+    assert len(_texts(client_codex)) == 3  # what was said stays readable
+    _stop(client_codex, fake_log, "wf")
+    _start(client_codex)
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "echo: one"])
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_a_side_threads_items_are_not_in_the_conversation(client_codex, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_SIDE_THREAD", "1")
+    _start(client_codex)
+    _say(client_codex, "one")
+    wait_replies(client_codex, 1)
+    _say(client_codex, "two")
+    _wait(lambda: "echo: two" in _texts(client_codex))
+    assert "side reply" not in _texts(client_codex)
+    _stop(client_codex, fake_log, "wf")
+
+
+@pytest.mark.parametrize("turns", [None, {"new": "made up private words"}, [["made up private words"]]])
+def test_a_history_that_cant_be_read_leaves_the_rest_working(client_codex, fake_log, tmp_path, monkeypatch, caplog,
+                                                             turns):
+    _start(client_codex)
+    _stop(client_codex, fake_log, "wf")
+    _history(monkeypatch, tmp_path, turns)
+    _start(client_codex)
+    told = lambda: [r for r in caplog.records if "conversation can't be read" in r.getMessage()]  # noqa: E731
+    _wait(told)
+    _say(client_codex, "hello")
+    assert wait_replies(client_codex, 1)[0]["text"] == "echo: hello"
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    assert not _available(client_codex) and client_codex.app.state.transcripts.epoch("wf") and len(told()) == 1
+    assert "private words" not in caplog.text
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_trouble_with_the_live_conversation_leaves_the_rest_working(client_codex, fake_log, monkeypatch, caplog):
+    def boom(*a, **kw):
+        raise ValueError("made up private words")
+
+    _start(client_codex)
+    _wait(lambda: _available(client_codex))
+    monkeypatch.setattr("app.transcript.codex.Conversation._told", boom)
+    _say(client_codex, "hello")
+    assert wait_replies(client_codex, 1)[0]["text"] == "echo: hello"
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    assert "private words" not in caplog.text
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_a_long_history_does_not_hold_up_a_wake(client_codex, fake_log, tmp_path, monkeypatch):
+    _start(client_codex)
+    _stop(client_codex, fake_log, "wf")
+    _history(monkeypatch, tmp_path, [{"id": f"t{n}", "status": "completed", "items": [
+        {"type": "userMessage", "id": f"u{n}", "startedAtMs": 1_700_000_000_000, "content": [{"type": "text", "text": f"m{n}"}]},
+        {"type": "commandExecution", "id": f"c{n}", "command": "ls", "status": "completed", "exitCode": 0,
+         "aggregatedOutput": "y" * 2000}]} for n in range(3000)])
+    _start(client_codex)
+    _enqueue(client_codex)
+    assert wait_replies(client_codex, 1)
+    _wait(lambda: len(_conversation(client_codex)) == 6003)
+    assert _texts(client_codex)[0] == "m0" and _texts(client_codex)[-1].startswith("echo: ")
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_a_start_that_fails_after_launch_leaves_no_conversation(client_codex, monkeypatch):
+    import asyncio
+
+    async def broken(*a, **kw):
+        await asyncio.sleep(0.3)  # long enough for the list to be started
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(client_codex.app.state.run_store, "operator_session_set_pid", broken)
+    assert client_codex.post("/api/workflows/wf/operator/start").status_code == 409
+    assert client_codex.app.state.transcripts.epoch("wf") == 0
+
+
+def test_an_interrupted_turn_gives_the_note_live_and_after_a_resume(turns_2s, client_codex, fake_log):
+    _start(client_codex)
+    _say(client_codex, "one")
+    _wait(lambda: _texts(client_codex) == ["one", "working: one"])
+    st = client_codex.app.state.operator.session_for("wf").launched.state
+    client_codex.portal.call(st.client.call, "turn/interrupt", {"threadId": st.thread_id, "turnId": st.active_turn})
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "Interrupted"])
+    _stop(client_codex, fake_log, "wf")
+    _start(client_codex)
+    _wait(lambda: _texts(client_codex) == ["one", "working: one", "Interrupted"])
+    _stop(client_codex, fake_log, "wf")

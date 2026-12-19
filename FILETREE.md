@@ -473,6 +473,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
 - `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib, entries.py and wake.py only <!--hash:5bf6b54b-->
+- `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:40f78fec-->
 - `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:c81aebaf-->
 - `opencode.py` — OpenCode messages as transcript entries, and a session's list kept in step: whole history first, then changes and reverts <!--hash:98529477-->
 - `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames, and the feed an adapter fills one through <!--hash:0abfb497-->
@@ -877,6 +878,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:f2925d40-->
 - `test_transcript_claude.py` — Tests for the Claude Code session parser and follower, on made-up session lines <!--hash:d9ed61de-->
+- `test_transcript_codex.py` — Tests for Codex items as entries and the list kept in step with a thread, on made-up items <!--hash:16e7744f-->
 - `test_transcript_opencode.py` — Tests for OpenCode messages as entries and the list kept in step with a session, on made-up messages <!--hash:04af1af0-->
 - `test_transcript_store.py` — Tests for the transcript store <!--hash:f4dfeae7-->
 

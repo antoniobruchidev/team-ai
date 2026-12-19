@@ -31,3 +31,10 @@ def wake_entry(meta: dict[str, str], body: str) -> dict:
     elif meta.get("kind") == "operator":
         sender, wrapped = meta.get("from", ""), _FROM_OPERATOR.match(body)
     return {"kind": "event", "text": _event_line(wrapped[1], sender) if wrapped else _event_line(body)}
+
+
+def wake_text_entry(body: str) -> dict:
+    """The same for an agent that keeps only a wake's content: TeamAI writes every content's first
+    words itself, so they tell which port it came through."""
+    port = "telegram" if _TELEGRAM.match(body) else "super" if _FROM_SUPER.match(body) else ""
+    return wake_entry({"port": port}, body)

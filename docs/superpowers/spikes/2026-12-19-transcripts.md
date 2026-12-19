@@ -176,6 +176,20 @@ Under both, nothing else is drawn: the menu is the last thing on the screen (the
 ## OpenCode and Codex
 
 - OpenCode: nothing recorded here; the brief's `/openapi.json` reading of 2.3.0 stands (Task 7 reads it).
-- Codex: `scripts/spike-codex-history.py THREAD_ID` (see its top lines) prints, for a thread that ran commands, the counts of
-  `thread.turns[*].items[*].type`, the field names per type, and whether `commandExecution` items carry `command` and
-  `aggregatedOutput`. It starts no turn and prints no text. **Not run here**: it needs the Operator OS user. Result to be added here once the owner has run it.
+- Codex: the owner ran `scripts/spike-codex-history.py THREAD_ID` (it starts no turn and prints no text) on 2026-12-19,
+  Codex 0.169.0, a thread of 67 turns that had run commands. **`thread/resume` answers the whole history** in
+  `thread.turns[*].items[*]`, tool calls and their output included. Every item has `type`, `id`, `startedAtMs` and
+  `completedAtMs`; each type had the same fields on every one of its items:
+
+  | `type` | Items | Other fields |
+  |---|---|---|
+  | `userMessage` | 90 | `clientId`, `content` |
+  | `agentMessage` | 131 | `text`, `phase`, `questions`, `moderation`, `delivery`, `memoryCitation` |
+  | `commandExecution` | 53 | `command` (a string in all), `cwd`, `status`, `commandActions`, `aggregatedOutput` (a string in 50), `exitCode`, `durationMs`, `source`, `processId`, `pluginId`, `scriptPath` |
+  | `mcpToolCall` | 248 | `server`, `tool`, `status`, `arguments`, `result`, `error`, `readOnlyHint`, `appContext`, `mcpAppUi`, `pluginId`, `durationMs` |
+  | `webSearch` | 30 | `query`, `action`, `results` |
+  | `reasoning` | 88 | `summary`, `content` |
+  | `sleep` | 6 | `durationMs` |
+
+  Not recorded: the values' inner shapes, the fields of a turn, whether an item's `id` here equals its `id` in the live
+  notifications, what a rollback or a compaction leaves in the history, and `fileChange` items (the thread had none).
