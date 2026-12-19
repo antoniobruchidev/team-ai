@@ -244,7 +244,8 @@ async def lifespan(app: FastAPI):
                                              transcripts=app.state.transcripts)
         await app.state.operator.clear_leftovers()
         app.state.superop = SuperService(settings, app.state.tokens, run_store, Launcher(), app.state.operator,
-                                         wake, app.state.workflow_store)
+                                         wake, app.state.workflow_store,
+                                         transcripts=app.state.super_transcript)
         app.state.superop.clear_leftovers()
 
         async def super_command_ended(h: dict) -> None:

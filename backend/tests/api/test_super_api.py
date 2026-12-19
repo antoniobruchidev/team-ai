@@ -55,7 +55,7 @@ def _super(client) -> dict:
 
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
-        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0,
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0, "waiting": False,
         "dogs": False, "dogs_blocked": "Start the super-operator first.",
         "dogs_needs_start": True}
 

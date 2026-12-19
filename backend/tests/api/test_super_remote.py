@@ -5,7 +5,9 @@ import asyncio
 import json
 import queue
 import threading
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -510,3 +512,249 @@ def test_super_key_remote_locked_is_403(app):
 
 def test_super_key_when_stopped_is_409(app):
     assert app.post("/api/super/key", json={"key": "1"}).status_code == 409
+
+
+# -- the conversation ----------------------------------------------------------
+
+FEED = "/ws/super/transcript"
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def _rec(type_, uuid, parent=None, **more):
+    return {"type": type_, "uuid": uuid, "parentUuid": parent, "isSidechain": False,
+            "timestamp": "2027-01-15T08:00:00.000Z", **more}
+
+
+def typed(uuid, text, parent=None):
+    return _rec("user", uuid, parent, message={"role": "user", "content": text},
+                origin={"kind": "human"}, promptSource="typed")
+
+
+def said(uuid, text, parent=None):
+    return _rec("assistant", uuid, parent, message={"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+
+def operator_to_super(text, kind="operator", uuid="w1", parent=None):
+    from app.superop.service import frame
+
+    made = frame({"id": 3, "workflow_slug": "demo", "kind": kind, "text": text})
+    attrs = " ".join(f'{k}="{v}"' for k, v in made["meta"].items())
+    body = f'<channel source="super" {attrs}>\n{made["content"]}\n</channel>'
+    return _rec("user", uuid, parent, isMeta=True, origin={"kind": "channel", "server": "super"},
+                promptSource="system", message={"role": "user", "content": body})
+
+
+def data(*records):
+    return "".join(json.dumps(r) + "\n" for r in records).encode()
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    from app.superop import service
+
+    monkeypatch.setattr(service, "FOLLOW_S", 0.05)
+
+
+def _file(tmp_path) -> Path:
+    folder = tmp_path / "projects" / "-srv-demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{SID}.jsonl"
+
+
+def _session_file(tmp_path, status="idle") -> None:
+    (tmp_path / "sessions").mkdir(exist_ok=True)
+    (tmp_path / "sessions" / "4242.json").write_text(json.dumps({"sessionId": SID, "status": status}))
+
+
+def _say(tmp_path, *records) -> None:
+    with _file(tmp_path).open("ab") as f:
+        f.write(data(*records))
+
+
+def _next(ws, timeout=10.0) -> dict:
+    return json.loads(_recv(ws.receive_text, timeout))
+
+
+def _texts_until(ws, text: str) -> list[dict]:
+    """Frames until an entry with this text has arrived; returns the entries seen."""
+    seen = []
+    for _ in range(50):
+        frame = _next(ws)
+        seen += frame.get("entries", [])
+        if any(e.get("text") == text for e in seen):
+            return seen
+    raise AssertionError(f"{text!r} never arrived")
+
+
+def _feed_closed(ws) -> int:
+    for _ in range(50):
+        msg = _recv(ws.receive)
+        if msg["type"] == "websocket.close":
+            return msg["code"]
+    raise AssertionError("expected close")
+
+
+def test_this_machine_gets_the_conversation(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    with app.websocket_connect(FEED) as ws:
+        seen = _texts_until(ws, "Hello Super")
+        assert seen[0]["kind"] == "owner"
+        _say(tmp_path, said("a1", "Hello owner", "u1"))
+        assert _texts_until(ws, "Hello owner")[-1]["kind"] == "say"
+
+
+def test_messages_from_operators_and_teamai_are_events(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _start_here(app)
+    _say(tmp_path, operator_to_super("The run is ready."),
+         operator_to_super("Run r1 failed.", kind="run_failed", uuid="w2", parent="w1"))
+    with app.websocket_connect(FEED) as ws:
+        seen = _texts_until(ws, "TeamAI notice (run_failed): Run r1 failed.")
+    assert [e["kind"] for e in seen if e["kind"] != "owner"] == ["event", "event"]
+
+
+def test_remote_locked_feed_closes_4423(app, tmp_path, quick):
+    _start_here(app)
+    with _phone(app).websocket_connect(FEED) as ws:
+        assert _feed_closed(ws) == 4423
+
+
+def test_remote_with_shell_handoff_off_is_closed_4403(settings, tmp_path, mono, quick):
+    c = _app(_make(settings, tmp_path, shell_handoff=False), mono)
+    try:
+        _start_here(c)
+        with _phone(c).websocket_connect(FEED) as ws:
+            assert _feed_closed(ws) == 4403
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_remote_unlocked_gets_the_conversation(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"{FEED}?unlock={_unlock(phone)}") as ws:
+        _texts_until(ws, "Hello Super")
+
+
+def test_a_lapsed_unlock_closes_the_feed_before_anything_more(app, tmp_path, mono, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"{FEED}?unlock={_unlock(phone)}") as ws:
+        _texts_until(ws, "Hello Super")
+        mono.t += IDLE_S + 1
+        _say(tmp_path, said("a1", "Secret after the lapse", "u1"))
+        for _ in range(50):
+            msg = _recv(ws.receive)
+            assert "Secret after the lapse" not in (msg.get("text") or "")
+            if msg["type"] == "websocket.close":
+                assert msg["code"] == 4423
+                break
+        else:
+            raise AssertionError("not closed")
+
+
+def test_opening_and_watching_do_not_keep_the_unlock_alive(app, tmp_path, mono, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    phone = _phone(app)
+    unlock = _unlock(phone)
+    mono.t += IDLE_S - 10
+    with phone.websocket_connect(f"{FEED}?unlock={unlock}") as ws:  # opening is not activity
+        _texts_until(ws, "Hello Super")
+        mono.t += 20  # past the idle time since the unlock, though within it since the opening
+        _say(tmp_path, said("a1", "Later", "u1"))
+        assert _feed_closed(ws) == 4423
+
+
+def test_only_the_owner_watches_super(app, tmp_path, quick):
+    _start_here(app)
+    state = app.app.state
+    token = (state.settings.tokens_dir / "super" / "token").read_text()
+    nobody = TestClient(app.app)
+    shutil.copy(Path(__file__).resolve().parents[3] / "workflows" / "example-loop.json",
+                state.settings.workflows_dir / "flow.json") if state.settings.workflows_dir.exists() else None
+    for headers in ({"Authorization": f"Bearer {token}"},
+                    {"Authorization": f"Bearer {state.tokens.issue_box('flow', 'box')}"}):
+        with nobody.websocket_connect(FEED, headers=headers) as ws:
+            assert _feed_closed(ws) in (4401, 4403)
+    with OperatorClient(app, "flow").websocket_connect(FEED) as ws:
+        assert _feed_closed(ws) == 4403
+
+
+def test_stop_ends_the_follower_and_forgets_the_conversation(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    store = app.app.state.super_transcript
+    _wait(lambda: store.epoch("super"))
+    assert app.post("/api/super/stop").status_code == 200
+    assert store.epoch("super") == 0
+    _say(tmp_path, said("a1", "After stop", "u1"))
+    time.sleep(0.3)
+    assert store.epoch("super") == 0
+
+
+def test_a_session_that_ends_by_itself_forgets_the_conversation(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    proc = _start_here(app)
+    store = app.app.state.super_transcript
+    _wait(lambda: store.epoch("super"))
+    proc._alive = False
+    app.portal.call(proc.feed, b"")
+    _wait(lambda: store.epoch("super") == 0)
+
+
+def test_an_error_in_the_loop_does_not_touch_the_session(app, tmp_path, quick, monkeypatch):
+    from app.transcript import claude
+
+    real = claude.Follower.read
+    calls = []
+
+    def flaky(self, sid):
+        calls.append(sid)
+        if len(calls) == 1:
+            raise RuntimeError("secret conversation text")
+        return real(self, sid)
+
+    monkeypatch.setattr(claude.Follower, "read", flaky)
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    proc = _start_here(app)
+    _wait(lambda: app.app.state.super_transcript.epoch("super"))
+    assert proc.alive() and len(calls) >= 2
+
+
+def test_two_reads_never_run_at_once(app, tmp_path, quick, monkeypatch):
+    from app.transcript import claude
+
+    live, worst = [0], [0]
+
+    def slow(self, sid):
+        live[0] += 1
+        worst[0] = max(worst[0], live[0])
+        time.sleep(0.2)
+        live[0] -= 1
+        return []
+
+    monkeypatch.setattr(claude.Follower, "read", slow)
+    _session_file(tmp_path)
+    _start_here(app)
+    time.sleep(0.8)
+    assert worst[0] == 1
+
+
+def test_status_says_when_super_waits(app, tmp_path):
+    assert app.get("/api/super").json()["waiting"] is False
+    _start_here(app)
+    _session_file(tmp_path, "waiting")
+    assert app.get("/api/super").json()["waiting"] is True
+    _session_file(tmp_path, "busy")
+    assert app.get("/api/super").json()["waiting"] is False

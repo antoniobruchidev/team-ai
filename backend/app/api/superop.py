@@ -14,6 +14,7 @@ from app.api.identity import Principal, from_this_machine, principal_ws, require
 from app.api.handed import HandBody, store_file
 from app.api.operator import ViewerSize, _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
+from app.api.transcript import serve
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.voice import KeyRequest, TextRequest, check_text
 from app.api.workflows import read_workflow
@@ -474,6 +475,32 @@ async def terminal(ws: WebSocket) -> None:
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(KEY, queue)
+
+
+@ws_router.websocket("/ws/super/transcript")
+async def transcript(ws: WebSocket) -> None:
+    """Its conversation: no typing here, so the same reach as watching the terminal. This machine
+    watches; a remote owner device only while its shell unlock holds. Neither opening this socket nor
+    watching it is activity on the unlock, and a lapse closes it with 4423 before anything more is sent."""
+    await ws.accept()
+    who = await principal_ws(ws)
+    if who is None:
+        return
+    if who.kind != "owner":
+        await ws.close(code=4403)
+        return
+    state = ws.app.state
+    if from_this_machine(ws):
+        await serve(ws, state.super_transcript, KEY)
+        return
+
+    def allowed() -> bool:
+        return state.settings.shell_handoff and shell_allowed(ws, who, state.shell_lock, refresh=False)
+
+    if not allowed():
+        await ws.close(code=WS_LOCKED if state.settings.shell_handoff else 4403)
+        return
+    await serve(ws, state.super_transcript, KEY, allowed)
 
 
 async def _acks(ws: WebSocket, store) -> None:
