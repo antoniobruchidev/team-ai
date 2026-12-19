@@ -1,5 +1,5 @@
 import type { MenuChoice } from './menu';
-import { keyRequest, paneState, reconnected, sameMenu, shownMenu } from './operatorPane';
+import { choicesKey, keyRequest, paneState, reconnected, sameMenu, shownMenu } from './operatorPane';
 
 describe('paneState', () => {
   it('asks to pick a workflow when there is none', () => {
@@ -68,5 +68,16 @@ describe('keyRequest', () => {
   });
   it("posts Super's key to Super, carrying the unlock", () => {
     expect(keyRequest({ kind: 'super' })).toEqual({ path: '/api/super/key', unlock: true });
+  });
+});
+
+describe('choicesKey', () => {
+  const a = [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }];
+  it('changes with the menu, and with the question alone', () => {
+    const key = choicesKey(a, 'First?');
+    expect(choicesKey([...a], 'First?')).toBe(key);
+    expect(choicesKey(a, 'Second?')).not.toBe(key);
+    expect(choicesKey(a, null)).not.toBe(choicesKey(a, ''));
+    expect(choicesKey([a[0]!], 'First?')).not.toBe(key);
   });
 });

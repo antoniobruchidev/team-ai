@@ -14,6 +14,10 @@ export const menuSig = (m: MenuChoice[] | null): string => (m ? JSON.stringify(m
 
 export const sameMenu = (a: MenuChoice[] | null, b: MenuChoice[] | null): boolean => menuSig(a) === menuSig(b);
 
+/** What the buttons are keyed by: the same choices under another question are another menu, and its
+ * buttons settle anew. */
+export const choicesKey = (m: MenuChoice[], question: string | null): string => JSON.stringify([m, question]);
+
 /** How long a menu's buttons stay disabled after it appears or changes: a tap meant for the last one
  * cannot land on it. */
 export const MENU_SETTLE_MS = 400;

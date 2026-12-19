@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { SEEN_KEY, stopCountsPolling, useCounts } from './counts';
 import { stopOperatorPolling } from './operator';
 import { initialSuperStatus, stopSuperPolling, useSuperStatus } from './superStatus';
-import { useUi } from './ui';
+import { initialUi, useUi } from './ui';
 import { resetUnlock } from '@/unlock';
 import { setUnreachable } from '@/reach';
 import { nextGeneration } from './generation';
@@ -22,7 +22,7 @@ export async function resetStores(): Promise<void> {
   useWorkflows.setState({ list: [], slug: null });
   useCounts.setState({ proposals: 0, tickets: 0, filesNew: false, seen: null, newest: {} });
   useSuperStatus.setState(initialSuperStatus);
-  useUi.setState({ superOpen: false });
+  useUi.setState(initialUi);
   setUnreachable(false);
   await Promise.all(
     [WORKFLOW_KEY, SEEN_KEY].map((k) => SecureStore.deleteItemAsync(k).catch(() => undefined)),

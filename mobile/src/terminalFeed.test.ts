@@ -355,3 +355,24 @@ describe('signed out or refused device', () => {
     feed.close();
   });
 });
+
+it('says when the feed is up and when it is down, each once', () => {
+  const ups: boolean[] = [];
+  const { handlers } = recorder();
+  const feed = connect({ path: '/ws/operator/demo/terminal' }, { ...handlers, onUp: (up) => ups.push(up) });
+  last().drop(1006); // never opened
+  expect(ups).toEqual([]);
+  jest.advanceTimersByTime(1000);
+  last().open();
+  expect(ups).toEqual([true]);
+  last().drop(1006);
+  expect(ups).toEqual([true, false]);
+  jest.advanceTimersByTime(60_000);
+  last().open();
+  appListener!('background');
+  expect(ups).toEqual([true, false, true, false]);
+  appListener!('active');
+  last().open();
+  feed.close();
+  expect(ups).toEqual([true, false, true, false, true, false]);
+});

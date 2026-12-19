@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Choices } from '@/Choices';
-import { menuSig, paneState, reconnected } from '@/operatorPane';
+import { paneState, reconnected } from '@/operatorPane';
 import { useReach } from '@/reach';
+import { SessionView } from '@/SessionView';
 import { useOperator } from '@/stores/operator';
 import { colors } from '@/theme';
-import { TerminalView } from '@/TerminalView';
 import { useScreenMenu } from '@/useScreenMenu';
 
-/** The chosen workflow's Operator: its terminal, read-only, with a button per menu choice. Mount it
- * with `key={slug}` so a switch gives a fresh terminal. */
+/** The chosen workflow's Operator: its conversation and its terminal, read-only, with a button per
+ * menu choice. Mount it with `key={slug}` so a switch gives a fresh session. */
 export function OperatorPane({ slug }: { slug: string | null }) {
   return (
     <View style={styles.fill}>
@@ -19,18 +18,18 @@ export function OperatorPane({ slug }: { slug: string | null }) {
 }
 
 function OperatorBody({ slug }: { slug: string | null }) {
-  const { running, loaded, hasMenus, error, start } = useOperator(slug);
+  const { running, loaded, state: agentState, waiting, hasMenus, error, start } = useOperator(slug);
   const [closed, setClosed] = useState<number | null>(null);
   const state = paneState({ slug, loaded, running, error });
   const unreachable = useReach((s) => s.unreachable);
-  const { offered, onScreen, reset, answer } = useScreenMenu({ hasMenus, running, unreachable });
-  // A new number mounts a new terminal: once TeamAI answers again, the old socket may be half-open.
-  const [term, setTerm] = useState(0);
+  const { offered, question, changedAt, onScreen, reset, answer } = useScreenMenu({ hasMenus, running, unreachable });
+  // A new number opens both sockets afresh: once TeamAI answers again, the old ones may be half-open.
+  const [session, setSession] = useState(0);
   const wasUnreachable = useRef(unreachable);
   useEffect(() => {
     if (reconnected(wasUnreachable.current, unreachable)) {
       reset(); // the frozen screen's menu: the new terminal shows what is live
-      setTerm((n) => n + 1);
+      setSession((n) => n + 1);
     }
     wasUnreachable.current = unreachable;
   }, [unreachable]);
@@ -49,12 +48,22 @@ function OperatorBody({ slug }: { slug: string | null }) {
   }
   if (closed === 4403) return <Centered text="This device may not watch this session" />;
 
+  const path = `/ws/operator/${encodeURIComponent(slug!)}`;
   return (
-    <View style={styles.fill}>
-      <TerminalView key={term} path={`/ws/operator/${encodeURIComponent(slug!)}/terminal`} onScreen={onScreen} onClosed={setClosed} />
-      {/* Keyed by the menu: a new question gets fresh buttons, with no busy state or error line left over. */}
-      {offered && <Choices key={menuSig(offered)} target={{ kind: 'operator', slug: slug! }} choices={offered} onSent={() => answer(offered)} />}
-    </View>
+    <SessionView
+      target={{ kind: 'operator', slug: slug! }}
+      session={session}
+      terminalPath={`${path}/terminal`}
+      transcriptPath={`${path}/transcript`}
+      state={agentState}
+      waiting={waiting}
+      offered={offered}
+      question={question}
+      changedAt={changedAt}
+      onScreen={onScreen}
+      onAnswered={answer}
+      onClosed={setClosed}
+    />
   );
 }
 

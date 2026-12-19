@@ -23,6 +23,8 @@ type Props = {
   onScreen?: (lines: string[]) => void;
   /** The feed ended for good (4401 signed out, 4403, 4404, 4409, 4423). */
   onClosed?: (code: number) => void;
+  /** The feed came up (true) or went down (false). */
+  onUp?: (up: boolean) => void;
   ref?: Ref<TerminalViewHandle>;
 };
 
@@ -30,16 +32,16 @@ const frames = { request: (cb: () => void) => requestAnimationFrame(cb), cancel:
 
 /** A live terminal session drawn by xterm in a web view. The app owns the socket; the page only draws
  * and never sees the token, the device id or the unlock. Read-only unless `input` is set. */
-export function TerminalView({ path, unlock = false, input = false, onScreen, onClosed, ref }: Props) {
+export function TerminalView({ path, unlock = false, input = false, onScreen, onClosed, onUp, ref }: Props) {
   const web = useRef<WebView>(null);
   const feed = useRef<Feed | null>(null);
   // Bumped each time the page says it is ready; 0 while no page is loaded. The socket follows the page.
   const [page, setPage] = useState(0);
   // A new key mounts a fresh web view (after the OS killed the old one's content process).
   const [webKey, setWebKey] = useState(0);
-  const latest = useRef({ onScreen, onClosed, input });
+  const latest = useRef({ onScreen, onClosed, onUp, input });
   useLayoutEffect(() => {
-    latest.current = { onScreen, onClosed, input };
+    latest.current = { onScreen, onClosed, onUp, input };
   });
 
   useEffect(() => {
@@ -53,6 +55,7 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
         onData: (bytes) => out.push(bytes),
         onReset: () => out.push({ type: 'reset' }),
         onClosed: (code) => latest.current.onClosed?.(code),
+        onUp: (up) => latest.current.onUp?.(up),
       },
     );
     feed.current = f;

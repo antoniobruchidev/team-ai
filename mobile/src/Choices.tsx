@@ -1,16 +1,31 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import type { MenuChoice } from '@/menu';
 import { keyRequest, MENU_SETTLE_MS, type MenuTarget } from '@/operatorPane';
+import { moreBelow } from '@/sessionView';
 import { colors } from '@/theme';
 
 /** One button per choice of the on-screen menu (an Operator's or Super's), and Esc. A tap posts the key
  * once (never again after a timeout); `onSent` runs when the server took it, so the pane can hide this menu until the screen
- * changes. Mount it keyed by the menu: the buttons wake MENU_SETTLE_MS after a menu appears, so a tap meant
- * for the menu before cannot land on this one. */
-export function Choices({ target, choices, onSent }: { target: MenuTarget; choices: MenuChoice[]; onSent: () => void }) {
+ * changes. Above them stands what the menu asks, or, when that could not be read (`question` null), where
+ * to see it; nothing when `question` is left out. Mount it keyed by the menu and its question: the buttons
+ * wake MENU_SETTLE_MS after a menu appears, so a tap meant for the menu before cannot land on this one. */
+export function Choices({
+  target,
+  choices,
+  question,
+  onTerminal,
+  onSent,
+}: {
+  target: MenuTarget;
+  choices: MenuChoice[];
+  question?: string | null;
+  onTerminal: () => void;
+  onSent: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [settled, setSettled] = useState(false);
@@ -54,6 +69,15 @@ export function Choices({ target, choices, onSent }: { target: MenuTarget; choic
 
   return (
     <View style={styles.box}>
+      {question === null && (
+        <View style={styles.unread}>
+          <Text style={styles.unreadText}>Open the terminal to see the question</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Terminal" onPress={onTerminal} style={styles.button}>
+            <Text style={styles.text}>Terminal</Text>
+          </Pressable>
+        </View>
+      )}
+      {!!question && <Question text={question} />}
       {!!error && <Text style={styles.error}>{error}</Text>}
       {choices.map((c) => button(c.key, c.label, `${c.key}  ${c.label}`))}
       {button('esc', 'Esc', 'Esc')}
@@ -61,10 +85,53 @@ export function Choices({ target, choices, onSent }: { target: MenuTarget; choic
   );
 }
 
+const QUESTION_LINES = 8;
+const LINE_HEIGHT = 20;
+
+/** The whole question from its start, a few lines at a time. An arrow under it stays for as long as
+ * there is more to read below. */
+function Question({ text }: { text: string }) {
+  const { fontScale } = useWindowDimensions();
+  const [size, setSize] = useState({ offset: 0, viewport: 0, content: 0 });
+  return (
+    <View style={styles.question}>
+      <ScrollView
+        style={{ flexGrow: 0, maxHeight: QUESTION_LINES * LINE_HEIGHT * fontScale }}
+        persistentScrollbar
+        scrollEventThrottle={100}
+        onLayout={(e) => {
+          const viewport = e.nativeEvent.layout.height;
+          setSize((s) => ({ ...s, viewport }));
+        }}
+        onContentSizeChange={(_w, content) => setSize((s) => ({ ...s, content }))}
+        onScroll={(e) => {
+          const offset = e.nativeEvent.contentOffset.y;
+          setSize((s) => ({ ...s, offset }));
+        }}
+      >
+        <Text selectable style={styles.questionText}>
+          {text}
+        </Text>
+      </ScrollView>
+      {/* Its room is kept once there was more, so reaching the end moves nothing. */}
+      {size.content > size.viewport + 4 && (
+        <View style={styles.more}>
+          {moreBelow(size) && <MaterialCommunityIcons name="chevron-double-down" size={18} color={colors.accent} />}
+        </View>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  box: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 8, gap: 6, backgroundColor: colors.panel },
+  box: { flexShrink: 1, padding: 8, gap: 6, backgroundColor: colors.panel },
   button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.panel2, borderWidth: 1, borderColor: colors.border },
   busy: { opacity: 0.5 },
   text: { color: colors.text, fontSize: 15 },
+  question: { flexShrink: 1, minHeight: 40, paddingHorizontal: 4 },
+  questionText: { color: colors.text, fontSize: 14, lineHeight: LINE_HEIGHT },
+  more: { height: 18, alignItems: 'center' },
+  unread: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4 },
+  unreadText: { flex: 1, color: colors.text, fontSize: 14 },
   error: { color: colors.danger, fontSize: 13 },
 });

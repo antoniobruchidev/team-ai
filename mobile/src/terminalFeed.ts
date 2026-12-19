@@ -22,6 +22,8 @@ export type FeedHandlers = {
   /** The feed ended for good (4401, 4403, 4404, 4409, 4423): no more reconnects. 4401 also stands for
    * "no session" (the socket could not even be made). */
   onClosed(code: number): void;
+  /** The socket opened (true), or an open one is gone (false): nothing new is drawn while it is down. */
+  onUp?(up: boolean): void;
 };
 
 export type Feed = { close(): void; send(bytes: Uint8Array): void };
@@ -47,6 +49,8 @@ const awake = () => AppState.currentState !== 'background' && AppState.currentSt
 type SocketHooks = {
   /** A socket reached open; `again` when an earlier one had too. */
   onOpen?(again: boolean): void;
+  /** A socket that had opened is gone, whoever closed it. */
+  onDown?(): void;
   onMessage(data: unknown): void;
   /** Asked at each close that is not final: true ends it with code 0 instead of trying again. */
   givesUp?(): boolean;
@@ -64,6 +68,7 @@ export function keepOpen(
   let retry: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
   let opened = 0; // sockets that reached open
+  let up = false; // the current one did
   let done = false; // close() called, or a final code
 
   const cancelRetry = () => {
@@ -71,9 +76,16 @@ export function keepOpen(
     retry = null;
   };
 
+  const down = () => {
+    if (!up) return;
+    up = false;
+    hooks.onDown?.();
+  };
+
   const drop = () => {
     const s = ws;
     ws = null;
+    down();
     if (!s) return;
     s.onopen = s.onmessage = s.onclose = s.onerror = null;
     s.close();
@@ -105,6 +117,7 @@ export function keepOpen(
     ws = s;
     let heard = false;
     s.onopen = () => {
+      up = true;
       hooks.onOpen?.(opened++ > 0);
     };
     s.onmessage = (e: MessageEvent) => {
@@ -116,6 +129,7 @@ export function keepOpen(
     };
     s.onclose = (e: CloseEvent) => {
       ws = null;
+      down();
       if (done) return;
       if (FINAL_CODES.includes(e.code)) {
         end(e.code, GATE_ERRORS[e.code]);
@@ -164,7 +178,9 @@ export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
   const socket = keepOpen(target, {
     onOpen(again) {
       if (again) handlers.onReset();
+      handlers.onUp?.(true);
     },
+    onDown: () => handlers.onUp?.(false),
     onMessage(data) {
       if (typeof data === 'string') {
         let size: unknown;

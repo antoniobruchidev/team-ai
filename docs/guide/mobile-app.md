@@ -40,11 +40,20 @@ The one-time setup is in `mobile/README.md`, "Push notifications (the owner sets
 
 ## When TeamAI cannot be reached
 
-At launch the app shows "Connecting…" until TeamAI answers or a request gives up. A request gives up after 15 seconds (30 for the shell password and starting the super-operator, about 4 and a half minutes for a voice clip sent to the machine). While TeamAI cannot be reached, the top bar says "Cannot reach TeamAI, retrying", the menu buttons are hidden, and once it answers again both terminals reopen and the workflow list is read again. The app never sends anything a second time by itself: a voice message that got no answer says "No answer from TeamAI: it may have arrived. Check the session before sending again.", and an approve, reject, dismiss or return that got no answer says it may have been applied and to pull to refresh before trying again.
+At launch the app shows "Connecting…" until TeamAI answers or a request gives up. A request gives up after 15 seconds (30 for the shell password and starting the super-operator, about 4 and a half minutes for a voice clip sent to the machine). While TeamAI cannot be reached, the top bar says "Cannot reach TeamAI, retrying", the menu buttons are hidden, and once it answers again the conversations and terminals reopen and the workflow list is read again. The app never sends anything a second time by itself: a voice message that got no answer says "No answer from TeamAI: it may have arrived. Check the session before sending again.", and an approve, reject, dismiss or return that got no answer says it may have been applied and to pull to refresh before trying again.
 
 ## The Operator pane
 
-The pane shows the Operator's terminal, read-only. If the Operator is stopped, a `Start operator` button takes its place. When the session shows a numbered menu, such as a permission prompt, the pane shows one button per choice plus `Esc`. The buttons become pressable a moment after the menu appears, and a tap sends that key once.
+The pane opens on the conversation, as text that wraps to your phone whatever size the session has in other windows. If the Operator is stopped, a `Start operator` button takes its place.
+
+- Your own messages are bubbles on the right. Run results and other TeamAI messages to the Operator are small grey lines. The agent's private thinking isn't shown.
+- Tool calls in a row share one line, with how many failed in red. Tap the line to list them, then tap one to see its input and output (long ones are cut; the terminal has the rest). A tool call on its own opens at once.
+- Scroll up for earlier messages. While you are scrolled up the text stays put, and a round arrow button jumps to the latest. In a very long session the oldest messages go, and the top says "Earlier messages are no longer shown".
+- Under the last message, a line says "Working…" while the agent is busy and "Waiting for you" when it asks something. "May be waiting for you" means it is busy but its screen has not changed for 10 seconds: press `Terminal` beside it to look.
+
+`Terminal`, at the top right, shows the live terminal, read-only, and `Conversation` goes back. The app remembers the choice until it closes or you sign out, separately for the Operator and Super. When the conversation can't be shown, because your TeamAI is older or the agent's records can't be read, the pane shows the terminal and says so. It also shows the terminal if the agent has started but there is still no conversation after a few seconds, as a start-up question may be waiting there.
+
+When the session shows a numbered menu, such as a permission prompt, the pane shows one button per choice plus `Esc`, with the question above them. A long question scrolls, and an arrow under it means there is more to read. If the app can't read the question it says "Open the terminal to see the question". The buttons become pressable a moment after the menu appears, and a tap sends that key once.
 
 The app sends no other keys to the Operator. You talk to it by voice.
 
@@ -59,15 +68,15 @@ If the phone has no speech recognition, Settings says so and `On this phone` is 
 
 ## The super-operator and the shell password
 
-The robot icon in the top bar opens the super-operator's pane, over the Operator's; a white ring around the icon means the pane is open, and its colour tells the super-operator's own state (red: stopped, green: running, amber: running with the dogs out). The X in its header, or the robot icon again, closes it and leaves the super-operator running; `Stop` ends the super-operator and closes the pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The password sheet names the server it is for and what it is about to do (for example "Type it to start the super-operator."), and it closes by itself, doing nothing, if the app goes to the background. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out first ends the unlock on the server, as `Lock now` does, then forgets it on the phone; if the server cannot be reached then, its copy lapses after 10 idle minutes.
+The robot icon in the top bar opens the super-operator's pane, over the Operator's; a white ring around the icon means the pane is open, and its colour tells the super-operator's own state (red: stopped, green: running, amber: running with the dogs out). The X in its header, or the robot icon again, closes it and leaves the super-operator running; `Stop` ends the super-operator and closes the pane. The super-operator runs as you, so several things need the shell password, which you type once and which the phone keeps in memory only. The password sheet names the server it is for and what it is about to do (for example "Type it to start the super-operator."), and it closes by itself, doing nothing, if the app goes to the background. The server asks for it again after 10 idle minutes, and `Lock now` in Settings → Shell ends it at once. Watching a terminal or a conversation does not count as activity, so during a long watch the super-operator's pane (and the handed-command screen) can drop back to `Unlock to watch` (`Unlock to continue` on a command): unlock again and it carries on. Signing out first ends the unlock on the server, as `Lock now` does, then forgets it on the phone; if the server cannot be reached then, its copy lapses after 10 idle minutes.
 
-When the super-operator's session shows a numbered menu, such as a warning at start or a permission prompt, its pane shows one button per choice plus `Esc`, as the Operator's pane does.
+Its pane works as the Operator's does: the conversation first, `Terminal` and `Conversation` to switch, and one button per choice plus `Esc` when the session shows a numbered menu, such as a warning at start or a permission prompt.
 
 Need the shell password:
 
 - starting the super-operator;
 - letting the dogs out;
-- watching its terminal;
+- reading its conversation or watching its terminal;
 - speaking to it (a voice message sent to it);
 - answering a menu on its screen (the buttons below).
 - the text of a handed shell command, and running it.
