@@ -124,6 +124,15 @@ def test_after_broken_puts_are_ignored_until_start():
     assert len(s.page("k")["entries"]) == 1
 
 
+def test_asking_before_an_entry_trimmed_away_tells_so():
+    s = store(max_bytes=20_000); s.start("k")
+    s.put("k", [say(f"t{i}", "t" * 4000) for i in range(8)])
+    oldest = s.page("k")["entries"][0]["id"]
+    assert oldest != "t0"
+    told = {"entries": [], "more": False, "trimmed": True}
+    assert s.page("k", before="t0") == told and s.page("k", before="zzz") == told and s.page("k", before=oldest) == told
+
+
 def test_the_byte_total_follows_replace_drop_and_trim():
     s = store(); s.start("k")
     s.put("k", [say("a", "x" * 100), step("b", output="o" * 50)])

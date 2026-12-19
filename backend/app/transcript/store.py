@@ -106,7 +106,7 @@ class TranscriptStore:
             more = len(lst.entries) > len(tail)
         else:
             if not isinstance(before, str) or before not in lst.entries:
-                return {"entries": [], "more": False, "trimmed": False}
+                return {"entries": [], "more": False, "trimmed": lst.trimmed}
             tail, seen = deque(maxlen=limit), 0
             for id, entry in lst.entries.items():
                 if id == before:
