@@ -23,6 +23,8 @@ from urllib.parse import quote
 
 import httpx
 
+from app.transcript.claude import Follower
+
 log = logging.getLogger(__name__)
 
 SERVER_INFO = {"name": "harness", "version": "0.1"}
@@ -1445,17 +1447,28 @@ def session_report(claude_dir: Path, start_pid: int) -> dict | None:
 class WsChannel:
     """The backend's wake feed over /ws/operator/{slug}/channel, reconnecting every `retry_s`.
     While connected it also sends the session report on open and whenever it changes,
-    checking every `report_s`."""
+    checking every `report_s`, and the session's conversation as it grows, checking every
+    `transcript_s`: from its beginning on each connect. Nothing of that may hold up the wakes."""
 
     def __init__(self, url: str, token: str, retry_s: float = 2.0, *, claude_dir: Path | None = None,
-                 start_pid: int | None = None, report_s: float = 2.0) -> None:
+                 start_pid: int | None = None, report_s: float = 2.0,
+                 transcript_s: float = 0.5) -> None:
         self.url = url
         self.token = token
         self.retry_s = retry_s
         self.claude_dir = claude_dir
         self.start_pid = start_pid
         self.report_s = report_s
+        self.transcript_s = transcript_s
         self._ws = None
+        self._sending = asyncio.Lock()  # held for one frame at a time; waiters go in turn
+        self._session_id: str | None = None  # from the latest report
+        self._follower = Follower(claude_dir) if claude_dir is not None else None
+        self._reading: asyncio.Future | None = None  # the follower's latest read, in its thread
+
+    async def _send(self, ws, text: str) -> None:
+        async with self._sending:
+            await ws.send(text)
 
     async def _report_loop(self, ws) -> None:
         last = None
@@ -1465,10 +1478,33 @@ class WsChannel:
             except OSError:
                 log.exception("harness channel: reading the session state failed")
                 report = None
+            if report is not None:
+                self._session_id = report["session_id"]
             if report is not None and report != last:
-                await ws.send(json.dumps(report))
+                await self._send(ws, json.dumps(report))
                 last = report
             await asyncio.sleep(self.report_s)
+
+    def _read_transcript(self, session_id: str) -> list[str]:
+        return [json.dumps(frame) for frame in self._follower.read(session_id)]
+
+    async def _transcript_loop(self, ws) -> None:
+        if self._reading is not None:  # the last connection's may still be under way: one at a time
+            await asyncio.wait({self._reading})
+        self._follower.restart()
+        while True:
+            if self._session_id is not None:
+                self._reading = asyncio.ensure_future(asyncio.to_thread(self._read_transcript, self._session_id))
+                try:
+                    frames = await asyncio.shield(self._reading)
+                except Exception as exc:  # noqa: BLE001 - only its kind is logged: it may quote the conversation
+                    log.error("harness channel: reading the conversation failed (%s)", type(exc).__name__)
+                    await self._send(ws, json.dumps({"type": "transcript_broken"}))
+                    return  # tried again on the next connection
+                for frame in frames:
+                    await self._send(ws, frame)
+                    await asyncio.sleep(0)  # a send that fits the buffer never waits: wakes and acks go between
+            await asyncio.sleep(self.transcript_s)
 
     def __call__(self) -> AsyncIterator[dict]:
         return self._wakes()
@@ -1482,15 +1518,16 @@ class WsChannel:
             try:
                 async with connect(self.url, additional_headers=headers) as ws:
                     self._ws = ws
-                    reporter = (asyncio.create_task(self._report_loop(ws))
-                                if self.claude_dir is not None and self.start_pid is not None else None)
+                    loops = ([asyncio.create_task(self._report_loop(ws)),
+                              asyncio.create_task(self._transcript_loop(ws))]
+                             if self.claude_dir is not None and self.start_pid is not None else [])
                     try:
                         async for frame in self._frames(ws):
                             yield frame
                     finally:
-                        if reporter is not None:
-                            reporter.cancel()
-                            await asyncio.gather(reporter, return_exceptions=True)
+                        for task in loops:
+                            task.cancel()
+                        await asyncio.gather(*loops, return_exceptions=True)
             except (OSError, WebSocketException) as exc:
                 log.warning("harness channel: %s; reconnecting in %ss", exc, self.retry_s)
             except Exception:  # noqa: BLE001 - nothing may end the feed for good
@@ -1520,7 +1557,7 @@ class WsChannel:
         if ws is None:
             return
         try:
-            await ws.send(json.dumps({"type": "delivered", "id": wake_id}))
+            await self._send(ws, json.dumps({"type": "delivered", "id": wake_id}))
         except ConnectionClosed:
             pass
 

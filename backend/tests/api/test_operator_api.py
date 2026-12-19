@@ -99,7 +99,7 @@ def test_status_when_never_started(client):
     assert _status(client) == {
         "agent": "claude_code", "model": "", "cap_usd": 5.0, "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
-        "os_user": None, "runs_as": "harness-operator", "has_menus": True,
+        "os_user": None, "runs_as": "harness-operator", "has_menus": True, "waiting": False,
     }
 
 

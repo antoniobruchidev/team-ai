@@ -26,6 +26,7 @@ from app.tokens import TokenStore
 log = logging.getLogger(__name__)
 
 SCROLLBACK_BYTES = 64 * 1024
+TRANSCRIPT_FRAME_MAX = 2000  # entries taken from one frame of an Operator's conversation
 STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
 _SERVER_NAMES = {"opencode": "OpenCode", "codex": "Codex"}  # an agent's background server, for the logs
@@ -58,11 +59,12 @@ class _Session:
 class OperatorService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
                  agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None,
-                 proxy=None, workflows=None, registry=None):
+                 proxy=None, workflows=None, registry=None, transcripts=None):
         self.settings = settings
         self.workflows = workflows  # the WorkflowStore a Start reads its box agents from; None: none
         self.wake = wake  # WakeService; None: no wakes are pushed
         self.replies = replies  # ReplyService
+        self.transcripts = transcripts  # TranscriptStore keyed by slug; None: conversations are not kept
         self.proxy = proxy  # (Grants, ProxyServer) or None
         self.tokens = tokens
         self.run_store = run_store
@@ -314,6 +316,8 @@ class OperatorService:
         if self._sessions.get(slug) is session:
             self.tokens.revoke_operator(slug)
             self.box_files.remove(slug)
+            if self.transcripts is not None:
+                self.transcripts.forget(slug)
             for path in session.launched.files:
                 path.unlink(missing_ok=True)
         if session.report is None and not session.stopping:
@@ -394,6 +398,19 @@ class OperatorService:
             await self.run_store.operator_session_set_session_id(s.row_id, sid)
         await self.run_store.operator_session_set_resumable(s.row_id, resumable)
 
+    def transcript(self, slug: str, frame: dict) -> None:
+        """One transcript frame from the operator's MCP server, for this workflow's conversation only.
+        Untrusted: the store checks each entry. Ignored when no session of this workflow is live."""
+        if self.transcripts is None or self._live(slug) is None:
+            return
+        kind = frame.get("type")
+        if kind == "transcript_start" and isinstance(frame.get("session_id"), str):
+            self.transcripts.start(slug)
+        elif kind == "transcript" and isinstance(frame.get("put"), list):
+            self.transcripts.put(slug, frame["put"][:TRANSCRIPT_FRAME_MAX], frame.get("drop_from"))
+        elif kind == "transcript_broken":
+            self.transcripts.broken(slug)
+
     def channel_opened(self, slug: str) -> _Session | None:
         """The operator's MCP server connected its channel; pass the result to channel_closed."""
         s = self._live(slug)
@@ -435,6 +452,7 @@ class OperatorService:
             # The OS user a Start would run as, known while stopped (os_user is the live session's).
             "runs_as": self.settings.operator_os_user,
             "has_menus": self.agents(wf["operator_agent"]).has_menus,
+            "waiting": False,  # a permission prompt or a question is up (Claude Code says so)
         }
         s = self._live(slug)
         if s is None:
@@ -449,11 +467,14 @@ class OperatorService:
         elif s.report is not None:
             if s.channels == 0:  # it reported, then its MCP server went away: wakes cannot reach it
                 state = "disconnected"
-            elif s.report["status"] in ("idle", "busy"):
-                state = s.report["status"]
+            else:
+                out["waiting"] = s.report["status"] == "waiting"
+                if s.report["status"] in ("idle", "busy"):
+                    state = s.report["status"]
         elif isinstance(info, dict):
             if info.get("status") in ("idle", "busy"):
                 state = info["status"]
+            out["waiting"] = info.get("status") == "waiting"
             sid = info.get("sessionId")
             if isinstance(sid, str) and sid and sid != s.session_id:
                 s.session_id = sid

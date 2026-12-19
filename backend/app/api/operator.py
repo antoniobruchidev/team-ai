@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.operator.agents.opencode_config import ProviderKeyError
 from app.operator import wake_feed
+from app.operator.replies import REPLY_MAX
 from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
@@ -99,12 +100,14 @@ async def ack_escalations(slug: str, request: Request, p: Principal = Depends(re
 
 
 class ReplyRequest(BaseModel):
-    text: str = Field(max_length=100_000)
+    text: str = Field(max_length=REPLY_MAX)
 
 
 @router.post("/workflows/{slug}/operator/reply", status_code=204, dependencies=[Depends(require_operator_of_slug)])
 async def post_reply(slug: str, body: ReplyRequest, request: Request) -> Response:
-    await request.app.state.replies.add(slug, body.text)
+    session = request.app.state.operator.session_for(slug)
+    check = session is not None and session.agent.name == "claude_code"
+    await request.app.state.replies.add(slug, body.text, check=check)
     return Response(status_code=204)
 
 
@@ -219,17 +222,25 @@ async def terminal(ws: WebSocket, slug: str) -> None:
         service.terminal_bus.unsubscribe(slug, queue)
 
 
-async def _channel_acks(ws: WebSocket, wake, service) -> None:
-    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, and the session report `{"type": "session", ...}`,
-    acting only on the bound workflow's wakes and runs. Runs until disconnect; malformed frames
-    and ids of another workflow are ignored."""
+CHANNEL_FRAME_MAX = 1_000_000  # characters; the MCP server keeps its frames under half of it
+_TRANSCRIPT_FRAMES = ("transcript_start", "transcript", "transcript_broken")
+
+
+async def _channel_acks(ws: WebSocket, wake, service, session) -> None:
+    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, the
+    session report `{"type": "session", ...}` and the conversation (`transcript*`), acting only on the bound
+    workflow's wakes, runs and conversation. Runs until disconnect; malformed or oversized frames and ids of
+    another workflow are ignored, and so is the conversation of a `session` that has ended."""
     slug = ws.path_params["slug"]
     while True:
         msg = await ws.receive()
         if msg["type"] == "websocket.disconnect":
             return
         try:
-            frame = json.loads(msg.get("text") or "")
+            text = msg.get("text") or ""
+            if len(text) > CHANNEL_FRAME_MAX:
+                continue
+            frame = json.loads(text)
             if frame["type"] == "delivered":
                 ok = await wake_feed.delivered(wake, ws.app.state.replies, slug, int(frame["id"]))
             elif frame["type"] == "seen_run":
@@ -237,9 +248,13 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
             elif frame["type"] == "session":
                 await service.report(slug, frame)
                 continue
+            elif frame["type"] in _TRANSCRIPT_FRAMES:
+                if session is None or session is service.session_for(slug):
+                    service.transcript(slug, frame)
+                continue
             else:
                 continue
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             continue
         except Exception:
             log.exception("channel %s: handling an ack failed", slug)
@@ -260,8 +275,8 @@ async def channel(ws: WebSocket, slug: str) -> None:
         return
     wake = ws.app.state.wake
     queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
-    receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
     session = ws.app.state.operator.channel_opened(slug)
+    receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator, session))
     try:
         await wake_feed.send_backlog(wake, slug, queue, ws.send_json)
         while True:
