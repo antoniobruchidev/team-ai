@@ -341,7 +341,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:964abc0e-->
 - `codex_client.py` — JSON-RPC WebSocket client for the Codex app-server, classifying usage-limit and stale-turn errors. <!--hash:78e29d47-->
 - `codex_config.py` — Builds the Codex config overrides for each Operator mode and pins the supported Codex version. <!--hash:2bcf2e7a-->
-- `opencode.py` — OpenCode as the Operator: runs a background HTTP server holding the session and a terminal pane attached to it. <!--hash:0fde0f79-->
+- `opencode.py` — OpenCode as the Operator: a background HTTP server holding the session, a terminal pane attached to it, and its conversation read for the phone. <!--hash:4fed03de-->
 - `opencode_client.py` — Small HTTP client for the OpenCode server API, raising errors that carry the HTTP status. <!--hash:e66c5317-->
 - `opencode_config.py` — Writes the JSON config an OpenCode Operator starts with, keeping real provider keys out of it. <!--hash:df47fcff-->
 - `server_proc.py` — Process helpers for background-server agents: free ports, process trees under sudo, leftover cleanup and the stop sequence. <!--hash:9fd86099-->
@@ -472,9 +472,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/transcript/
 
 - `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
-- `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib and entries.py only <!--hash:51df8d60-->
+- `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib, entries.py and wake.py only <!--hash:5bf6b54b-->
 - `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:c81aebaf-->
-- `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames <!--hash:ea72f07f-->
+- `opencode.py` — OpenCode messages as transcript entries, and a session's list kept in step: whole history first, then changes and reverts <!--hash:98529477-->
+- `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames, and the feed an adapter fills one through <!--hash:0abfb497-->
+- `wake.py` — What TeamAI pushed to an agent as a transcript entry: the owner's Telegram words or one event line; shared by the readers <!--hash:cc4661c8-->
 
 ## backend/app/tv/
 
@@ -543,7 +545,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_mode.py` — Tests that an Operator's writes are refused in monitor mode and allowed in edit mode, scoped to its workflow. <!--hash:f2daa8d7-->
 - `test_operator_api.py` — Tests the Operator API, including clearing leftover operator tokens and MCP configs after a crash. <!--hash:1f372a95-->
 - `test_operator_codex_api.py` — Tests the Codex Operator over the API with a fake codex binary: start, resume, stop and boot cleanup. <!--hash:8498296a-->
-- `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume and stop. <!--hash:3a875417-->
+- `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume, stop, wakes, replies and its conversation. <!--hash:22d0fbd9-->
 - `test_package_health_api.py` — Tests package instances and the signed health posts that deployed packages send back. <!--hash:873c5964-->
 - `test_packages_api.py` — Tests building and downloading workflow packages, including operator scoping and monitor-mode refusal. <!--hash:8ef1f33b-->
 - `test_picker_api.py` — Tests that the picker accepts only a choice that was shown and emits its value. <!--hash:7aba2838-->
@@ -717,7 +719,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/operator/
 
 - `fake_codex.py` — Fake codex binary for Operator tests, speaking app-server JSON-RPC and the pane form with scriptable behaviours. <!--hash:1d5c5356-->
-- `fake_opencode.py` — Fake opencode server and terminal pane for Operator tests, with scriptable turns, outages and permission requests. <!--hash:bfc51d2d-->
+- `fake_opencode.py` — Fake opencode server and terminal pane for Operator tests, with scriptable turns, message pages, outages and permission requests. <!--hash:1b80e292-->
 - `fake_sudo.py` — Stand-in for sudo in Operator tests that drops to the operator user and optionally mimics real sudo's environment reset. <!--hash:7b89336b-->
 - `op_user.py` — Test helper that runs an Operator as the harness-operator user through the fake sudo, with patched user lookups. <!--hash:d9044b35-->
 - `test_agent_env.py` — Tests that no Operator agent process inherits the owner's desktop display or clipboard variables. <!--hash:a5395ae5-->
@@ -875,6 +877,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:f2925d40-->
 - `test_transcript_claude.py` — Tests for the Claude Code session parser and follower, on made-up session lines <!--hash:d9ed61de-->
+- `test_transcript_opencode.py` — Tests for OpenCode messages as entries and the list kept in step with a session, on made-up messages <!--hash:04af1af0-->
 - `test_transcript_store.py` — Tests for the transcript store <!--hash:f4dfeae7-->
 
 ## backend/tests/tv/

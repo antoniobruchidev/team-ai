@@ -112,6 +112,21 @@ class OpenCodeClient:
             return msg["id"], text
         return None
 
+    async def messages(self, sid: str, *, order: str, limit: int = 100,
+                       cursor: str | None = None) -> tuple[list[dict], str | None]:
+        """One page of the session's messages, and the cursor of the next, which may be empty: the
+        server names one after every message. A cursor keeps its first page's order; at most 200."""
+        where = {"order": order} if cursor is None else {"cursor": cursor}
+        body = await self._call("GET", f"/api/session/{sid}/message", params={**where, "limit": str(limit)})
+        data = body.get("data") if isinstance(body, dict) else None
+        if isinstance(data, dict):
+            data = data.get("items")
+        if not isinstance(data, list):  # never taken for a session without messages
+            raise OpenCodeError("messages: no list in the response")
+        after = body.get("cursor")
+        after = after.get("next") if isinstance(after, dict) else None
+        return [m for m in data if isinstance(m, dict)], after if isinstance(after, str) and after else None
+
     async def pending_permissions(self, sid: str) -> list[str]:
         body = await self._call("GET", f"/api/session/{sid}/permission")
         return [p["id"] for p in _items(body)]

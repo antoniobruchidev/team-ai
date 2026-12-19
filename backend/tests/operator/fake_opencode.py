@@ -4,9 +4,12 @@
 No third-party imports. Environment knobs: OPENCODE_PASSWORD, FAKE_OPENCODE_LOG,
 FAKE_OPENCODE_TURN_S (default 0.3), FAKE_OPENCODE_DOWN_FOR_S, FAKE_OPENCODE_STUBBORN=1.
 Each request is logged with its answer's status. `POST /test/permission {"session": sid}` (test
-only) raises a permission request in that session and returns its id.
-Like the real server, it keeps the sessions it creates under XDG_DATA_HOME (ids and titles
-only), so a later server on the same data dir knows them.
+only) raises a permission request in that session and returns its id. `POST /test/messages
+{"session": sid, "messages": [...]}` (test only) replaces that session's messages; with
+`"fail": true` the conversation's requests answer 500, with `"delay": s` they answer that late
+(`last_assistant_text`'s, which filter by type, never do).
+Like the real server, it keeps the sessions it creates under XDG_DATA_HOME, so a later server on
+the same data dir knows them, and pages messages by an opaque cursor that names the last id.
 """
 
 import base64
@@ -19,6 +22,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl
 
 LOCK = threading.RLock()  # re-entrant: _send logs while a handler may hold it
 SESSIONS: dict[str, dict] = {}  # sid -> {"title", "directory", "messages": [], "permissions": []}
@@ -38,8 +42,8 @@ def load_sessions() -> None:
             saved = json.load(f)
     except (OSError, TypeError, ValueError):
         return
-    for sid, title in saved.items():
-        SESSIONS[sid] = {"title": title, "directory": None, "messages": [], "permissions": []}
+    for sid, v in saved.items():
+        SESSIONS[sid] = {"title": v["title"], "directory": None, "messages": v["messages"], "permissions": []}
 
 
 def save_sessions() -> None:
@@ -48,7 +52,7 @@ def save_sessions() -> None:
         return
     try:
         with open(path, "w") as f:
-            json.dump({s: v["title"] for s, v in SESSIONS.items()}, f)
+            json.dump({s: {"title": v["title"], "messages": v["messages"]} for s, v in SESSIONS.items()}, f)
     except OSError:
         pass
 
@@ -67,18 +71,25 @@ def record_env() -> None:
     log({"env": env})
 
 
+def add_message(sid: str, type_: str, **fields) -> None:
+    SESSIONS[sid]["messages"].append({"id": "msg_" + uuid.uuid4().hex[:24], "type": type_,
+                                      "time": {"created": int(time.time() * 1000)}, **fields})
+
+
 def finish_turn(sid: str, text: str) -> None:
     with LOCK:
-        SESSIONS[sid]["messages"].append({
-            "id": "msg_" + uuid.uuid4().hex[:24], "type": "assistant",
-            "content": [{"type": "text", "text": f"reply to: {text}"}],
-        })
+        add_message(sid, "assistant", content=[{"type": "text", "text": f"reply to: {text}"}])
         ACTIVE[sid] = ACTIVE.get(sid, 1) - 1
         if ACTIVE[sid] <= 0:
             del ACTIVE[sid]
+            add_message(sid, "idle", outcome="succeeded")
+        save_sessions()
 
 
-def start_turn(sid: str, text: str) -> None:
+def start_turn(sid: str, kind: str, body: dict) -> None:
+    text = body.get("text", "")
+    add_message(sid, "user" if kind == "prompt" else "synthetic", text=text,
+                **{k: body[k] for k in ("metadata", "description") if k in body})
     ACTIVE[sid] = ACTIVE.get(sid, 0) + 1
     timer = threading.Timer(float(os.environ.get("FAKE_OPENCODE_TURN_S", "0.3")),
                             finish_turn, (sid, text))
@@ -120,8 +131,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authed():
             return self._send(401, {"error": "unauthorized"})
         path, _, query = self.path.partition("?")
-        self._entry = {"method": method, "path": path, "body": body}
-        params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        params = dict(parse_qsl(query))
+        self._entry = {"method": method, "path": path, "body": body, "query": params}
 
         if path == "/api/session" and method == "GET":
             with LOCK:
@@ -149,6 +160,14 @@ class Handler(BaseHTTPRequestHandler):
                 session["permissions"].append({"id": rid, "permission": "bash", "patterns": ["*"]})
             return self._send(200, {"data": {"id": rid}})
 
+        if path == "/test/messages" and method == "POST":
+            with LOCK:
+                session = SESSIONS[body["session"]]
+                session["messages"] = body.get("messages", session["messages"])
+                session["fail"], session["delay"] = body.get("fail"), body.get("delay", 0)
+                save_sessions()
+            return self._send(200, {"data": {}})
+
         m = re.fullmatch(r"/api/session/([^/]+)(?:/(.+))?", path)
         if not m:
             return self._send(404)
@@ -170,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             if rest == "synthetic" and down and time.monotonic() - STARTED < float(down):
                 return self._send(503, {"error": "unavailable"})
             with LOCK:
-                start_turn(sid, (body or {}).get("text", ""))
+                start_turn(sid, rest, body or {})
             return self._send(200, {"data": {}})
         if rest == "model" and method == "POST":  # as 2.3.0: {"model": {"providerID", "id"}}, 204
             ref = (body or {}).get("model")
@@ -181,15 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                 save_sessions()
             return self._send(204)
         if rest == "message" and method == "GET":
-            with LOCK:
-                msgs = list(session["messages"])
-            if params.get("type"):
-                msgs = [x for x in msgs if x["type"] == params["type"]]
-            if params.get("order") == "desc":
-                msgs.reverse()
-            if params.get("limit", "").isdigit():
-                msgs = msgs[: int(params["limit"])]
-            return self._send(200, {"data": msgs, "cursor": {"previous": None, "next": None}})
+            return self._messages(session, params)
         if rest == "permission" and method == "GET":
             with LOCK:
                 return self._send(200, {"data": list(session["permissions"])})
@@ -199,6 +210,32 @@ class Handler(BaseHTTPRequestHandler):
                 session["permissions"] = [p for p in session["permissions"] if p["id"] != rid]
             return self._send(200, {"data": {}})
         return self._send(404)
+
+    def _messages(self, session: dict, params: dict) -> None:
+        if not params.get("type"):
+            time.sleep(session.get("delay") or 0)
+            if session.get("fail"):
+                return self._send(500, {"error": "made up failure"})
+        limit, order, after = int(params.get("limit", 50)), params.get("order", "desc"), None
+        if not 1 <= limit <= 200:
+            return self._send(400, {"_tag": "InvalidRequestError"})
+        if params.get("cursor"):
+            if "order" in params:
+                return self._send(400, {"_tag": "InvalidCursorError"})
+            at = json.loads(base64.b64decode(params["cursor"]))
+            order, after = at["order"], at["id"]
+        with LOCK:
+            msgs = [x for x in session["messages"] if params.get("type") in (None, x["type"])]
+        if order == "desc":
+            msgs.reverse()
+        if after is not None:  # a message that is gone has nothing after it
+            ids = [x["id"] for x in msgs]
+            msgs = msgs[ids.index(after) + 1:] if after in ids else []
+        msgs = msgs[:limit]
+        # As 2.3.0: a page with messages always names a next one, which may be empty.
+        cursor = base64.b64encode(json.dumps({"id": msgs[-1]["id"], "order": order}).encode()).decode() \
+            if msgs else None
+        self._send(200, {"data": msgs, "cursor": {"previous": None, "next": cursor}})
 
     def do_GET(self):
         self._handle("GET")

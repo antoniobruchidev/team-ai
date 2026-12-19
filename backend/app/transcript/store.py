@@ -4,7 +4,7 @@ from itertools import islice
 from collections import deque
 
 from app.store.bus import Bus
-from app.transcript.entries import brief, clean
+from app.transcript.entries import FRAME_ENTRIES_MAX, brief, clean
 
 PAGE = 100
 
@@ -138,3 +138,28 @@ class TranscriptStore:
             if entry["kind"] == "say":
                 return entry["text"]
         return ""
+
+
+class SessionFeed:
+    """One agent session's hold on its workflow's list, for an adapter that reads the conversation
+    itself. Closed with the session: whatever the adapter still does can't reach a later list."""
+
+    def __init__(self, store: TranscriptStore, key: str) -> None:
+        self._store: TranscriptStore | None = store
+        self._key = key
+
+    def start(self) -> None:
+        if self._store is not None:
+            self._store.start(self._key)
+
+    def put(self, entries: list[dict], drop_from: str | None = None) -> None:
+        for at in range(0, max(len(entries), 1), FRAME_ENTRIES_MAX):
+            if self._store is not None:
+                self._store.put(self._key, entries[at:at + FRAME_ENTRIES_MAX], drop_from if at == 0 else None)
+
+    def broken(self) -> None:
+        if self._store is not None:
+            self._store.broken(self._key)
+
+    def close(self) -> None:
+        self._store = None

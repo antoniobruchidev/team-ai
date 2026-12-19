@@ -1,6 +1,6 @@
 """Claude Code's session file read as transcript entries, while it grows.
 
-Standard library and `entries` only: this runs inside the Operator's MCP server process.
+Standard library, `entries` and `wake` only: this runs inside the Operator's MCP server process.
 The format is undocumented (what it holds: docs/superpowers/spikes/2026-12-19-transcripts.md), so
 an odd line is skipped, never raised, and no conversation text is ever logged.
 """
@@ -10,20 +10,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.transcript.entries import FRAME_ENTRIES_MAX, TEXT_MAX, clean, cut, step_title
+from app.transcript.wake import wake_entry
 
-EVENT_MAX = 140
 FRAME_MAX = 500_000  # under the socket's 512 KB, with room for the frame's own fields
 QUESTION_TOOL = "AskUserQuestion"
 _SESSION_ID = re.compile(r"[0-9a-f-]{36}")
 _INTERRUPTED = "[Request interrupted by user"
 _CHANNEL = re.compile(r'<channel((?:\s+[^\s=>]+="[^"]*")*)\s*>')
 _ATTR = re.compile(r'([^\s=>]+)="([^"]*)"')
-# What TeamAI wraps around the owner's Telegram message (app/operator/wake.py).
-_TELEGRAM = re.compile(r"Owner message [^\n]*\nText: (.*)\nTo answer a waiting Human input with it ", re.S)
-# What it wraps around the agents' messages to each other (app/superop/service.py and wake.py).
-_FROM_OPERATOR = re.compile(r"Message from the Operator of workflow [^\n]*\nText: (.*)\nTo answer it: message_operator\(", re.S)
-_FROM_SUPER = re.compile(
-    r"Message from the owner's super-operator[^\n]*\nText: (.*)\nIt is an agent working for the owner", re.S)
 # The owner's slash and shell commands and their output: written as if typed.
 _NOT_TYPED = ("<command-name>", "<command-message>", "<local-command-", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
               "<task-notification>")
@@ -63,13 +57,6 @@ def _answers(questions: list[str], tool_result: object) -> str:
     found = [given.get(q) for q in questions]
     answers = [a if isinstance(a, str) else "" for a in found]
     return "\n".join(answers) if any(answers) else ""  # a question without one keeps its line
-
-
-def _event_line(body: str, sender: str = "") -> str:
-    line = next((part.strip() for part in body.splitlines() if part.strip()), "")
-    if sender:
-        line = f"{sender}: {line}"
-    return line if len(line) <= EVENT_MAX else line[: EVENT_MAX - 1] + "…"
 
 
 class ClaudeParser:
@@ -210,15 +197,7 @@ class ClaudeParser:
         body = text[tag.end():].strip().removesuffix("</channel>").strip()
         # Only the tag's own attributes count, and the first of a name: the body is anybody's text.
         attrs = dict(reversed(_ATTR.findall(tag[1])))
-        if attrs.get("port") == "telegram":
-            wrapped = _TELEGRAM.match(body)
-            return {"kind": "owner", "text": wrapped[1] if wrapped else body}
-        sender, wrapped = "", None
-        if attrs.get("port") == "super":
-            sender, wrapped = "Super", _FROM_SUPER.match(body)
-        elif attrs.get("kind") == "operator":
-            sender, wrapped = attrs.get("from", ""), _FROM_OPERATOR.match(body)
-        return {"kind": "event", "text": _event_line(wrapped[1], sender) if wrapped else _event_line(body)}
+        return wake_entry(attrs, body)
 
     def _result(self, block: dict, r: dict) -> None:
         id_ = block.get("tool_use_id")

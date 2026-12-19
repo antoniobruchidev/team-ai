@@ -21,6 +21,7 @@ from app.operator.launcher import Launcher, PtyProcess
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.transcript.entries import FRAME_ENTRIES_MAX
+from app.transcript.store import SessionFeed
 from app.superop.key import KEY
 from app.tokens import TokenStore
 
@@ -53,6 +54,7 @@ class _Session:
     report: dict | None = None  # the latest session frame from the operator's MCP server
     channels: int = 0  # its MCP server's open channels; none after a report means it is gone
     feed: object = None  # its newest channel: the only one whose transcript frames count
+    transcript: SessionFeed | None = None  # what its adapter fills the conversation through
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
     stopping: bool = False  # Stop was asked for; an exit without it is the session ending itself
 
@@ -204,14 +206,16 @@ class OperatorService:
             if row["id"] is not None:
                 await self.run_store.operator_session_clear_server(row["id"])
 
+        transcript = SessionFeed(self.transcripts, slug) if self.transcripts is not None else None
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
                             replies=self.replies, on_server=on_server, on_server_gone=on_server_gone,
                             cap_usd=wf["operator_cap_usd"], proxy=self.proxy,
-                            box_files=lambda: self._write_box_files(slug))
+                            box_files=lambda: self._write_box_files(slug), transcript=transcript)
         try:
             launched = await agent.launch(ctx)
         except BaseException:
+            self._end_transcript(slug, transcript)
             self.tokens.revoke_operator(slug)
             self.box_files.remove(slug)
             if row["id"] is not None:
@@ -230,14 +234,22 @@ class OperatorService:
                 await self.run_store.operator_session_set_session_id(row_id, session_id)
                 await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
         except BaseException:
+            self._end_transcript(slug, transcript)
             await self._abort_launch(slug, agent, launched, os_user, row_id)
             raise
         session = _Session(row_id=row_id, agent=agent, launched=launched, proc=proc, started_at=time.time(),
-                           session_id=session_id, os_user=os_user, model=ctx.model)
+                           session_id=session_id, os_user=os_user, model=ctx.model,
+                           transcript=transcript)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
         if agent.pushes_wakes and self.wake is not None:
             session.pusher = asyncio.create_task(self._push_wakes(slug, session))
+
+    def _end_transcript(self, slug: str, transcript: SessionFeed | None) -> None:
+        """A Start failed: what its adapter read goes, and nothing more of it comes."""
+        if transcript is not None:
+            transcript.close()
+            self.transcripts.forget(slug)
 
     async def _push_wakes(self, slug: str, session: _Session) -> None:
         """The channel socket's feed, pushed: the open wakes, then each new one, each through
@@ -307,6 +319,8 @@ class OperatorService:
             await self._close(slug, session)
 
     async def _close(self, slug: str, session: _Session) -> None:
+        if session.transcript is not None:
+            session.transcript.close()
         if session.pusher is not None:
             session.pusher.cancel()
             await asyncio.gather(session.pusher, return_exceptions=True)
@@ -401,8 +415,10 @@ class OperatorService:
 
     def transcript(self, slug: str, frame: dict) -> None:
         """One transcript frame from the operator's MCP server, for this workflow's conversation only.
-        Untrusted: the store checks each entry. Ignored when no session of this workflow is live."""
-        if self.transcripts is None or self._live(slug) is None:
+        Untrusted: the store checks each entry. Ignored when no session of this workflow is live, or
+        when its adapter, not its MCP server, reads the conversation (the agents wakes are pushed to)."""
+        s = self._live(slug)
+        if self.transcripts is None or s is None or s.agent.pushes_wakes:
             return
         kind = frame.get("type")
         if kind == "transcript_start" and isinstance(frame.get("session_id"), str):
