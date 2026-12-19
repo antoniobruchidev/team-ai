@@ -71,9 +71,10 @@ function afterFrame(c: Conversation, frame: unknown): Conversation {
   const talk = applyFrame(c.talk, frame);
   if (talk === c.talk) return c;
   if (type === 'start') {
-    // Within one conversation what was opened stays open; another one has nothing to do with it.
-    const kept = talk.epoch === c.talk.epoch ? { details: c.details, open: c.open } : { details: nothing.details, open: nothing.open };
-    return { ...withTalk({ ...nothing, starts: c.starts + 1, ended: c.ended }, talk), ...kept };
+    // Within one conversation the rows keep their keys and what was opened stays open; another one has
+    // nothing to do with it.
+    const from = talk.epoch === c.talk.epoch ? c : { ...nothing, ended: c.ended };
+    return withTalk({ ...from, starts: c.starts + 1, olderAsked: null }, talk);
   }
   const next = withTalk(c, talk);
   // A page that brought nothing would be asked for again for ever.

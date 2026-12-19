@@ -29,6 +29,7 @@ type Props = {
   question: string | null;
   changedAt: number;
   onScreen: (lines: string[], wrapped?: number[]) => void;
+  onUp: (up: boolean) => void;
   onAnswered: (menu: MenuChoice[]) => void;
   /** The terminal ended for good, or the unlock lapsed (4423, from either socket: told once a session). */
   onClosed: (code: number) => void;
@@ -76,22 +77,33 @@ export function SessionView(props: Props) {
   const [upSince, setUpSince] = useState<number | null>(null);
   const onTop = target.kind === 'super' || !superOpen;
   const [choicesHeight, setChoicesHeight] = useState(0);
+  const [lineHeight, setLineHeight] = useState(0);
 
   return (
     <View style={styles.fill}>
-      {/* Shown, it ends above the buttons: they would cover the very question they answer. */}
-      <View style={[styles.layer, terminal && !!offered && { bottom: choicesHeight }]} {...hiddenIf(!terminal)}>
+      {/* Shown, it starts under the line and ends above the buttons, which would cover the very question they answer. */}
+      <View
+        style={[styles.layer, unavailable && { top: lineHeight }, terminal && !!offered && { bottom: choicesHeight }]}
+        {...hiddenIf(!terminal)}
+      >
         <TerminalView
           key={session}
           path={terminalPath}
           unlock={unlock}
           onScreen={props.onScreen}
           onClosed={closed}
-          onUp={(up) => setUpSince(up ? Date.now() : null)}
+          onUp={(up) => {
+            setUpSince(up ? Date.now() : null);
+            props.onUp(up);
+          }}
         />
       </View>
       <View style={styles.front} pointerEvents="box-none">
-        {unavailable && <Text style={styles.unavailable}>The conversation can't be shown here, so this is the terminal</Text>}
+        {unavailable && (
+          <Text style={styles.unavailable} onLayout={(e) => setLineHeight(e.nativeEvent.layout.height)}>
+            The conversation can't be shown here, so this is the terminal
+          </Text>
+        )}
         {/* Unseen but laid out under the terminal's view, so its scroll place is kept. */}
         <View style={[styles.conversation, terminal && styles.unseen]} {...hiddenIf(terminal)}>
           <ConversationView conversation={conversation} />

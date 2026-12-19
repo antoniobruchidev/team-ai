@@ -22,13 +22,12 @@ function OperatorBody({ slug }: { slug: string | null }) {
   const [closed, setClosed] = useState<number | null>(null);
   const state = paneState({ slug, loaded, running, error });
   const unreachable = useReach((s) => s.unreachable);
-  const { offered, question, changedAt, onScreen, reset, answer } = useScreenMenu({ hasMenus, running, unreachable });
+  const { offered, question, changedAt, onScreen, onUp, answer } = useScreenMenu({ hasMenus, running, unreachable });
   // A new number opens both sockets afresh: once TeamAI answers again, the old ones may be half-open.
   const [session, setSession] = useState(0);
   const wasUnreachable = useRef(unreachable);
   useEffect(() => {
     if (reconnected(wasUnreachable.current, unreachable)) {
-      reset(); // the frozen screen's menu: the new terminal shows what is live
       setSession((n) => n + 1);
     }
     wasUnreachable.current = unreachable;
@@ -61,6 +60,7 @@ function OperatorBody({ slug }: { slug: string | null }) {
       question={question}
       changedAt={changedAt}
       onScreen={onScreen}
+      onUp={onUp}
       onAnswered={answer}
       onClosed={setClosed}
     />

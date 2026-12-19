@@ -14,3 +14,41 @@ export function liveScreen(term: Pick<Terminal, 'buffer' | 'rows'>): { lines: st
   }
   return { lines, wrapped };
 }
+
+type Screen = ReturnType<typeof liveScreen>;
+
+/** Tells the screen when it changed, at most once every `everyMs`, and once after each `reset` even if it
+ * did not: the app forgets what it read whenever the feed comes up again. */
+export function createScreens(read: () => Screen, post: (screen: Screen & { turn: number }) => void, everyMs: number) {
+  let shown: string | null = null;
+  let turn = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const changed = () => {
+    if (timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      const { lines, wrapped } = read();
+      const text = `${wrapped.join()}\n${lines.join('\n')}`;
+      if (text === shown) return;
+      shown = text;
+      post({ turn, lines, wrapped });
+    }, everyMs);
+  };
+  return {
+    changed,
+    reset(next: number): void {
+      turn = next;
+      shown = null;
+      changed();
+    },
+  };
+}
+
+/** Clears the terminal once the output written before is drawn: xterm draws it later, and a bare reset
+ * would come first. `done` runs right after it, before any output written later. */
+export function resetInOrder(term: Pick<Terminal, 'write' | 'reset'>, done: () => void): void {
+  term.write('', () => {
+    term.reset();
+    done();
+  });
+}

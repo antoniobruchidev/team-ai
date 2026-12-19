@@ -40,11 +40,10 @@ function Open() {
 
   // TeamAI answers again: the sockets may be half-open, so fresh ones replace them.
   const unreachable = useReach((s) => s.unreachable);
-  const { offered, question, changedAt, onScreen, reset, answer } = useScreenMenu({ hasMenus: true, running, unreachable });
+  const { offered, question, changedAt, onScreen, onUp, answer } = useScreenMenu({ hasMenus: true, running, unreachable });
   const wasUnreachable = useRef(unreachable);
   useEffect(() => {
     if (reconnected(wasUnreachable.current, unreachable)) {
-      reset();
       setSession((n) => n + 1);
     }
     wasUnreachable.current = unreachable;
@@ -119,6 +118,7 @@ function Open() {
             question={question}
             changedAt={changedAt}
             onScreen={onScreen}
+            onUp={onUp}
             onAnswered={answer}
             onClosed={onClosed}
           />

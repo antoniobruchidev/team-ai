@@ -1,4 +1,5 @@
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { FlatList, ScrollView, StyleSheet } from 'react-native';
 import { SessionView } from './SessionView';
 import { useUi, initialUi } from './stores/ui';
 import { connectTranscript } from './transcriptFeed';
@@ -41,6 +42,7 @@ const el = (over: Partial<Props> = {}) => (
     question={null}
     changedAt={Date.now()}
     onScreen={() => {}}
+    onUp={() => {}}
     onAnswered={() => {}}
     onClosed={onClosed}
     {...over}
@@ -91,7 +93,7 @@ it('a new session opens both afresh and keeps what was read', () => {
   expect(mockTerminal.mounts).toBe(2);
   expect(feeds).toHaveLength(2);
   expect(feeds[0]!.close).toHaveBeenCalled();
-  expect(has('No messages yet')).toBe(false);
+  expect(renderer.root.findAll((n) => n.props.text === 'hello')).not.toHaveLength(0);
 });
 
 it('a change on the terminal, a tick and a new message draw no old message again', () => {
@@ -136,7 +138,7 @@ it('the state line goes while the terminal feed is down, and offers the terminal
   act(() => jest.advanceTimersByTime(11_000));
   expect(has('May be waiting for you')).toBe(true);
   act(() => mockTerminal.props.onUp(false));
-  expect(has('waiting for you')).toBe(false);
+  expect(has('May be waiting for you')).toBe(false);
 });
 
 it('a menu comes with its question, or with where to read it', () => {
@@ -161,4 +163,79 @@ it('an opened step asks for its details, again when it finishes and after a new 
   expect(send).toHaveBeenCalledTimes(2);
   frame(start([step('done')]));
   expect(send).toHaveBeenCalledTimes(3);
+});
+
+describe('following the newest entry', () => {
+  let scrollTo: jest.SpyInstance;
+  const list = () => renderer.root.findByType(FlatList).props;
+  const scroll = (y: number) =>
+    act(() => list().onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 3000 }, layoutMeasurement: { height: 500 } } }));
+  const grow = () => act(() => list().onContentSizeChange(300, 3000));
+  beforeEach(() => {
+    scrollTo = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    frame(start([say('hello')]));
+    act(() => list().onLayout({ nativeEvent: { layout: { height: 500 } } }));
+    scrollTo.mockClear();
+  });
+  afterEach(() => scrollTo.mockRestore());
+  const drag = (y: number) => {
+    act(() => list().onScrollBeginDrag());
+    scroll(y);
+  };
+  const release = () => {
+    act(() => list().onScrollEndDrag());
+    act(() => jest.advanceTimersByTime(200));
+  };
+
+  it('goes back to it after each of a burst of entries, without animation', () => {
+    for (const y of [300, 620]) {
+      scroll(y); // the list moved itself to keep its place
+      grow();
+      expect(scrollTo).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+      scrollTo.mockClear();
+    }
+    expect(button('Jump to the latest')).toBeUndefined();
+  });
+
+  it('never under the owner\'s finger, nor while the list still rolls', () => {
+    drag(30);
+    grow();
+    act(() => list().onScrollEndDrag());
+    act(() => list().onMomentumScrollBegin());
+    act(() => jest.advanceTimersByTime(200));
+    scroll(40);
+    grow();
+    expect(scrollTo).not.toHaveBeenCalled();
+    act(() => list().onMomentumScrollEnd());
+    grow();
+    expect(scrollTo).toHaveBeenCalled();
+  });
+
+  it('not while the owner reads further up, until they jump to the latest', () => {
+    drag(900);
+    release();
+    grow();
+    scroll(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
+    act(() => button('Jump to the latest')!.props.onPress());
+    expect(scrollTo).toHaveBeenCalledWith({ offset: 0, animated: false });
+    expect(button('Jump to the latest')).toBeUndefined();
+  });
+});
+
+it('every choice and Esc can be scrolled to', () => {
+  const offered = Array.from({ length: 9 }, (_, i) => ({ key: `${i + 1}`, label: `Choice ${i + 1}` }));
+  frame(start([say('hello')]));
+  update({ offered, question: 'Which?' });
+  const boxes = renderer.root.findAllByType(ScrollView).filter((box) => box.findAll((n) => n.props.accessibilityLabel === 'Esc').length > 0);
+  expect(boxes).toHaveLength(1);
+  expect(boxes[0]!.findAll((n) => n.props.accessibilityLabel === 'Choice 1')).not.toHaveLength(0);
+});
+
+it('the line about the conversation stands above the terminal, not over it', () => {
+  act(() => feeds[0]!.onClosed(0));
+  const line = renderer.root.findAll((n) => n.props.children === LINE && typeof n.props.onLayout === 'function')[0]!;
+  act(() => line.props.onLayout({ nativeEvent: { layout: { height: 31 } } }));
+  const insets = renderer.root.findAll((n) => StyleSheet.flatten(n.props.style)?.top === 31);
+  expect(insets.some((n) => n.findAll((m) => m.props.path === '/t').length > 0)).toBe(true);
 });

@@ -1,11 +1,11 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import type { MenuChoice } from '@/menu';
 import { keyRequest, MENU_SETTLE_MS, type MenuTarget } from '@/operatorPane';
-import { moreBelow } from '@/sessionView';
+import { ARROW, leastHeight, moreBelow, overflows } from '@/sessionView';
 import { colors } from '@/theme';
 
 /** One button per choice of the on-screen menu (an Operator's or Super's), and Esc. A tap posts the key
@@ -79,24 +79,43 @@ export function Choices({
       )}
       {!!question && <Question text={question} />}
       {!!error && <Text style={styles.error}>{error}</Text>}
-      {choices.map((c) => button(c.key, c.label, `${c.key}  ${c.label}`))}
-      {button('esc', 'Esc', 'Esc')}
+      <Scrolled least={BUTTONS_LEAST}>
+        <View style={styles.buttons}>
+          {choices.map((c) => button(c.key, c.label, `${c.key}  ${c.label}`))}
+          {button('esc', 'Esc', 'Esc')}
+        </View>
+      </Scrolled>
     </View>
   );
 }
 
 const QUESTION_LINES = 8;
+const QUESTION_LEAST = 3;
 const LINE_HEIGHT = 20;
+/** One button and a part of the next, which shows that there are more. */
+const BUTTONS_LEAST = 72;
 
-/** The whole question from its start, a few lines at a time. An arrow under it stays for as long as
- * there is more to read below. */
+/** The whole question from its start, a few lines at a time. */
 function Question({ text }: { text: string }) {
   const { fontScale } = useWindowDimensions();
+  const line = LINE_HEIGHT * fontScale;
+  return (
+    <Scrolled most={QUESTION_LINES * line} least={QUESTION_LEAST * line}>
+      <Text selectable style={styles.questionText}>
+        {text}
+      </Text>
+    </Scrolled>
+  );
+}
+
+/** As high as its content, up to `most`; it gives way when the pane is too small, down to `least`. An
+ * arrow under it stays for as long as there is more below. */
+function Scrolled({ most, least, children }: { most?: number; least: number; children: ReactNode }) {
   const [size, setSize] = useState({ offset: 0, viewport: 0, content: 0 });
   return (
-    <View style={styles.question}>
+    <View style={{ flexShrink: 1, minHeight: leastHeight(size, least) }}>
       <ScrollView
-        style={{ flexGrow: 0, maxHeight: QUESTION_LINES * LINE_HEIGHT * fontScale }}
+        style={{ flexGrow: 0, maxHeight: most }}
         persistentScrollbar
         scrollEventThrottle={100}
         onLayout={(e) => {
@@ -109,14 +128,12 @@ function Question({ text }: { text: string }) {
           setSize((s) => ({ ...s, offset }));
         }}
       >
-        <Text selectable style={styles.questionText}>
-          {text}
-        </Text>
+        {children}
       </ScrollView>
       {/* Its room is kept once there was more, so reaching the end moves nothing. */}
-      {size.content > size.viewport + 4 && (
+      {overflows(size) && (
         <View style={styles.more}>
-          {moreBelow(size) && <MaterialCommunityIcons name="chevron-double-down" size={18} color={colors.accent} />}
+          {moreBelow(size) && <MaterialCommunityIcons name="chevron-double-down" size={ARROW} color={colors.accent} />}
         </View>
       )}
     </View>
@@ -128,9 +145,9 @@ const styles = StyleSheet.create({
   button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.panel2, borderWidth: 1, borderColor: colors.border },
   busy: { opacity: 0.5 },
   text: { color: colors.text, fontSize: 15 },
-  question: { flexShrink: 1, minHeight: 40, paddingHorizontal: 4 },
-  questionText: { color: colors.text, fontSize: 14, lineHeight: LINE_HEIGHT },
-  more: { height: 18, alignItems: 'center' },
+  buttons: { gap: 6 },
+  questionText: { color: colors.text, fontSize: 14, lineHeight: LINE_HEIGHT, paddingHorizontal: 4 },
+  more: { height: ARROW, alignItems: 'center' },
   unread: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4 },
   unreadText: { flex: 1, color: colors.text, fontSize: 14 },
   error: { color: colors.danger, fontSize: 13 },

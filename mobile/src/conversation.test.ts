@@ -57,6 +57,25 @@ describe('rows', () => {
   });
 });
 
+describe('a reconnect', () => {
+  it('leaves a reader far back where they are: the same rows, keys and opened steps', () => {
+    const t = setup();
+    t.frame(start([step('s3'), say('b'), say('c')], { more: true }));
+    t.c.toggleRow(t.get().rows[2]!);
+    t.c.askOlder();
+    t.frame({ type: 'older', epoch: 1, before: 's3', entries: [say('a'), step('s2')], more: true, trimmed: false });
+    const before = t.get();
+    t.c.askOlder();
+    t.frame(start([say('b'), say('c'), say('d')], { more: true }));
+    expect(keys(t)).toEqual(['d', 'c', 'b', 's3', 'a']);
+    expect(t.get().rows.slice(1).every((r, i) => r === before.rows[i])).toBe(true);
+    expect(t.get().open).toBe(before.open);
+    expect(t.get().starts).toBe(before.starts + 1);
+    t.c.askOlder();
+    expect(t.sent.slice(-2)).toEqual([{ older: 'a', epoch: 1 }, { older: 'a', epoch: 1 }]);
+  });
+});
+
 describe('older pages', () => {
   it('are asked for once at a time, and again after the answer', () => {
     const t = setup();

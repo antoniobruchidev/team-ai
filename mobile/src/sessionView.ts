@@ -35,3 +35,27 @@ export const moreBelow = (s: Scrolled): boolean => s.viewport > 0 && s.content -
 /** When the screen was last seen to change, for `stateLine`: while the terminal's feed was down nobody
  * looked, so stillness counts from its return. 0 while no screen was seen. */
 export const stillSince = (changedAt: number, upSince: number): number => (changedAt === 0 ? 0 : Math.max(changedAt, upSince));
+
+/** Further than this from the newest entry the owner is reading, and the list stays where it is. */
+const AWAY = 60;
+
+/** Whether the list goes on showing the newest entry. Only the owner's own scrolling changes that: the
+ * list also moves by itself, to keep its place when an entry is added. */
+export const following = (a: { was: boolean; byHand: boolean; offset: number }): boolean =>
+  a.byHand ? a.offset <= AWAY : a.was;
+
+/** `maintainVisibleContentPosition` for the list. React Native compares the threshold with the scroll
+ * place in points on iPhone, but in pixels on Android. */
+export const keepPlace = (os: string, pixelRatio: number) => ({
+  minIndexForVisible: 0,
+  autoscrollToTopThreshold: Math.round(AWAY * (os === 'android' ? pixelRatio : 1)),
+});
+
+/** The room the arrow under a scrolled area takes. */
+export const ARROW = 18;
+
+/** The area's content needs scrolling. */
+export const overflows = (s: Scrolled): boolean => s.content > s.viewport + 4;
+
+/** The least height of a scrolled area with its arrow, so that `visible` points of it (or all of it) show. */
+export const leastHeight = (s: Scrolled, visible: number): number => Math.min(s.content, visible) + (overflows(s) ? ARROW : 0);

@@ -1,4 +1,4 @@
-import { layerOf, moreBelow, nearTop, stillSince } from './sessionView';
+import { following, keepPlace, layerOf, leastHeight, moreBelow, nearTop, stillSince } from './sessionView';
 
 describe('layerOf', () => {
   const base = { view: 'conversation', readiness: 'ready', late: false } as const;
@@ -46,5 +46,27 @@ describe('stillSince', () => {
   });
   it('stays 0 while no screen was seen', () => {
     expect(stillSince(0, 900)).toBe(0);
+  });
+});
+
+describe('following', () => {
+  it('only the owner ends or resumes it: the list moved by a new entry does not', () => {
+    expect(following({ was: true, byHand: false, offset: 900 })).toBe(true);
+    expect(following({ was: true, byHand: true, offset: 900 })).toBe(false);
+    expect(following({ was: true, byHand: true, offset: 60 })).toBe(true);
+    expect(following({ was: false, byHand: true, offset: 10 })).toBe(true);
+    expect(following({ was: false, byHand: false, offset: 10 })).toBe(false);
+  });
+});
+
+it('the list is given its threshold in pixels on Android, in points on iPhone', () => {
+  expect(keepPlace('android', 2.625)).toEqual({ minIndexForVisible: 0, autoscrollToTopThreshold: 158 });
+  expect(keepPlace('ios', 3)).toEqual({ minIndexForVisible: 0, autoscrollToTopThreshold: 60 });
+});
+
+describe('leastHeight', () => {
+  it('is what must stay visible, or all of it when that is less, and room for the arrow when there is more', () => {
+    expect(leastHeight({ offset: 0, viewport: 160, content: 400 }, 60)).toBe(78);
+    expect(leastHeight({ offset: 0, viewport: 160, content: 20 }, 60)).toBe(20);
   });
 });

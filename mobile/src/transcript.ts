@@ -84,6 +84,20 @@ function older(talk: Talk, page: Map<string, Entry>, more: boolean, trimmed: boo
   return { ...talk, entries, more, trimmed };
 }
 
+/** The list of a `start` that says TeamAI has more than it sends, in the conversation already held: what is
+ * held before its oldest entry stays, so a reader far back keeps their place over a reconnect. Null when it
+ * doesn't join on (over 100 entries came meanwhile). */
+function joined(talk: Talk, page: Map<string, Entry>): Entry[] | null {
+  const [oldest] = page.values();
+  const at = oldest ? talk.entries.findIndex((held) => held.id === oldest.id && held.at === oldest.at) : -1;
+  if (at < 0) return null;
+  for (const held of talk.entries.slice(at)) {
+    const entry = page.get(held.id);
+    if (entry && same(held, entry)) page.set(held.id, held); // the same object: nothing to draw again
+  }
+  return [...talk.entries.slice(0, at).filter((held) => !page.has(held.id)), ...page.values()];
+}
+
 /** The conversation after one frame of the socket; the same object when the frame changes nothing. A
  * `start` always gives a new one, and ends an older page under way: TeamAI may never answer it. */
 export function applyFrame(talk: Talk, frame: unknown): Talk {
@@ -94,7 +108,10 @@ export function applyFrame(talk: Talk, frame: unknown): Talk {
   if (type === 'put') return current ? put(talk, readEntries(entries)) : talk;
   if (typeof more !== 'boolean' || typeof trimmed !== 'boolean') return talk;
   if (type === 'start' && typeof available === 'boolean') {
-    return { epoch, available, entries: [...readEntries(entries).values()], more, trimmed, loaded: true };
+    const page = readEntries(entries);
+    const kept = current && available && more ? joined(talk, page) : null;
+    if (kept) return { ...talk, entries: kept };
+    return { epoch, available, entries: [...page.values()], more, trimmed, loaded: true };
   }
   // An answer about an entry that is no longer the oldest would leave a gap.
   if (type === 'older' && current && typeof before === 'string' && before === talk.entries[0]?.id) {

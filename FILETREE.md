@@ -908,7 +908,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:22792be7-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:c20c2c67-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:39ab6019-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -977,7 +977,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-11-tv-cast.md` — Implementation plan for casting a workflow's live canvas to a TV: TV tokens and feed, the TV page, phone relay and Cast button, and nginx. <!--hash:56e67215-->
 - `2026-12-12-tv-camera-tools.md` — Implementation plan for the Operator TV camera tools: camera state and name matching, camera routes and feed message, MCP tools with list_changed, the TV view and last run panel, docs. <!--hash:c252a18a-->
 - `2026-12-16-phone-answers.md` — Implementation plan for answering waiting nodes on the phone: backend waits route, push tokens and switch, Expo sender, phone card, Display media, dictation, notifications and owner setup docs. <!--hash:c249f540-->
-- `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:1e5c5412-->
+- `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:c2df80a4-->
 
 ## docs/superpowers/specs/
 
@@ -1373,14 +1373,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/
 
-- `Choices.tsx` — Buttons for each choice of an Operator's or Super's on-screen menu plus Esc, under the menu's question or a line saying where to read it; woken shortly after the menu appears, a tap posts the key once. <!--hash:1e8b1fa6-->
-- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, keeps its place and jumps to the latest. <!--hash:1c973051-->
+- `Choices.tsx` — Buttons for each choice of an Operator's or Super's on-screen menu plus Esc, under the menu's question or a line saying where to read it; woken shortly after the menu appears, a tap posts the key once. <!--hash:bfdf3a70-->
+- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, keeps its place and jumps to the latest. <!--hash:c8425d5f-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
-- `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:3adc5037-->
-- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, and the fallbacks, state line, menu question and step details. <!--hash:48cfcba5-->
-- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:f2747f67-->
-- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, unlock button, conversation and terminal. <!--hash:4e0c71f6-->
-- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:729dced6-->
+- `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:d6cf4c88-->
+- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, and the fallbacks, state line, menu question and step details. <!--hash:3a58a115-->
+- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:1111676c-->
+- `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, unlock button, conversation and terminal. <!--hash:b7222a05-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:cf116ebe-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:d98e1370-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
 - `WaitCard.tsx` — Full-screen card over the main screen's panes for the oldest waiting node: text, JSON, yes/no, Picker and Display answers, and Aside. <!--hash:88e69b4d-->
@@ -1394,8 +1394,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `base64.ts` — Pure base64 encode and decode for terminal bytes crossing into the web view. <!--hash:6c90ae43-->
 - `connectLink.test.ts` — Tests for link parsing, linkProblem on both platforms, and pair. <!--hash:5dbcea8f-->
 - `connectLink.ts` — Parses and checks the Connect phone link (http refused), words the connect question, and redeems its one-use pair code once. <!--hash:278c0a34-->
-- `conversation.test.ts` — Tests the conversation state: row reuse and keys, older pages asked once, opened steps and new starts, readiness. <!--hash:b015309f-->
-- `conversation.ts` — One pane's conversation state and its socket: rows with stable keys, the older page under way, opened steps and their details, and whether it can be shown. <!--hash:da91bb3c-->
+- `conversation.test.ts` — Tests the conversation state: row reuse and keys, older pages asked once, opened steps and new starts, readiness. <!--hash:b92936f9-->
+- `conversation.ts` — One pane's conversation state and its socket: rows with stable keys, the older page under way, opened steps and their details, and whether it can be shown. <!--hash:5c8da589-->
 - `gate.test.ts` — Tests gateOf, routeFor, gateAfter keeping the gate through network failures, waitingStep and waitingText. <!--hash:e417f659-->
 - `gate.ts` — Maps API errors to sign-in, pending or denied, keeps the gate through network failures, picks the screen group and the waiting screen's step. <!--hash:a2bd4e32-->
 - `handed.test.ts` — Tests the merged list, safe parameters, byte limits, key bytes, UTF-8, viewer choice, HTML policy head and tag stripping, read order, shell states. <!--hash:b8dfd3a8-->
@@ -1414,6 +1414,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, the buttons' key, reconnect detection and where a menu key is posted. <!--hash:2a157837-->
 - `operatorPane.ts` — Pure decisions for the Operator and Super screens: pane state, which menu to offer (none while unreachable), menu signatures and the buttons' key, reconnect detection, where a menu key goes. <!--hash:4f3e0eaa-->
+- `panes.test.tsx` — Tests both panes with the real terminal view: menu buttons return only from a screen read after a dropped feed, a Stop and Start, or a lapse and unlock. <!--hash:7f510078-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
 - `proposals.test.ts` — Tests for proposal rows, held state, kind wording, detail and refusal text. <!--hash:b2f2baf5-->
@@ -1423,8 +1424,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reach.ts` — Store saying whether TeamAI answered the last request, set by the API client, and a count of its 2xx answers, which only TeamAI itself gives. <!--hash:86bee32e-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
-- `sessionView.test.ts` — Tests the layer choice and fallbacks, the scroll decisions and the stillness start. <!--hash:ce4da1f2-->
-- `sessionView.ts` — Pure decisions for a pane's two layers: which one shows, when an older page is near, whether a question has more below, and since when the screen is still. <!--hash:e8d8872b-->
+- `sessionView.test.ts` — Tests the layer choice and fallbacks, the scroll and following decisions, and the stillness start. <!--hash:c9fcf988-->
+- `sessionView.ts` — Pure decisions for a session's view: which layer shows, following the newest entry, when an older page is near, how small a scrolled area may get, and since when the screen is still. <!--hash:6c6068e7-->
 - `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:7abfec27-->
 - `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:e91da5aa-->
 - `stateLine.test.ts` — Tests the agent line for each state, a waiting agent, a menu and a still screen. <!--hash:c1ac9d04-->
@@ -1433,22 +1434,22 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `superPane.test.ts` — Tests for the super pane decisions. <!--hash:ac186352-->
 - `superPane.ts` — Pure decisions of the super pane: which view, dogs label and switch, voice target, error line. <!--hash:13151ba6-->
-- `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:6f3f25b9-->
-- `terminalBridge.ts` — Terminal page message types (a screen's rows, and which are wrapped), the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:5f99ac7e-->
+- `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcad7c0e-->
+- `terminalBridge.ts` — Terminal page message types (a screen's rows, and which are wrapped), the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:f3f9e4cb-->
 - `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, up and down, refusal codes, close, input and background. <!--hash:6f334142-->
 - `terminalFeed.ts` — The reconnecting WebSocket both feeds share (backoff, final codes to the gate, background pause) and the terminal feed on it: size, output, up and down to handlers. <!--hash:9dd4b206-->
 - `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:ecaa1eab-->
-- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:c5779c82-->
-- `terminalRows.test.ts` — Tests with the real xterm that a resized or replayed permission prompt never gives part of its question. <!--hash:507010a0-->
-- `terminalRows.ts` — Reads xterm's live screen for the app: the rows as text, and which of them the terminal wrapped. <!--hash:d53a842f-->
+- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:9121bd02-->
+- `terminalRows.test.ts` — Tests with the real xterm that a resized or replayed permission prompt never gives part of its question, and when a screen is posted around a reset. <!--hash:b5bcbfd9-->
+- `terminalRows.ts` — What the terminal page tells the app, apart from the page: the live screen's rows and which are wrapped, when to post it (always once after a reset), and a reset in output order. <!--hash:6d7aaff9-->
 - `terminalSize.test.ts` — Tests which terminal sizes are accepted and refused. <!--hash:1b0455ac-->
 - `terminalSize.ts` — Checks a terminal size is whole columns and rows from 1 to 1000; shared by the feed and the terminal page. <!--hash:296b92bd-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `tickets.test.ts` — Tests the app ticket decisions: open list order, buttons per state, title, note limits and error text. <!--hash:c0c9ad87-->
 - `tickets.ts` — Ticket shapes and pure decisions for the app: open tickets newest first, the buttons, titles, return note check, error text. <!--hash:e9612671-->
-- `transcript.test.ts` — Tests applying conversation frames (replace, update, older pages, odd input), the rows of steps and their line. <!--hash:26d65a67-->
-- `transcript.ts` — Pure conversation list for the phone: checks and applies start, put and older frames, groups steps into rows and words their line. <!--hash:345f644b-->
+- `transcript.test.ts` — Tests applying conversation frames (replace, update, older pages, odd input), the rows of steps and their line. <!--hash:c214ea6c-->
+- `transcript.ts` — Pure conversation list for the phone: checks and applies start (joined to what is held), put and older frames, groups steps into rows and words their line. <!--hash:4f9e49ea-->
 - `transcriptFeed.test.ts` — Tests the conversation feed with a fake socket: frames, sending, reconnects, final codes, background, close and an older TeamAI. <!--hash:0f4d20b4-->
 - `transcriptFeed.ts` — Conversation WebSocket on the terminal feed's reconnecting socket: parsed frames out, JSON requests in, code 0 when TeamAI lacks the path. <!--hash:ff7dbcf1-->
 - `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:1bbd34c7-->
@@ -1456,8 +1457,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
 - `usePush.ts` — Registers the Expo push token, sets the handler and Android channel, opens the card on a tap, per-workflow notify switch. <!--hash:c7033a53-->
-- `useScreenMenu.test.ts` — Tests the screen menu hook: when the screen counts as changed, and the question given with its menu. <!--hash:c3e69671-->
-- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen: the choices to offer as buttons (an answered one is hidden briefly), what they ask, and when the screen last changed; shared by the Operator and Super panes. <!--hash:ce6eb282-->
+- `useScreenMenu.test.ts` — Tests the screen menu hook: when the screen counts as changed, the question given with its menu, and nothing offered while the feed is down or not read again. <!--hash:a30994a1-->
+- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen, only since its feed last came up: the choices to offer (an answered one is hidden briefly), what they ask, and when the screen last changed; for both panes. <!--hash:6a874ea5-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->
@@ -1512,7 +1513,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/terminal-web/
 
-- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows and which are wrapped. <!--hash:bca5a28d-->
+- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows and which are wrapped. <!--hash:7095bed5-->
 
 ## scripts/
 

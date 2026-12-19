@@ -1,19 +1,19 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { FlatList, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useStore } from 'zustand';
 import { rowOpen, stepOpen, type ConversationHandle } from '@/conversation';
 import { clip } from '@/markdown';
 import { Markdown } from '@/Markdown';
 import { MONO } from '@/mono';
-import { nearTop } from '@/sessionView';
+import { following, keepPlace, nearTop } from '@/sessionView';
 import { colors } from '@/theme';
 import { stepsLine, type Entry, type Row } from '@/transcript';
 
-/** Further than this from the newest entry the list stays where it is when one arrives. */
-const AWAY = 60;
 /** The list draws new rows in batches: their height is judged once it had time to. */
 const SETTLE_MS = 150;
+/** After the finger lifts, a list that rolls on says so within this. */
+const ROLL_MS = 100;
 
 /** An agent's conversation as native text, newest at the bottom. It re-renders for the conversation only:
  * the handle stays the same for as long as the pane does. */
@@ -42,10 +42,33 @@ export const ConversationView = memo(function ConversationView({ conversation }:
     [],
   );
 
+  // At the newest entry the list follows. React Native's own following stops when a second entry comes
+  // while it still scrolls to the first (Android), so each growth is followed here as well.
+  const follows = useRef(true);
+  const byHand = useRef(false); // the finger is on the list, or the list still rolls from it
+  const release = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hand = (on: boolean) => {
+    if (release.current !== null) clearTimeout(release.current);
+    release.current = null;
+    byHand.current = on;
+  };
+  useEffect(
+    () => () => {
+      if (release.current !== null) clearTimeout(release.current);
+    },
+    [],
+  );
+  const toLatest = () => list.current?.scrollToOffset({ offset: 0, animated: false });
+  const follow = () => {
+    if (follows.current && !byHand.current) toLatest();
+  };
+
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     scrolled.current = { offset: contentOffset.y, viewport: layoutMeasurement.height, content: contentSize.height };
-    setAway(contentOffset.y > AWAY);
+    follows.current = following({ was: follows.current, byHand: byHand.current, offset: contentOffset.y });
+    setAway(!follows.current);
+    if (contentOffset.y > 0) follow();
     if (nearTop(scrolled.current)) conversation.askOlder();
   };
 
@@ -63,6 +86,13 @@ export const ConversationView = memo(function ConversationView({ conversation }:
         ListFooterComponent={top}
         contentContainerStyle={styles.content}
         maintainVisibleContentPosition={KEEP_PLACE}
+        onScrollBeginDrag={() => hand(true)}
+        onScrollEndDrag={() => {
+          hand(true);
+          release.current = setTimeout(() => hand(false), ROLL_MS);
+        }}
+        onMomentumScrollBegin={() => hand(true)}
+        onMomentumScrollEnd={() => hand(false)}
         onScroll={onScroll}
         scrollEventThrottle={100}
         onLayout={(e) => {
@@ -71,7 +101,11 @@ export const ConversationView = memo(function ConversationView({ conversation }:
         }}
         onContentSizeChange={(_w, height) => {
           scrolled.current.content = height;
-          if (height <= scrolled.current.viewport) setAway(false); // a new, short list sends no scroll event
+          if (height <= scrolled.current.viewport) {
+            follows.current = true; // a new, short list sends no scroll event
+            setAway(false);
+          }
+          follow(); // whatever the offset last told: its event may still be on the way
           look();
         }}
         // On Android a clipped row's text can no longer be selected once it is back.
@@ -86,7 +120,12 @@ export const ConversationView = memo(function ConversationView({ conversation }:
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Jump to the latest"
-          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+          onPress={() => {
+            hand(false);
+            follows.current = true;
+            setAway(false);
+            toLatest();
+          }}
           style={styles.jump}
         >
           <MaterialCommunityIcons name="arrow-down" size={24} color={colors.text} />
@@ -97,8 +136,8 @@ export const ConversationView = memo(function ConversationView({ conversation }:
 });
 
 const keyOf = (row: Row) => row.key;
-/** At the newest entry the list follows; further up, what is being read stays in place. */
-const KEEP_PLACE = { minIndexForVisible: 0, autoscrollToTopThreshold: AWAY };
+/** Further up than the newest entry, what is being read stays in place. */
+const KEEP_PLACE = keepPlace(Platform.OS, PixelRatio.get());
 
 /** What stands above the oldest entry; it also keeps that entry clear of the Terminal button. */
 function Top({ conversation }: { conversation: ConversationHandle }) {

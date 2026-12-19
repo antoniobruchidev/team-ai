@@ -65,6 +65,42 @@ describe('start', () => {
   });
 });
 
+describe('a start in the conversation that is held', () => {
+  const held = talkOf(say('a'), say('b'), step('c', 'x', 'running'), say('d'));
+  test('keeps what is older than its oldest entry, and replaces the rest', () => {
+    const next = applyFrame(held, start([step('c', 'x'), say('d2'), say('e')], { trimmed: true }));
+    expect(next.entries).toEqual([say('a'), say('b'), step('c', 'x'), say('d2'), say('e')]);
+    expect(next).toMatchObject({ more: true, trimmed: false });
+    expect(next.entries[0]).toBe(held.entries[0]);
+  });
+  test('more and trimmed stay as they were held', () => {
+    const all = applyFrame(held, older('a', [say('z')], { more: false, trimmed: true }));
+    expect(applyFrame(all, start([say('b')]))).toMatchObject({ more: false, trimmed: true });
+    expect(ids(applyFrame(all, start([say('b')])))).toBe('z,a,b');
+  });
+  test('an entry that did not change is the same object, in a new list', () => {
+    const next = applyFrame(held, start([say('b'), step('c', 'x'), say('d')]));
+    expect(next).not.toBe(held);
+    expect(next.entries[1]).toBe(held.entries[1]);
+    expect(next.entries[2]).not.toBe(held.entries[2]);
+    expect(applyFrame(held, start([say('b')]))).not.toBe(held);
+  });
+  test('an id is there once', () => {
+    expect(ids(applyFrame(held, start([say('c'), say('a')].map((e) => ({ ...e }))))).split(',').sort()).toEqual(['a', 'b', 'c']);
+  });
+  test.each([
+    ['another epoch', start([say('b')], { epoch: 3 })],
+    ['no more', start([say('b')], { more: false })],
+    ['unavailable', start([say('b')], { available: false })],
+    ['a gap', start([say('x'), say('d')])],
+    ['the same id at another time', start([{ ...say('b'), at: 7 }])],
+    ['no entries', start([])],
+  ])('replaces everything: %s', (_why, frame) => {
+    expect(applyFrame(held, frame).entries).toEqual(frame.entries);
+    expect(applyFrame(held, frame)).toMatchObject({ more: frame.more, trimmed: false, epoch: frame.epoch, available: frame.available });
+  });
+});
+
 describe('put', () => {
   test('updates by id in place and appends the rest', () => {
     const talk = talkOf(say('a'), step('b', 'Ran: t', 'running'), say('c'));

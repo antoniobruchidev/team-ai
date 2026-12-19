@@ -1,6 +1,6 @@
 import { Terminal } from '@xterm/xterm';
 import { menuQuestion, parseMenu } from './menu';
-import { liveScreen } from './terminalRows';
+import { createScreens, liveScreen, resetInOrder } from './terminalRows';
 
 const write = (term: Terminal, text: string) => new Promise<void>((done) => term.write(text, done));
 const open = (cols: number) => new Terminal({ cols, rows: 40, scrollback: 5000, allowProposedApi: true });
@@ -71,4 +71,57 @@ it('keeps a question whose command the terminal alone wrapped', async () => {
   const long = `rm -r ${'x'.repeat(80)}`;
   await write(term, prompt(60, [long]));
   expect(read(term)).toBe(`Bash command\nTidy up\n\n${long.slice(0, 59)}\n${long.slice(59)}\n\nDo you want to proceed?`);
+});
+
+describe('createScreens', () => {
+  let lines: string[];
+  let posted: { turn: number; lines: string[] }[];
+  let screens: ReturnType<typeof createScreens>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    lines = ['a'];
+    posted = [];
+    screens = createScreens(() => ({ lines, wrapped: [] }), (s) => posted.push({ turn: s.turn, lines: s.lines }), 250);
+  });
+  afterEach(() => jest.useRealTimers());
+  const later = () => jest.advanceTimersByTime(250);
+
+  it('tells the screen when it changed, at most once per interval', () => {
+    screens.changed();
+    screens.changed();
+    expect(posted).toEqual([]);
+    later();
+    screens.changed();
+    later();
+    expect(posted).toEqual([{ turn: 0, lines: ['a'] }]);
+    lines = ['b'];
+    screens.changed();
+    later();
+    expect(posted).toHaveLength(2);
+  });
+
+  it('tells it after a reset also when the replay drew the same, under the new turn', () => {
+    screens.changed();
+    later();
+    screens.reset(1);
+    screens.changed(); // the replay, within the same interval
+    later();
+    expect(posted).toEqual([{ turn: 0, lines: ['a'] }, { turn: 1, lines: ['a'] }]);
+  });
+
+  it('a screen due when the reset came is told as the new turn, after it', () => {
+    screens.changed();
+    screens.reset(4);
+    later();
+    expect(posted).toEqual([{ turn: 4, lines: ['a'] }]);
+  });
+});
+
+it('a reset waits for the output before it, so none of that is drawn after it', async () => {
+  const term = open(40);
+  term.write('old menu');
+  const reset = new Promise<void>((done) => resetInOrder(term, done));
+  await write(term, 'new');
+  await reset;
+  expect(liveScreen(term).lines[0]).toBe('new');
 });
