@@ -112,6 +112,9 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
       allowsLinkPreview={false}
       dataDetectorTypes={NO_DETECTORS}
       textZoom={100}
+      // Android draws text at 8px or more unless told otherwise, while xterm sizes its cells for the
+      // font asked for: a wide terminal (a smaller font) came out with letters squeezed and cut off.
+      minimumFontSize={1}
       hideKeyboardAccessoryView
       bounces={false}
       overScrollMode="never"
