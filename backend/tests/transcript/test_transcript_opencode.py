@@ -541,6 +541,31 @@ async def test_an_idle_session_is_read_seldom_until_something_happens(monkeypatc
         await until(lambda: len(client.asked) > asked + 5)
 
 
+async def test_a_reply_finished_after_an_unchanged_busy_read_shows_at_the_next_poll(monkeypatch):
+    """A text is listed empty until it is whole, so the last busy read finds nothing new."""
+    writing = assistant("1", text(""), done=False)
+    client = FakeClient(user("0", "m0"), writing)
+    async with reading(client, monkeypatch, idle_s=60) as (sink, st):
+        st.status = "busy"
+        await until(lambda: sink.texts() == ["m0"])
+        asked, finished = len(client.asked) + 5, asyncio.Event()
+
+        def finish(n):
+            if n >= asked and not finished.is_set():  # right behind this read's answer, before the reader's next turn
+                asyncio.get_running_loop().call_soon(done)
+                finished.set()
+
+        def done():
+            client.all[1] = assistant("1", text("All done"))
+            st.status = "idle"
+
+        client.before = finish
+        await finished.wait()
+        seen = len(client.asked)
+        await until(lambda: sink.texts() == ["m0", "All done"])
+        assert len(client.asked) <= seen + 3
+
+
 # --- the session's hold on its list ---
 
 

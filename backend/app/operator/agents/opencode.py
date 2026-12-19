@@ -233,11 +233,11 @@ class OpenCodeAgent:
         while True:
             stirring = st.status != "idle" or st.sends != shown
             if not st.gone and (loop.time() >= due or (stirring and not conversation.unreadable)):
-                sends, wait = st.sends, 0.0
+                sends, idle, wait = st.sends, st.status == "idle", 0.0
                 try:
-                    if await conversation.poll(idle=st.status == "idle"):
+                    if await conversation.poll(idle=idle):
                         shown = sends
-                    else:
+                    elif idle:  # while busy, the end of the turn may come right after this read
                         wait = IDLE_READ_S  # cut short by anything stirring
                     failed = 0
                 except Exception as exc:  # noqa: BLE001 - tried again
