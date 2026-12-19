@@ -1415,7 +1415,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `proposals.ts` — Pure decisions of the Proposals screen: rows with held or yours state, wording per kind, detail facts, refusal text. <!--hash:10f740f0-->
 - `push.test.ts` — Tests for push.ts. <!--hash:9181aa93-->
 - `push.ts` — Pure push-notification rules: project id, availability, tap target, when to hide a notification. <!--hash:abb71b87-->
-- `reach.ts` — Store saying whether TeamAI answered the last request: set by the API client on network failures and timeouts, cleared by any answer. <!--hash:9ba22121-->
+- `reach.ts` — Store saying whether TeamAI answered the last request, set by the API client, and a count of its 2xx answers, which only TeamAI itself gives. <!--hash:86bee32e-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:7abfec27-->

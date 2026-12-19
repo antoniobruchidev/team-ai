@@ -64,13 +64,24 @@ function put(talk: Talk, news: Map<string, Entry>): Talk {
     changed = true;
     return entry;
   });
+  // An entry from before the oldest one held comes with its older page; here it would land at the end.
+  const oldest = entries[0];
+  if (talk.more && oldest) {
+    for (const entry of news.values()) if (entry.at > 0 && entry.at < oldest.at) news.delete(entry.id);
+  }
   return changed || news.size > 0 ? { ...talk, entries: [...entries, ...news.values()] } : talk;
 }
 
 function older(talk: Talk, page: Map<string, Entry>, more: boolean, trimmed: boolean): Talk {
-  for (const entry of talk.entries) page.delete(entry.id);
-  if (page.size === 0 && more === talk.more && trimmed === talk.trimmed) return talk;
-  return { ...talk, entries: page.size > 0 ? [...page.values(), ...talk.entries] : talk.entries, more, trimmed };
+  // An id also held keeps what is held, which is newer, at its place in the page.
+  const rest = talk.entries.filter((held) => {
+    if (!page.has(held.id)) return true;
+    page.set(held.id, held);
+    return false;
+  });
+  const entries = [...page.values(), ...rest];
+  if (more === talk.more && trimmed === talk.trimmed && entries.every((e, i) => e === talk.entries[i])) return talk;
+  return { ...talk, entries, more, trimmed };
 }
 
 /** The conversation after one frame of the socket; the same object when the frame changes nothing. A
@@ -115,8 +126,10 @@ export function rowsOf(entries: Entry[]): Row[] {
   return rows;
 }
 
-/** The one line for a row of steps: the only step's title, or a count and the titles. */
+const NAMED = 20;
+
+/** The one line for a row of steps: the only step's title, or a count and the first titles. */
 export function stepsLine(steps: Entry[]): string {
-  const titles = steps.map((step) => (step.kind === 'step' ? step.title : '')).join(', ');
-  return steps.length === 1 ? titles : `${steps.length} steps: ${titles}`;
+  const titles = steps.slice(0, NAMED).map((step) => (step.kind === 'step' ? step.title : '')).join(', ');
+  return steps.length === 1 ? titles : `${steps.length} steps: ${titles}${steps.length > NAMED ? '…' : ''}`;
 }

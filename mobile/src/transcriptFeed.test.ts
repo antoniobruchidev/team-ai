@@ -1,6 +1,6 @@
 import { AppState } from 'react-native';
 import { reportFailure } from './authSignal';
-import { setUnreachable } from './reach';
+import { noteAnswer, setUnreachable } from './reach';
 import { connectTranscript } from './transcriptFeed';
 
 const mockUrl = { signedOut: false };
@@ -65,9 +65,11 @@ function begin(target: { path: string; unlock?: boolean } = { path }) {
   });
   return { log, feed };
 }
-/** The socket closes without having opened, and the wait for the next one passes. */
-function refuse(times: number) {
+/** The socket closes without having opened, and the wait for the next one passes. `answered`: TeamAI
+ * answered an API call before each close. */
+function refuse(times: number, answered: boolean) {
   for (let i = 0; i < times; i++) {
+    if (answered) noteAnswer();
     last().drop();
     jest.advanceTimersByTime(10_000);
   }
@@ -125,11 +127,13 @@ it('sends JSON on an open socket and nothing otherwise', () => {
   expect(FakeSocket.all.map((s) => s.sent)).toEqual([['{"older":"b","epoch":1}'], []]);
 });
 
-it('reconnects after 1, 2 and 5 s, and a frame starts the waits over', () => {
-  setUnreachable(true);
+it('reconnects after 1, 2, 5 and 10 s while TeamAI answers, and a frame starts the waits over', () => {
   begin();
-  for (const wait of [1000, 2000, 5000]) {
+  last().open();
+  last().frame({ type: 'start' });
+  for (const wait of [1000, 2000, 5000, 10_000]) {
     const before = FakeSocket.all.length;
+    noteAnswer();
     last().drop();
     jest.advanceTimersByTime(wait - 1);
     expect(FakeSocket.all).toHaveLength(before);
@@ -140,7 +144,7 @@ it('reconnects after 1, 2 and 5 s, and a frame starts the waits over', () => {
   last().frame({ type: 'start' });
   last().drop();
   jest.advanceTimersByTime(1000);
-  expect(FakeSocket.all).toHaveLength(5);
+  expect(FakeSocket.all).toHaveLength(6);
 });
 
 it.each([4401, 4403, 4404, 4409, 4423])('ends for good on %i', (code) => {
@@ -195,11 +199,11 @@ it('delivers nothing after close(), from an open socket or a waiting one', () =>
 });
 
 describe('a TeamAI without this path', () => {
-  it('ends with 0 after three closes without one frame', () => {
+  it('ends with 0 after three silent closes with an answer before each', () => {
     const { log } = begin();
-    refuse(2);
+    refuse(2, true);
     expect(log).toEqual([]);
-    refuse(1);
+    refuse(1, true);
     toApp('active');
     jest.advanceTimersByTime(60_000);
     expect(log).toEqual(['closed 0']);
@@ -210,27 +214,37 @@ describe('a TeamAI without this path', () => {
   it('a socket that opened but said nothing counts too', () => {
     const { log } = begin();
     last().open();
-    refuse(1);
+    refuse(1, true);
     last().open();
-    refuse(2);
+    refuse(2, true);
     expect(log).toEqual(['closed 0']);
   });
-  it('closes while TeamAI cannot be reached do not count, nor the ones just before that was known', () => {
+  it('a restart behind a proxy that answers 502 ends nothing, and the conversation comes after it', () => {
+    setUnreachable(false); // the proxy's answer keeps it so
+    noteAnswer(); // from before the feed was opened
     const { log } = begin();
-    refuse(2);
-    setUnreachable(true);
-    refuse(6);
-    setUnreachable(false);
-    refuse(2);
+    refuse(6, false);
+    last().open();
+    last().frame({ type: 'start' });
+    expect(log).toEqual([{ type: 'start' }]);
+  });
+  it('many answers between two closes count once, and closes without one are passed over', () => {
+    const { log } = begin();
+    noteAnswer();
+    noteAnswer();
+    noteAnswer();
+    refuse(4, false);
+    refuse(1, true);
+    refuse(3, false);
     expect(log).toEqual([]);
-    refuse(1);
+    refuse(1, true);
     expect(log).toEqual(['closed 0']);
   });
   it('a feed that ever got a frame keeps trying', () => {
     const { log } = begin();
     last().open();
     last().frame({ type: 'start' });
-    refuse(6);
+    refuse(6, true);
     expect(log).toEqual([{ type: 'start' }]);
     expect(FakeSocket.all).toHaveLength(7);
   });

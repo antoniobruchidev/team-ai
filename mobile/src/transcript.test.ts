@@ -33,6 +33,13 @@ test('the line counts, then names', () => {
   expect(stepsLine([step('a', 'Read a'), step('b', 'Ran: t'), step('c', 'Read c')])).toBe('3 steps: Read a, Ran: t, Read c');
 });
 
+test('the line names 20 steps at most, and still counts them all', () => {
+  const steps = Array.from({ length: 21 }, (_, i) => step(`s${i}`, `Read ${i + 1}`));
+  const names = steps.slice(0, 20).map((_, i) => `Read ${i + 1}`).join(', ');
+  expect(stepsLine(steps.slice(0, 20))).toBe(`20 steps: ${names}`);
+  expect(stepsLine(steps)).toBe(`21 steps: ${names}…`);
+});
+
 describe('start', () => {
   test('fills the list', () => {
     expect(emptyTalk).toEqual({ epoch: 0, available: false, entries: [], more: false, trimmed: false, loaded: false });
@@ -83,11 +90,26 @@ describe('put', () => {
   });
 });
 
+describe('a put of an entry that is not held', () => {
+  const at = (id: string, time: number, text = id) => ({ ...say(id, text), at: time }) as Entry;
+  const talk = talkOf(at('e50', 50), at('e51', 51));
+  test('that belongs to an older page waits for that page', () => {
+    expect(applyFrame(talk, put([at('e20', 20, 'late')]))).toBe(talk);
+    expect(ids(applyFrame(talk, put([at('e20', 20, 'late'), at('e52', 52)])))).toBe('e50,e51,e52');
+    const full = applyFrame(talk, older('e50', [at('e19', 19), at('e20', 20, 'late'), at('e21', 21)]));
+    expect(full.entries).toEqual([at('e19', 19), at('e20', 20, 'late'), at('e21', 21), at('e50', 50), at('e51', 51)]);
+  });
+  test('is appended when its time is unknown or not before the oldest, or when all is held', () => {
+    expect(ids(applyFrame(talk, put([at('x', 0), at('y', 50)])))).toBe('e50,e51,x,y');
+    expect(ids(applyFrame({ ...talk, more: false }, put([at('e20', 20)])))).toBe('e50,e51,e20');
+  });
+});
+
 describe('older', () => {
-  test('goes in front, without doubling an id', () => {
+  test('goes in front; an id also held moves to its place in the page and keeps its newer content', () => {
     const talk = talkOf(say('c'), say('d'));
-    const next = applyFrame(talk, older('c', [say('a'), say('b'), say('a'), say('d', 'stale')], { trimmed: true }));
-    expect(next.entries).toEqual([say('a'), say('b'), say('c'), say('d')]);
+    const next = applyFrame(talk, older('c', [say('a'), say('b'), say('a'), say('d', 'stale'), say('b')], { trimmed: true }));
+    expect(next.entries).toEqual([say('a'), say('b'), say('d'), say('c')]);
     expect(next).toMatchObject({ more: false, trimmed: true });
   });
   test('an empty page still says that there is no more', () => {
