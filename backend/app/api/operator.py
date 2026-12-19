@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.aio import end_tasks
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.operator.agents.opencode_config import ProviderKeyError
 from app.operator import wake_feed
@@ -217,9 +218,8 @@ async def terminal(ws: WebSocket, slug: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(slug, queue)
+        await end_tasks(receiver)
 
 
 CHANNEL_FRAME_MAX = 1_000_000  # characters; the MCP server keeps its frames under half of it
@@ -289,7 +289,6 @@ async def channel(ws: WebSocket, slug: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         wake.bus.unsubscribe(wake_bus_key(slug), queue)
         ws.app.state.operator.channel_closed(session)
+        await end_tasks(receiver)

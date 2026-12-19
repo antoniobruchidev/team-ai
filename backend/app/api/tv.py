@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.aio import end_tasks
 from app.api import handed, runs, storage
 from app.engine.graph import Workflow
 from app.api.thumbs import thumbnail
@@ -432,13 +433,8 @@ async def tv_feed(ws: WebSocket, media: str = "url") -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        try:
-            tasks = [t for t in (receiver, revoked_t, bus_t, run_t, cam_t) if t is not None]
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-        finally:  # runs even when this task is cancelled while waiting above
-            run.detach()
-            bus.unsubscribe(slug, bus_q)
-            casts.close(slug, cam_q)
-            tokens.off_revoke(on_revoke)
+        run.detach()
+        bus.unsubscribe(slug, bus_q)
+        casts.close(slug, cam_q)
+        tokens.off_revoke(on_revoke)
+        await end_tasks(receiver, revoked_t, bus_t, run_t, cam_t)

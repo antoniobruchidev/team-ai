@@ -152,6 +152,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
+- `aio.py` — end_tasks: how a connection handler cancels and waits for its child tasks without losing its own cancellation <!--hash:2b6d3fcf-->
 - `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
@@ -502,6 +503,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `media_catalog.py` — Test model catalog with fixed image and video prices, so media tests do not depend on the real models file. <!--hash:3d897140-->
 - `sandbox_fake.py` — Test-only passthrough sandbox that runs code without isolation, shared by tests that need a sandbox double. <!--hash:da92e3a8-->
 - `serving_fake.py` — Fake service and node used by API tests of serving runs, which exits only when stopped. <!--hash:cd9fc312-->
+- `test_aio.py` — Tests for end_tasks: whose cancellation propagates, and no exception reported as never retrieved <!--hash:bc8d82b2-->
 - `test_config.py` — Tests that a relative data directory setting is resolved to an absolute path regardless of working directory. <!--hash:50df886c-->
 - `test_devices_store.py` — Tests the device store and pairing codes behind device approval: pending state, listing and file permissions. <!--hash:cf7bc44e-->
 - `test_example_workflow.py` — Runs the bundled example workflow end to end with the fake provider and checks it completes. <!--hash:cfef1e3c-->

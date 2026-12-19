@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from typing import Annotated
 
+from app.aio import end_tasks
 from app.api import shell as shell_api
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
@@ -470,11 +471,8 @@ async def terminal(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        if getter is not None:
-            getter.cancel()
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(KEY, queue)
+        await end_tasks(getter, receiver)
 
 
 @ws_router.websocket("/ws/super/transcript")
@@ -544,7 +542,6 @@ async def channel(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.inbox_bus.unsubscribe(KEY, queue)
         service.channel_closed(session)
+        await end_tasks(receiver)

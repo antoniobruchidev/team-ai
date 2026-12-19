@@ -2,6 +2,7 @@ import asyncio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.aio import end_tasks
 from app.api.identity import principal_ws
 
 router = APIRouter()
@@ -60,11 +61,9 @@ async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        if receiver is not None:
-            receiver.cancel()
-            await asyncio.gather(receiver, return_exceptions=True)
         if queue is not None:
             manager.unsubscribe(run_id, queue)
+        await end_tasks(receiver)
 
 
 @router.websocket("/ws/workflows/{slug}")
@@ -96,6 +95,5 @@ async def workflow_events(ws: WebSocket, slug: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         bus.unsubscribe(slug, queue)
+        await end_tasks(receiver)

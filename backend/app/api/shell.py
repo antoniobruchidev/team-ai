@@ -10,6 +10,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.aio import end_tasks
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.api.operator import ViewerSize
 from app.shell.handoffs import SHELL_OFF, UNKNOWN, HandoffRefused, ShellOff, UnknownHandoff, without_command
@@ -163,8 +164,5 @@ async def terminal(ws: WebSocket, id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        if getter is not None:
-            getter.cancel()
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.detach(id, queue)
+        await end_tasks(getter, receiver)

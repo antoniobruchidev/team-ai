@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.aio import end_tasks
 from app.api.identity import principal_ws
 from app.api.shell import WS_LOCKED
 from app.transcript.entries import ID_MAX
@@ -91,14 +92,8 @@ async def serve(ws: WebSocket, store: TranscriptStore, key: str, allowed: Callab
     except WebSocketDisconnect:
         pass
     finally:
-        store.bus.unsubscribe(key, queue)  # before any wait, which a cancel could cut short
-        tasks = [t for t in (getter, receiver) if t is not None]
-        for task in tasks:
-            task.cancel()
-        if tasks:  # not gather: cancelled here, it raises a child's cancel in place of the caller's own
-            await asyncio.wait(tasks)
-            for task in tasks:
-                task.cancelled() or task.exception()  # looked at, so asyncio doesn't report it
+        store.bus.unsubscribe(key, queue)
+        await end_tasks(getter, receiver)
 
 
 @ws_router.websocket("/ws/operator/{slug}/transcript")
