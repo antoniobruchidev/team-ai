@@ -60,10 +60,10 @@ These shapes are shared by most tasks.
 - `{"type": "transcript_broken"}`: the parser can't read this conversation.
 
 **Backend to phone**, on `/ws/operator/{slug}/transcript` and `/ws/super/transcript`:
-- `{"type": "start", "epoch": int, "available": bool, "entries": [...], "more": bool, "trimmed": bool}`: the newest 100, oldest first. Sent on connect, and again after a new session, a `drop_from` or a broken report.
+- `{"type": "start", "epoch": int, "available": bool, "entries": [...], "more": bool, "trimmed": bool}`: the newest 100, oldest first. Sent on connect, and again after a new session, a `drop_from` or a broken report. It always replaces the phone's whole list and ends any `older` request under way, also when its epoch is unchanged: that happens in place of a long backlog or of a put with over 100 entries. After a Stop it comes with epoch 0, `available: false` and no entries.
 - `{"type": "put", "epoch": int, "entries": [...]}`: new or changed entries.
-- `{"type": "older", "epoch": int, "entries": [...], "more": bool, "trimmed": bool}` answers the phone's `{"older": id, "epoch": int}`: the 100 before that entry.
-- `{"type": "step", "epoch": int, "id": str, "input": str, "output": str}` answers `{"step": id, "epoch": int}`. Unknown id: both empty.
+- `{"type": "older", "epoch": int, "before": id, "entries": [...], "more": bool, "trimmed": bool}` answers the phone's `{"older": id, "epoch": int}`: the 100 before that entry. `before` repeats the id asked about: the phone drops an answer whose `before` isn't its oldest entry. A request that a new `start` overtakes may get no answer.
+- `{"type": "step", "epoch": int, "id": str, "input": str, "output": str}` answers `{"step": id, "epoch": int}`. Unknown id: both empty. An id over 128 characters, or one that can't be encoded, gets no answer here or for `older`.
 
 ---
 

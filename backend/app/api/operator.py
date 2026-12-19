@@ -230,7 +230,7 @@ async def _channel_acks(ws: WebSocket, wake, service, session) -> None:
     """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, the
     session report `{"type": "session", ...}` and the conversation (`transcript*`), acting only on the bound
     workflow's wakes, runs and conversation. Runs until disconnect; malformed or oversized frames and ids of
-    another workflow are ignored, and so is the conversation of a `session` that has ended."""
+    another workflow are ignored, and so is a conversation from any but the live session's newest channel."""
     slug = ws.path_params["slug"]
     while True:
         msg = await ws.receive()
@@ -249,7 +249,7 @@ async def _channel_acks(ws: WebSocket, wake, service, session) -> None:
                 await service.report(slug, frame)
                 continue
             elif frame["type"] in _TRANSCRIPT_FRAMES:
-                if session is None or session is service.session_for(slug):
+                if service.feeds(slug, session, ws):
                     service.transcript(slug, frame)
                 continue
             else:
@@ -275,7 +275,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
         return
     wake = ws.app.state.wake
     queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
-    session = ws.app.state.operator.channel_opened(slug)
+    session = ws.app.state.operator.channel_opened(slug, ws)
     receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator, session))
     try:
         await wake_feed.send_backlog(wake, slug, queue, ws.send_json)

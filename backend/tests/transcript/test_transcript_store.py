@@ -66,6 +66,16 @@ def test_epochs_never_repeat_after_forget():
     assert s.epoch("k") > e1
 
 
+def test_forget_tells_whoever_watches():
+    s = store(); s.start("k"); s.put("k", [say("a")])
+    q = s.bus.subscribe("k")
+    s.forget("k")
+    assert q.get_nowait() == {"type": "start", "epoch": 0, "available": False, "entries": [], "more": False,
+                              "trimmed": False}
+    s.forget("k")
+    assert q.empty()  # there was nothing to forget
+
+
 def test_a_gone_before_id_gives_an_empty_page():
     s = store(); s.start("k"); s.put("k", [say("a")])
     assert s.page("k", before="zzz") == {"entries": [], "more": False, "trimmed": False}

@@ -8,6 +8,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.api.identity import principal_ws
 from app.api.shell import WS_LOCKED
+from app.transcript.entries import ID_MAX
 from app.transcript.store import PAGE, TranscriptStore
 
 ws_router = APIRouter()
@@ -15,18 +16,30 @@ ws_router = APIRouter()
 BACKLOG_MAX = 100  # frames waiting for one phone; past it, it gets the newest page instead
 
 
+def _is_id(value: object) -> bool:
+    """An id an entry could have; the answer repeats it, so it must also encode."""
+    if not isinstance(value, str) or len(value) > ID_MAX:
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _answer(store: TranscriptStore, key: str, text: str | None) -> dict | None:
     """The answer to a phone's frame: `{"older": id, "epoch": n}` or `{"step": id, "epoch": n}`.
-    None for anything else, and for a list that is no longer the current one."""
+    None for anything else, and for a list that is no longer the current one. `before` repeats the id
+    asked about: the phone drops an answer that doesn't join on to its oldest entry."""
     try:
         asked = json.loads(text or "")
     except (ValueError, RecursionError):
         return None
     if not isinstance(asked, dict) or type(asked.get("epoch")) is not int or asked["epoch"] != store.epoch(key):
         return None
-    if isinstance(asked.get("older"), str):
-        return {"type": "older", "epoch": asked["epoch"], **store.page(key, asked["older"])}
-    if isinstance(asked.get("step"), str):
+    if _is_id(asked.get("older")):
+        return {"type": "older", "epoch": asked["epoch"], "before": asked["older"], **store.page(key, asked["older"])}
+    if _is_id(asked.get("step")):
         return {"type": "step", "epoch": asked["epoch"], **store.step(key, asked["step"])}
     return None
 
@@ -72,7 +85,9 @@ async def serve(ws: WebSocket, store: TranscriptStore, key: str, allowed: Callab
                 frames.append(_news(store, key, queue, getter.result()))
                 getter = None
             if asked is not None and (answer := _answer(store, key, asked.get("text"))) is not None:
-                frames.append(answer)
+                # An older page for a list that a new first page is about to replace would leave a gap.
+                if not (answer["type"] == "older" and frames and frames[0]["type"] == "start"):
+                    frames.append(answer)
     except WebSocketDisconnect:
         pass
     finally:

@@ -93,7 +93,8 @@ class TranscriptStore:
         self.bus.publish(key, self.head(key))
 
     def forget(self, key: str) -> None:
-        self._lists.pop(key, None)
+        if self._lists.pop(key, None) is not None:
+            self.bus.publish(key, self.head(key))
 
     def page(self, key: str, before: str | None = None, limit: int = PAGE) -> dict:
         lst = self._lists.get(key)

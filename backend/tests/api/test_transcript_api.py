@@ -195,6 +195,42 @@ def test_stop_forgets_the_conversation(client):
         assert _store(client).epoch("flow") == 0
 
 
+def test_a_watching_phone_is_told_when_the_session_stops(client):
+    _start(client)
+    with _agent(client) as agent, client.websocket_connect(FEED) as phone:
+        _put(agent, say("a"))
+        _wait(lambda: _in_store(client))
+        client.post("/api/workflows/flow/operator/stop")
+        frame = _next(phone)
+        while frame["epoch"]:
+            frame = _next(phone)
+        assert frame["type"] == "start" and not frame["available"] and frame["entries"] == []
+
+
+def test_only_the_newest_channel_feeds_the_list(client):
+    _start(client)
+    with _agent(client) as old, _agent(client) as new:
+        epoch = _store(client).epoch("flow")
+        _put(old, say("late"))
+        old.send_json({"type": "transcript_start", "session_id": S9})
+        old.send_json({"type": "session", "pid": 1, "session_id": S9, "status": "busy", "resumable": True})
+        _wait(lambda: _status(client)["state"] == "busy")  # its report still counts
+        _put(new, say("a"))
+        _wait(lambda: _in_store(client))
+        assert _in_store(client) == ["a"] and _store(client).epoch("flow") == epoch
+
+
+def test_a_channel_from_before_the_session_feeds_nothing(client):
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as early:
+        early.send_json({"type": "seen_run", "run_id": "x"})
+        time.sleep(0.2)  # its handler runs, with no session live
+        _start(client)
+        early.send_json({"type": "transcript_start", "session_id": S9})
+        _put(early, say("a"))
+        time.sleep(0.3)
+        assert _store(client).epoch("flow") == 0
+
+
 def test_a_session_that_ends_by_itself_leaves_nothing(client):
     pid = _start(client)["pid"]
     with _agent(client) as ws:
@@ -226,12 +262,14 @@ def test_older_and_step_are_answered_for_the_current_list_only(client):
         assert _ids(first)[0] == "s150" and first["more"]
         for odd in ("not json", "7", "[]", "{}", json.dumps({"older": "s150"}), json.dumps({"older": 3, "epoch": epoch}),
                     json.dumps({"older": "s150", "epoch": epoch - 1}), json.dumps({"step": "s1", "epoch": epoch - 1}),
-                    json.dumps({"step": "s1", "epoch": str(epoch)}), "[" * 100_000):
+                    json.dumps({"step": "s1", "epoch": str(epoch)}), "[" * 100_000,
+                    json.dumps({"step": "x" * 129, "epoch": epoch}), json.dumps({"older": "x" * 129, "epoch": epoch}),
+                    json.dumps({"step": "\ud800", "epoch": epoch}), json.dumps({"older": "\ud800", "epoch": epoch})):
             ws.send_text(odd)
         ws.send_bytes(b"{}")
         ws.send_json({"older": "s150", "epoch": epoch})  # the first one that gets an answer
         older = _next(ws)
-        assert older["type"] == "older" and older["epoch"] == epoch and older["more"] and not older["trimmed"]
+        assert older["type"] == "older" and older["epoch"] == epoch and older["before"] == "s150" and older["more"] and not older["trimmed"]
         assert _ids(older) == [f"s{n}" for n in range(50, 150)] and "output" not in older["entries"][0]
         ws.send_json({"step": "s7", "epoch": epoch})
         assert _next(ws) == {"type": "step", "epoch": epoch, "id": "s7", "input": "in s7", "output": "out s7"}
@@ -302,6 +340,50 @@ async def test_a_phone_that_fell_behind_gets_the_newest_page_not_the_backlog():
     store.put("k", [say(f"r{n}") for n in range(1000)])  # a whole conversation sent again
     await _until(lambda: len(ws.sent) == 3)
     assert ws.sent[2]["type"] == "start" and len(ws.sent[2]["entries"]) == 100
+    ws.leave()
+    await asyncio.wait_for(task, 5)
+
+
+def _ask(ws, store, **asked):
+    ws.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps({**asked, "epoch": store.epoch("k")})})
+
+
+async def test_a_late_older_answer_names_what_was_asked():
+    store = TranscriptStore(Bus())
+    store.start("k")
+    store.put("k", [say(str(n)) for n in range(200)])
+
+    async def during(frame):
+        if frame["type"] == "start" and _ids(frame)[-1] == "499":  # on its way: the phone hasn't seen it
+            _ask(ws, store, older="100")
+
+    ws = FakeSocket(during)
+    task = asyncio.create_task(serve(ws, store, "k"))
+    await _until(lambda: len(ws.sent) == 1)
+    store.put("k", [say(str(n)) for n in range(200, 500)])
+    await _until(lambda: len(ws.sent) == 3)
+    assert [f["type"] for f in ws.sent] == ["start", "start", "older"]
+    assert _ids(ws.sent[1])[0] == "400"
+    assert ws.sent[2]["before"] == "100"  # not the phone's oldest entry any more, so the phone drops it
+    ws.leave()
+    await asyncio.wait_for(task, 5)
+
+
+async def test_an_older_request_is_dropped_when_a_new_first_page_goes_out_for_it():
+    store = TranscriptStore(Bus())
+    store.start("k")
+    store.put("k", [say(str(n)) for n in range(200)])
+    ws = FakeSocket()
+    task = asyncio.create_task(serve(ws, store, "k"))
+    await _until(lambda: len(ws.sent) == 1)
+    await asyncio.sleep(0.01)
+    _ask(ws, store, older="100")  # both are there when the server looks
+    store.put("k", [say(str(n)) for n in range(200, 500)])
+    await _until(lambda: len(ws.sent) == 2)
+    _ask(ws, store, older="400")
+    await _until(lambda: len(ws.sent) == 3)
+    assert [f["type"] for f in ws.sent] == ["start", "start", "older"]
+    assert ws.sent[2]["before"] == "400" and _ids(ws.sent[2])[0] == "300"
     ws.leave()
     await asyncio.wait_for(task, 5)
 

@@ -52,6 +52,7 @@ class _Session:
     pusher: asyncio.Task | None = None  # pushes wakes to an agent with pushes_wakes
     report: dict | None = None  # the latest session frame from the operator's MCP server
     channels: int = 0  # its MCP server's open channels; none after a report means it is gone
+    feed: object = None  # its newest channel: the only one whose transcript frames count
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
     stopping: bool = False  # Stop was asked for; an exit without it is the session ending itself
 
@@ -411,12 +412,18 @@ class OperatorService:
         elif kind == "transcript_broken":
             self.transcripts.broken(slug)
 
-    def channel_opened(self, slug: str) -> _Session | None:
+    def channel_opened(self, slug: str, channel: object = None) -> _Session | None:
         """The operator's MCP server connected its channel; pass the result to channel_closed."""
         s = self._live(slug)
         if s is not None:
             s.channels += 1
+            s.feed = channel
         return s
+
+    def feeds(self, slug: str, s: _Session | None, channel: object) -> bool:
+        """Whether `channel`, opened for `s`, may fill the conversation: the live session's newest one only.
+        A frame still queued on an older one would land in a list begun after it."""
+        return s is not None and s is self._live(slug) and s.feed is channel
 
     def channel_closed(self, s: _Session | None) -> None:
         if s is not None:
