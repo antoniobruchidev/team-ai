@@ -92,3 +92,42 @@ def test_frames_are_ready_to_send():
 def test_last_say():
     s = store(); s.start("k"); assert s.last_say("k") == ""
     s.put("k", [say("a", "one"), step("b"), say("c", "two")]); assert s.last_say("k") == "two"
+
+
+def test_surrogates_do_not_break_a_put():
+    s = store(max_bytes=100); s.start("k")
+    s.put("k", [say("a", "x\ud800"), say("b")])
+    assert [e["id"] for e in s.page("k")["entries"]] == ["a", "b"]
+
+
+def test_a_bad_drop_from_is_an_id_that_is_not_there():
+    s = store(); s.start("k"); s.put("k", [say("a")])
+    s.put("k", [say("b")], drop_from=["a"])
+    s.put("k", [say("c")], drop_from=5)
+    assert [e["id"] for e in s.page("k")["entries"]] == ["a", "b", "c"]
+
+
+def test_after_broken_puts_are_ignored_until_start():
+    s = store(); s.start("k"); s.broken("k"); s.put("k", [say("a")])
+    assert s.page("k")["entries"] == []
+    s.start("k"); s.put("k", [say("a")])
+    assert len(s.page("k")["entries"]) == 1
+
+
+def test_the_byte_total_follows_replace_drop_and_trim():
+    s = store(); s.start("k")
+    s.put("k", [say("a", "x" * 100), step("b", output="o" * 50)])
+    lst = s._lists["k"]
+    assert lst.total == sum(len(v.encode()) for e in lst.entries.values() for v in e.values() if isinstance(v, str))
+    s.put("k", [say("a", "y")]); s.put("k", [say("c")], drop_from="b")
+    expect = sum(len(v.encode()) for e in lst.entries.values() for v in e.values() if isinstance(v, str))
+    assert lst.total == expect
+
+
+def test_under_the_ceiling_nothing_is_rescanned():
+    s = store(max_bytes=10_000); s.start("k")
+    s.put("k", [step(str(i), output="o" * 1000) for i in range(30)])
+    lst = s._lists["k"]
+    assert lst.total <= 10_000 and not lst.trimmed
+    assert all(not lst.entries[i]["output"] for i in list(lst.entries)[:21])
+    assert set(lst.detailed) == {i for i, e in lst.entries.items() if e["output"]}

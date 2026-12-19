@@ -45,3 +45,25 @@ def test_clean_cuts_long_text_and_defaults_the_answer():
     got = clean({"id": "q", "kind": "question", "at": 2.5, "text": "t" * 200_000})
     assert len(got["text"]) == 100_000 and got["answer"] == ""
     assert clean({"id": "s", "kind": "step", "at": 1, "title": "a\nb" + "z" * 300, "state": "running"})["title"].count("\n") == 0
+
+
+def test_lone_surrogates_become_encodable_text():
+    got = clean({"id": "s", "kind": "say", "at": 1, "text": "a\ud800b"})
+    got["text"].encode("utf-8")
+    step = clean({"id": "s", "kind": "step", "at": 1, "title": "t\ud800", "state": "done", "input": "\udfff", "output": "\ud800"})
+    for v in step.values():
+        if isinstance(v, str):
+            v.encode("utf-8")
+    q = clean({"id": "q", "kind": "question", "at": 1, "text": "x", "answer": "\ud800"})
+    q["answer"].encode("utf-8")
+    assert clean({"id": "a\ud800", "kind": "say", "at": 1, "text": "x"}) is None
+
+
+@pytest.mark.parametrize("raw", [
+    {"id": "a", "kind": "say", "at": 10**400, "text": "x"},
+    {"id": "a", "kind": ["say"], "at": 1, "text": "x"},
+    {"id": "a", "kind": {}, "at": 1, "text": "x"},
+    {"id": "a", "kind": "step", "at": 1, "title": "t", "state": ["done"]},
+    {"id": "a", "kind": "step", "at": 1, "title": "t", "state": {}}])
+def test_odd_types_give_none_not_errors(raw):
+    assert clean(raw) is None

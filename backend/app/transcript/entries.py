@@ -46,7 +46,17 @@ def step_title(tool: str, args: object) -> str:
 
 
 def _num(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _safe(text: str) -> str:
+    """Text that always encodes to UTF-8 (a lone surrogate becomes ?)."""
+    return text.encode("utf-8", "replace").decode()
 
 
 def clean(raw: object) -> dict | None:
@@ -54,29 +64,31 @@ def clean(raw: object) -> dict | None:
     if not isinstance(raw, dict):
         return None
     id_, kind, at = raw.get("id"), raw.get("kind"), raw.get("at")
-    if not isinstance(id_, str) or not 0 < len(id_) <= ID_MAX or kind not in KINDS or not _num(at):
+    if not isinstance(id_, str) or not 0 < len(id_) <= ID_MAX or _safe(id_) != id_:
+        return None
+    if not isinstance(kind, str) or kind not in KINDS or not _num(at):
         return None
     out: dict = {"id": id_, "kind": kind, "at": float(at)}
     if kind == "step":
         title, state = raw.get("title"), raw.get("state")
-        if not isinstance(title, str) or state not in STATES:
+        if not isinstance(title, str) or not isinstance(state, str) or state not in STATES:
             return None
-        out["title"], out["state"] = _one_line(title), state
+        out["title"], out["state"] = _one_line(_safe(title)), state
         for field in ("input", "output"):
             value = raw.get(field, "")
             if not isinstance(value, str):
                 return None
-            out[field] = cut(value)
+            out[field] = cut(_safe(value))
         return out
     text = raw.get("text")
     if not isinstance(text, str):
         return None
-    out["text"] = text[:TEXT_MAX]
+    out["text"] = _safe(text)[:TEXT_MAX]
     if kind == "question":
         answer = raw.get("answer", "")
         if not isinstance(answer, str):
             return None
-        out["answer"] = answer[:TEXT_MAX]
+        out["answer"] = _safe(answer)[:TEXT_MAX]
     return out
 
 

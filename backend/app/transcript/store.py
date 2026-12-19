@@ -1,5 +1,7 @@
 """In-memory conversation lists, one per key. Never persisted or logged."""
 import itertools
+from itertools import islice
+from collections import deque
 
 from app.store.bus import Bus
 from app.transcript.entries import brief, clean
@@ -17,6 +19,8 @@ class _List:
         self.available = True
         self.trimmed = False
         self.entries: dict[str, dict] = {}
+        self.total = 0  # encoded bytes of every entry's text
+        self.detailed: dict[str, None] = {}  # ids still holding input/output, oldest first
 
 
 class TranscriptStore:
@@ -34,38 +38,52 @@ class TranscriptStore:
         lst = self._lists.get(key)
         if lst is None:
             return
+        if not lst.available:
+            return
         if drop_from is not None:
-            if drop_from in lst.entries:
+            if isinstance(drop_from, str) and drop_from in lst.entries:
                 ids = list(lst.entries)
                 for gone in ids[ids.index(drop_from):]:
-                    del lst.entries[gone]
+                    self._remove(lst, gone)
             lst.epoch = next(self._epochs)
         changed = []
         for raw in entries if isinstance(entries, list) else []:
             entry = clean(raw)
             if entry is not None:
-                lst.entries[entry["id"]] = entry
+                self._add(lst, entry)
                 changed.append(entry)
-        self._enforce(lst)
+        if lst.total > self.max_bytes:
+            self._enforce(lst)
         if drop_from is not None:
             self.bus.publish(key, self.head(key))
         elif changed:
             self.bus.publish(key, {"type": "put", "epoch": lst.epoch, "entries": [brief(e) for e in changed]})
 
+    @staticmethod
+    def _add(lst: _List, entry: dict) -> None:
+        old = lst.entries.get(entry["id"])
+        if old is not None:
+            lst.total -= _size(old)
+            lst.detailed.pop(entry["id"], None)
+        lst.entries[entry["id"]] = entry
+        lst.total += _size(entry)
+        if entry.get("input") or entry.get("output"):
+            lst.detailed[entry["id"]] = None
+
+    @staticmethod
+    def _remove(lst: _List, id: str) -> None:
+        lst.total -= _size(lst.entries.pop(id))
+        lst.detailed.pop(id, None)
+
     def _enforce(self, lst: _List) -> None:
-        total = sum(_size(e) for e in lst.entries.values())
-        if total <= self.max_bytes:
-            return
-        for entry in lst.entries.values():
-            if total <= self.max_bytes:
-                return
-            for field in ("input", "output"):
-                if entry.get(field):
-                    total -= len(entry[field].encode("utf-8"))
-                    entry[field] = ""
-        while total > self.max_bytes and lst.entries:
-            oldest = next(iter(lst.entries))
-            total -= _size(lst.entries.pop(oldest))
+        while lst.total > self.max_bytes and lst.detailed:
+            id = next(iter(lst.detailed))
+            del lst.detailed[id]
+            entry = lst.entries[id]
+            lst.total -= _size({"input": entry["input"], "output": entry["output"]})
+            entry["input"] = entry["output"] = ""
+        while lst.total > self.max_bytes and lst.entries:
+            self._remove(lst, next(iter(lst.entries)))
             lst.trimmed = True
 
     def broken(self, key: str) -> None:
@@ -81,15 +99,21 @@ class TranscriptStore:
         lst = self._lists.get(key)
         if lst is None:
             return {"entries": [], "more": False, "trimmed": False}
-        items = list(lst.entries.values())
-        end = len(items)
-        if before is not None:
-            if before not in lst.entries:
+        if before is None:
+            tail = list(islice(reversed(lst.entries.values()), limit))
+            tail.reverse()
+            more = len(lst.entries) > len(tail)
+        else:
+            if not isinstance(before, str) or before not in lst.entries:
                 return {"entries": [], "more": False, "trimmed": False}
-            end = items.index(lst.entries[before])
-        begin = max(0, end - limit)
-        more = begin > 0
-        return {"entries": [brief(e) for e in items[begin:end]], "more": more, "trimmed": lst.trimmed and not more}
+            tail, seen = deque(maxlen=limit), 0
+            for id, entry in lst.entries.items():
+                if id == before:
+                    break
+                tail.append(entry)
+                seen += 1
+            more = seen > len(tail)
+        return {"entries": [brief(e) for e in tail], "more": more, "trimmed": lst.trimmed and not more}
 
     def head(self, key: str) -> dict:
         lst = self._lists.get(key)
@@ -109,7 +133,7 @@ class TranscriptStore:
 
     def last_say(self, key: str) -> str:
         lst = self._lists.get(key)
-        for entry in reversed(list(lst.entries.values())) if lst else ():
+        for entry in reversed(lst.entries.values()) if lst else ():
             if entry["kind"] == "say":
                 return entry["text"]
         return ""
