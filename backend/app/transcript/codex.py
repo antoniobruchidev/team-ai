@@ -26,7 +26,9 @@ _OUTPUT = "item/commandExecution/outputDelta"
 _METHODS = (_STARTED, _COMPLETED, _ENDED, _OUTPUT)
 _LOST = "connection lost"  # not the server's: put in the queue by `lost`
 _WRAPPED = re.compile(r"\S*sh['\"]?\s+-l?c\s")  # a command that may be another one in a shell
+_SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 _WRAPPED_MAX = 64 * 1024  # longer ones are shown as they are: splitting them takes long
+DATA_MIN = 200  # characters: a longer result without any whitespace is data, not words
 SLICE_S = 0.01  # how long a long history is worked on before others get their turn
 PUT_MAX = 500  # entries of the history put at once
 OUTPUT_EVERY_S = 1.0  # between puts of a running command's growing output
@@ -94,7 +96,7 @@ def _unwrapped(command: object) -> str:
             parts = shlex.split(command)
         except ValueError:
             return command
-        if len(parts) == 3 and parts[0].endswith("sh") and parts[1] in ("-c", "-lc"):
+        if len(parts) == 3 and posixpath.basename(parts[0]) in _SHELLS and parts[1] in ("-c", "-lc"):
             return parts[2]
     return command
 
@@ -109,6 +111,8 @@ def _tool(item: dict) -> dict:
     """Any tool call; one of a type not known here is named by its tool, or else by its type."""
     result, error, tool = item.get("result"), item.get("error"), _str(item.get("tool"))
     said = _parts(_dict(result).get("content"))
+    if isinstance(result, str) and len(result) > DATA_MIN and not re.search(r"\s", result.strip()):
+        result = "[data]"
     if item.get("type") == "mcpToolCall":
         title = step_title(f"mcp__{_str(item.get('server'))}__{tool}", item.get("arguments"))
     else:
@@ -154,7 +158,10 @@ def _questions(value: object) -> str:
 def _readable(item: dict) -> bool | None:
     """Whether a message has the shape known here; None for an item that is no message."""
     if item.get("type") == "userMessage":
-        return isinstance(item.get("content"), (list, str))
+        content = item.get("content")
+        return isinstance(content, str) or content == [] or any(
+            isinstance(p.get("text"), str) or re.search("image|file", _str(p.get("type")), re.I) is not None
+            for p in _dicts(content))
     if item.get("type") == "agentMessage":
         return isinstance(item.get("text"), str) or bool(_questions(item.get("questions")))
     return None

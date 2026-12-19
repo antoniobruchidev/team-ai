@@ -109,6 +109,7 @@ def test_command_states(status, exit_code, running, state):
     (["/usr/bin/zsh", "-lc", "echo 'a b'"], "echo 'a b'"), (["ls", "-l", "a b"], "ls -l 'a b'"),
     ("bash -lc 'ls' extra", "bash -lc 'ls' extra"), ("bash -x script", "bash -x script"),
     ("python -c 'print(1)'", "python -c 'print(1)'"), ("bash -lc 'unbalanced", "bash -lc 'unbalanced"),
+    ("deploy.sh -c prod.yml", "deploy.sh -c prod.yml"), ("./push -c x", "./push -c x"), ("/usr/bin/fish -c ls", "ls"),
     ("git commit -m x", "git commit -m x"), ([1, 2], "")])
 def test_a_shell_wrapper_around_a_command_is_left_out(given, shown):
     e = entry_of(command("c", given), running=False)
@@ -166,6 +167,14 @@ def test_an_unknown_item_with_a_tool_or_a_status_is_a_plain_step():
     assert (e["kind"], e["title"], e["state"]) == ("step", "look_up", "failed") and '"a": 1' in e["input"]
     e = entry_of(item("d", "imageGeneration", status="inProgress"), running=True)
     assert (e["title"], e["state"]) == ("Image generation", "running")
+
+
+def test_a_result_that_is_data_is_not_printed():
+    made = lambda result: entry_of(item("g", "imageGeneration", status="completed", result=result), running=False)  # noqa: E731
+    assert made("iVBORw0KGgo" * 100)["output"] == "[data]"
+    assert made("words " * 100)["output"] == "words " * 100
+    assert made("x" * 200)["output"] == "x" * 200
+    assert made("iVBORw0KGgo" * 100 + "\n")["output"] == "[data]"
 
 
 @pytest.mark.parametrize("type_", ["reasoning", "sleep"])
@@ -471,7 +480,9 @@ async def test_ids_too_long_for_an_entry_are_shortened_not_lost():
 @pytest.mark.parametrize("turns", [None, {"a": 1}, [5], [{"id": "t"}], [turn("t", {"kind": "new shape"}, {"kind": "x"})],
                                    [turn("t", item("a", "newThing"), item("b", "newTool", tool="x", status="completed"))],
                                    [turn("t", item("u", "userMessage", content={"new": 1}),
-                                         item("a", "agentMessage", text={"new": 1}), command("c"))]])
+                                         item("a", "agentMessage", text={"new": 1}), command("c"))],
+                                   *([turn("t", item("u", "userMessage", content=content), {**said("a", {"x": 1})})]
+                                     for content in (["hi"], [{"type": "new", "words": "hi"}], [{"type": "text", "text": 5}]))])
 async def test_a_history_of_another_shape_is_unreadable_and_never_shown_as_available(turns):
     kept = Kept()
     conversation = Conversation(kept, turns)
@@ -484,7 +495,9 @@ async def test_a_history_of_another_shape_is_unreadable_and_never_shown_as_avail
 
 
 @pytest.mark.parametrize("items", [
-    [user("u", ""), said("a", " ")], [item("r", "reasoning", summary=[], content=[])], [command("c")],
+    [user("u", ""), said("a", " ")], [item("u", "userMessage", content=[])],
+    [item("u", "userMessage", content=[{"type": "localImage", "path": "/x"}])],
+    [item("u", "userMessage", content=[5, {"type": "text", "text": "Hi"}])], [item("r", "reasoning", summary=[], content=[])], [command("c")],
     [item("u", "userMessage", content={"new": 1}), said("a", "Yo")], [{**said("a", None), "questions": ["Which?"]}]])
 async def test_a_history_with_little_to_show_is_still_readable(items):
     async with following([turn("t1", *items)]) as (kept, _):
