@@ -36,6 +36,8 @@ ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 as the Operator's OS user (see docs/guide/operator.md)"
 SKILLS_DIR = REPO / ".claude" / "skills"
 UNREADABLE_AFTER = 5  # failed reads in a row of a conversation whose server answers the rest
+UNREADABLE_RETRY_S = 30.0  # each retry reads the whole history
+IDLE_READ_S = 5.0  # between reads of an idle session's conversation, when the last found nothing new
 
 
 @dataclass
@@ -47,6 +49,7 @@ class _OcState:
     on_server_gone: Any = None  # clears the server's record in the database once it has exited
     poll: asyncio.Task | None = None  # follows the session's status, replies and permission asks
     reader: asyncio.Task | None = None  # reads its conversation, apart from `poll` so it can't hold that up
+    sends: int = 0  # wakes and texts the server accepted: the conversation is about to change
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the first poll
     last_reply: str | None = None  # the id of the last assistant message seen
@@ -221,21 +224,32 @@ class OpenCodeAgent:
         return Launched(proc=pane, session_id=sid, files=[], state=st)
 
     async def _read(self, st: _OcState, sid: str, slug: str, transcript) -> None:
-        """The session's conversation, into the phone's list. Only an error's kind is logged: its
-        message may quote the conversation."""
+        """The session's conversation, into the phone's list: at every poll while something happens,
+        seldom while it is idle or can't be read. Only an error's kind is logged: its message may
+        quote the conversation."""
         conversation, failed = Conversation(st.client, sid, transcript), 0
+        loop = asyncio.get_running_loop()
+        due, shown = 0.0, 0  # shown: the sends a later read has found a change after
         while True:
-            if not st.gone:
+            stirring = st.status != "idle" or st.sends != shown
+            if not st.gone and (loop.time() >= due or (stirring and not conversation.unreadable)):
+                sends, wait = st.sends, 0.0
                 try:
-                    await conversation.poll(idle=st.status == "idle")
+                    if await conversation.poll(idle=st.status == "idle"):
+                        shown = sends
+                    else:
+                        wait = IDLE_READ_S  # cut short by anything stirring
                     failed = 0
-                except Exception as exc:  # noqa: BLE001 - tried again at the next turn
+                except Exception as exc:  # noqa: BLE001 - tried again
                     if st.status != "disconnected":  # else the server is away, not its conversation
                         failed += 1
-                    if failed == UNREADABLE_AFTER:
+                    if failed >= UNREADABLE_AFTER and not conversation.unreadable:
                         log.warning("operator %s: OpenCode's conversation can't be read (%s, HTTP status %s); "
                                     "shown as unavailable", slug, type(exc).__name__, getattr(exc, "status", None))
                         conversation.broken()
+                    if conversation.unreadable:
+                        wait = UNREADABLE_RETRY_S
+                due = loop.time() + wait
             await asyncio.sleep(self.settings.opencode_poll_s)
 
     async def _poll(self, st: _OcState, sid: str, slug: str, replies) -> None:
@@ -333,6 +347,7 @@ class OpenCodeAgent:
                 log.info("OpenCode refused wake %s: %s", wake["id"], exc)
             return False
         st.pushed = True
+        st.sends += 1
         return True
 
     def state(self, launched: Launched) -> str | None:
@@ -344,6 +359,7 @@ class OpenCodeAgent:
         OpenCodeError propagates to the caller."""
         st: _OcState = launched.state
         await st.client.prompt(launched.session_id, text)
+        st.sends += 1
 
     def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]:
         """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""

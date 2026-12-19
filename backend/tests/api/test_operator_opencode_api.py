@@ -53,6 +53,13 @@ def _plain_settings(tmp_path):
     )
 
 
+@pytest.fixture(autouse=True)
+def read_often(monkeypatch):
+    """Messages are set behind the adapter's back here, so an idle session is read at every poll."""
+    monkeypatch.setattr("app.operator.agents.opencode.IDLE_READ_S", 0.0)
+    monkeypatch.setattr("app.operator.agents.opencode.UNREADABLE_RETRY_S", 0.0)
+
+
 def make_settings(tmp_path, monkeypatch):
     return as_operator_user(_plain_settings(tmp_path), tmp_path, monkeypatch,
                             claude=FAKE_CLAUDE, opencode=FAKE_OPENCODE)
@@ -1242,12 +1249,12 @@ def test_trouble_reading_the_conversation_leaves_the_rest_working(client, fake_l
 
 
 def test_an_unexpected_error_in_the_conversation_is_logged_without_its_text(client, caplog, monkeypatch):
-    from app.transcript import opencode
+    from app.operator.agents.opencode_client import OpenCodeClient
 
-    def boom(*a, **kw):
+    async def boom(*a, **kw):
         raise ValueError("made up private words")
 
-    monkeypatch.setattr(opencode, "entries_of", boom)
+    monkeypatch.setattr(OpenCodeClient, "messages", boom)
     _start(client)
     _set_messages(client, messages=[_said(1)])
     _wait(lambda: any("ValueError" in r.getMessage() for r in caplog.records))
@@ -1277,3 +1284,19 @@ def test_a_start_that_fails_after_launch_leaves_no_conversation(client, monkeypa
     monkeypatch.setattr(client.app.state.run_store, "operator_session_set_pid", broken)
     assert client.post("/api/workflows/wf/operator/start").status_code == 409
     assert client.app.state.transcripts.epoch("wf") == 0
+
+
+def test_a_wake_and_a_text_count_as_sent_so_the_conversation_is_read_at_once(client, enqueue_wake, monkeypatch):
+    monkeypatch.setattr("app.operator.agents.opencode.IDLE_READ_S", 60.0)
+    _start(client)
+    wait_state(client, "idle")
+    st = client.app.state.operator.session_for("wf").launched.state
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)
+    _wait(lambda: wake_delivered(client, wid))
+    assert st.sends == 1
+    _wait(lambda: len(_texts(client)) == 2)
+    live = client.app.state.operator.session_for("wf")
+    client.portal.call(live.agent.send_text, live.launched, live.proc, "hello")
+    assert st.sends == 2
+    _wait(lambda: _texts(client)[-1] == "reply to: hello")
+    client.post("/api/workflows/wf/operator/stop")

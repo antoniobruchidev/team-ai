@@ -1,9 +1,13 @@
 """OpenCode's messages as transcript entries, and the list kept in step with its session.
 The messages are made up, in the shape a 2.3.0 server answered with."""
+import asyncio
+import contextlib
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
+from app.operator.agents import opencode as adapter
 from app.store.bus import Bus
 from app.transcript.entries import FRAME_ENTRIES_MAX
 from app.transcript.opencode import Conversation, entries_of
@@ -366,6 +370,175 @@ async def test_broken_then_readable_again_starts_over():
     assert not sink.store.head("wf")["available"]
     await conv.poll()
     assert sink.store.head("wf")["available"] and sink.texts() == names(0, 5)
+
+
+def unreadable_at(client, id_):
+    """Any page holding that message fails, as a server does that can't encode one."""
+    real = client.messages
+
+    async def messages(sid, **kw):
+        page, cursor = await real(sid, **kw)
+        if any(m["id"] == id_ for m in page):
+            raise RuntimeError("made up private words")
+        return page, cursor
+
+    client.messages = messages
+    return lambda: setattr(client, "messages", real)
+
+
+async def test_once_broken_the_list_stays_unavailable_until_all_of_it_was_read():
+    client, sink, conv = setup(*users(0, 250))
+    mend = unreadable_at(client, "msg_240")
+    with pytest.raises(RuntimeError):
+        await conv.poll()
+    conv.broken()
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            await conv.poll()
+        assert not sink.store.head("wf")["available"]
+    mend()
+    await conv.poll()
+    assert sink.store.head("wf")["available"] and sink.texts() == names(0, 250)
+    client.all += users(250, 252)
+    await conv.poll()
+    assert sink.texts() == names(0, 252)
+
+
+async def test_a_first_page_that_fails_makes_nothing_available():
+    client, sink, conv = setup(*users(0, 5))
+    unreadable_at(client, "msg_2")
+    with pytest.raises(RuntimeError):
+        await conv.poll()
+    assert sink.starts == 0 and sink.store.epoch("wf") == 0
+
+
+async def test_one_message_that_cannot_be_turned_into_entries_is_skipped(monkeypatch):
+    from app.transcript import opencode
+
+    def picky(message, closed=True):
+        if message["id"] == "msg_2":
+            raise ValueError("made up private words")
+        return entries_of(message, closed)
+
+    monkeypatch.setattr(opencode, "entries_of", picky)
+    client, sink, conv = setup(*users(0, 5))
+    await conv.poll()
+    await conv.poll()
+    assert sink.texts() == ["m0", "m1", "m3", "m4"] and len(sink.puts) == 1
+
+
+@pytest.mark.parametrize("later", [25, 150, 199])
+async def test_a_step_still_running_far_back_turns_done(later):
+    client, sink, conv = setup(user("a", "a"), assistant("run", tool("grep", {}, "running")))
+    await conv.poll()
+    for n in range(0, later, 10):
+        client.all += users(n, min(n + 10, later))
+        await conv.poll()
+    client.all[1] = assistant("run", tool("grep", {}))
+    await conv.poll()
+    assert sink.store._lists["wf"].entries["msg_run:0"]["state"] == "done"
+    client.asked.clear()
+    await conv.poll()
+    assert client.asked == [("desc", 20, None)]  # none is running any more
+
+
+async def test_a_step_running_over_200_messages_back_is_given_up():
+    client, sink, conv = setup(assistant("run", tool("grep", {}, "running")), *users(0, 205))
+    await conv.poll()
+    client.asked.clear()
+    await conv.poll()
+    assert client.asked == [("desc", 20, None)]
+
+
+async def test_poll_says_whether_anything_changed():
+    client, sink, conv = setup(*users(0, 5))
+    assert await conv.poll() is True
+    assert await conv.poll() is False
+    client.all += users(5, 6)
+    assert await conv.poll() is True
+
+
+# --- the adapter's loop around it ---
+
+
+@contextlib.asynccontextmanager
+async def reading(client, monkeypatch, *, idle_s=0.0, retry_s=0.0):
+    monkeypatch.setattr(adapter, "IDLE_READ_S", idle_s)
+    monkeypatch.setattr(adapter, "UNREADABLE_RETRY_S", retry_s)
+    sink = Sink()
+    st = adapter._OcState(client=client, server=None, password="", os_user=None, status="idle")
+    agent = SimpleNamespace(settings=SimpleNamespace(opencode_poll_s=0.002))
+    task = asyncio.create_task(adapter.OpenCodeAgent._read(agent, st, "ses_x", "wf", sink))
+    try:
+        yield sink, st
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def until(pred):
+    async with asyncio.timeout(3):
+        while not pred():
+            await asyncio.sleep(0.002)
+
+
+def warnings(caplog):
+    return [r.getMessage() for r in caplog.records if "can't be read" in r.getMessage()]
+
+
+async def test_a_later_page_that_keeps_failing_shows_unavailable_for_good(monkeypatch, caplog):
+    client = FakeClient(*users(0, 250))
+    mend = unreadable_at(client, "msg_240")
+    async with reading(client, monkeypatch) as (sink, st):
+        await until(lambda: warnings(caplog))
+        asked = len(client.asked)
+        while len(client.asked) < asked + 30:  # many more tries
+            assert not sink.store.head("wf")["available"]
+            await asyncio.sleep(0.002)
+        mend()
+        await until(lambda: sink.store.head("wf")["available"])
+        assert sink.texts() == names(0, 250)
+    assert len(warnings(caplog)) == 1 and "private" not in caplog.text
+
+
+async def test_an_unreadable_conversation_is_tried_again_seldom(monkeypatch, caplog):
+    client = FakeClient(*users(0, 5))
+    unreadable_at(client, "msg_2")
+    async with reading(client, monkeypatch, retry_s=60) as (sink, st):
+        await until(lambda: warnings(caplog))
+        st.status, st.sends = "busy", 1
+        asked = len(client.asked)
+        await asyncio.sleep(0.05)
+        assert len(client.asked) == asked
+
+
+async def test_a_server_that_goes_away_then_is_told_of_once(monkeypatch, caplog):
+    client = FakeClient(*users(0, 5))
+    unreadable_at(client, "msg_2")
+    async with reading(client, monkeypatch) as (sink, st):
+        await until(lambda: warnings(caplog))
+        st.status = "disconnected"
+        asked = len(client.asked)
+        await until(lambda: len(client.asked) > asked + 10)
+        assert len(warnings(caplog)) == 1
+
+
+async def test_an_idle_session_is_read_seldom_until_something_happens(monkeypatch):
+    client = FakeClient(*users(0, 5))
+    async with reading(client, monkeypatch, idle_s=60) as (sink, st):
+        await until(lambda: len(client.asked) == 3)  # the history's page and the empty one, then one poll
+        await asyncio.sleep(0.05)
+        assert len(client.asked) == 3
+        st.sends += 1  # a wake or text was sent: read until it shows
+        await until(lambda: len(client.asked) > 8)
+        client.all += users(5, 6)
+        await until(lambda: sink.texts() == names(0, 6))
+        await asyncio.sleep(0.05)
+        asked = len(client.asked)
+        await asyncio.sleep(0.05)
+        assert len(client.asked) == asked
+        st.status = "busy"
+        await until(lambda: len(client.asked) > asked + 5)
 
 
 # --- the session's hold on its list ---

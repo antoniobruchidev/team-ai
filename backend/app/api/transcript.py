@@ -91,11 +91,14 @@ async def serve(ws: WebSocket, store: TranscriptStore, key: str, allowed: Callab
     except WebSocketDisconnect:
         pass
     finally:
+        store.bus.unsubscribe(key, queue)  # before any wait, which a cancel could cut short
         tasks = [t for t in (getter, receiver) if t is not None]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        store.bus.unsubscribe(key, queue)
+        if tasks:  # not gather: cancelled here, it raises a child's cancel in place of the caller's own
+            await asyncio.wait(tasks)
+            for task in tasks:
+                task.cancelled() or task.exception()  # looked at, so asyncio doesn't report it
 
 
 @ws_router.websocket("/ws/operator/{slug}/transcript")

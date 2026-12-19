@@ -9,6 +9,7 @@ import signal
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -322,6 +323,38 @@ async def test_nothing_is_lost_or_doubled_after_the_start_frame():
     assert [_ids(f) for f in ws.sent] == [["a"], ["b"], ["c"]]
     ws.leave()
     await asyncio.wait_for(task, 5)
+    assert store.bus._subs == {}
+
+
+@pytest.mark.parametrize("steps", range(8))
+async def test_a_cancel_during_the_sockets_cleanup_stays_the_cancellers_own(steps):
+    """The test client cancels the handler right after the disconnect, so also in its cleanup. The scope
+    that cancelled must know its own cancel again, and the list must lose its subscriber."""
+    store = TranscriptStore(Bus())
+    ws, loop = FakeSocket(), asyncio.get_running_loop()
+
+    async def host():
+        with anyio.CancelScope() as scope:
+            def later(n):
+                if n:
+                    loop.call_soon(later, n - 1)
+                else:
+                    scope.cancel()
+
+            async def receive():
+                message = await ws.inbox.get()
+                later(steps)
+                return message
+
+            ws.receive = receive
+            await serve(ws, store, "k")
+            await anyio.sleep_forever()
+
+    task = asyncio.create_task(host())
+    await _until(lambda: ws.sent)
+    ws.leave()
+    await asyncio.wait({task}, timeout=5)
+    assert task.done() and not task.cancelled()
     assert store.bus._subs == {}
 
 
