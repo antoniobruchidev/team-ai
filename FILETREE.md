@@ -1403,8 +1403,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `linkIntent.ts` — Pure rule for links from outside the app: home screen on a cold start, ignored while running, so no link opens a screen. <!--hash:691fbfc2-->
 - `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:fbffd526-->
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
-- `menu.test.ts` — Tests menu parsing, ported from the web app's test of the same name. <!--hash:206d9db4-->
-- `menu.ts` — Parses Claude Code's numbered selection menu from the bottom rows of the terminal screen into choices. <!--hash:f62d6847-->
+- `menu.test.ts` — Tests menu parsing (permission prompts, wrapped labels, prose and old menus ignored) and the question above a menu, null when not understood. <!--hash:486a2a25-->
+- `menu.ts` — Reads a numbered selection menu off the bottom of a terminal screen, and the question in its own block above the choices, from the layout only. <!--hash:4787d51e-->
 - `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, reconnect detection and where a menu key is posted. <!--hash:4b82850c-->
@@ -1420,6 +1420,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
 - `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:7abfec27-->
 - `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:e91da5aa-->
+- `stateLine.test.ts` — Tests the agent line for each state, a waiting agent, a menu and a still screen. <!--hash:c1ac9d04-->
+- `stateLine.ts` — The line a pane shows about its agent: working, waiting for you, or may be waiting after 10 s of a still screen. <!--hash:2f0335ce-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `superPane.test.ts` — Tests for the super pane decisions. <!--hash:ac186352-->
@@ -1445,7 +1447,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
 - `usePush.ts` — Registers the Expo push token, sets the handler and Android channel, opens the card on a tap, per-workflow notify switch. <!--hash:c7033a53-->
-- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen and gives the choices to offer as buttons, hiding an answered one briefly; shared by the Operator and Super panes. <!--hash:a51a92f9-->
+- `useScreenMenu.test.ts` — Tests the screen menu hook: when the screen counts as changed, and the question given with its menu. <!--hash:cb20c9ce-->
+- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen: the choices to offer as buttons (an answered one is hidden briefly), what they ask, and when the screen last changed; shared by the Operator and Super panes. <!--hash:7562d4e2-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->
@@ -1469,14 +1472,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `counts.test.ts` — Tests pending-only counts, the new-files flag, marking seen, and the badge formatter. <!--hash:e3bd062b-->
 - `counts.ts` — Counts pending proposals, open tickets and new files or commands, polled together; badge text formatter. <!--hash:5d2bb6a7-->
 - `generation.ts` — Signed-in session counter bumped by the sign-out reset, so store actions drop answers that arrive from the old server. <!--hash:1526f2e6-->
-- `operator.test.ts` — Tests Operator status polling, stale answer dropping, start/stop and the menus fallback. <!--hash:ada84d10-->
-- `operator.ts` — Polls and controls the chosen workflow's Operator: running, agent, menus, start and stop. <!--hash:1c1222cb-->
+- `operator.test.ts` — Tests Operator status polling, state and waiting, stale answer dropping, start/stop and the menus fallback. <!--hash:ac4911ab-->
+- `operator.ts` — Polls and controls the chosen workflow's Operator: state, waiting for the owner, agent, menus, start and stop. <!--hash:3edf7068-->
 - `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:b57cc3a0-->
 - `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, the phone's recognition language, and the TV address for casting. <!--hash:1a2253ba-->
-- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:32b82ecf-->
+- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:0b54f93b-->
 - `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:b02c5a51-->
-- `superStatus.test.ts` — Tests one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:c69a4b53-->
-- `superStatus.ts` — Shared super-operator status poll; start and dogs-out ask for the shell password first and retry once on a lapse. <!--hash:ec16a37c-->
+- `superStatus.test.ts` — Tests state and waiting, one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:0ee75f63-->
+- `superStatus.ts` — Shared super-operator status poll (state, waiting for the owner, dogs); start and dogs-out ask for the shell password first and retry once on a lapse. <!--hash:e8aea0f4-->
 - `ui.ts` — Small zustand store holding whether the super pane is open. <!--hash:96f23c89-->
 - `waits.test.ts` — Tests the waits store: order and skipped kinds, aside on a new wait, one answer per tap, 409 handling, stale-slug drop and next iterations. <!--hash:ebb364fb-->
 - `waits.ts` — Waits store: polls the picked workflow's waiting nodes every 2 s, answers the oldest once, tracks aside, draft and the Already answered notice. <!--hash:e2eea212-->

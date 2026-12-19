@@ -44,6 +44,19 @@ it('is not running when stopped', async () => {
   stop();
 });
 
+it('gives the state and whether the agent waits; an older TeamAI does not say so', async () => {
+  mockApi.mockResolvedValueOnce(st({ state: 'starting', waiting: true })).mockResolvedValueOnce(st({ state: 'busy' }));
+  const stop = followOperator('wf');
+  expect(useOperatorStatus.getState()).toMatchObject({ state: 'stopped', waiting: false });
+  await flush();
+  expect(useOperatorStatus.getState()).toMatchObject({ state: 'starting', waiting: true });
+  jest.advanceTimersByTime(5_000);
+  await flush();
+  expect(useOperatorStatus.getState()).toMatchObject({ state: 'busy', waiting: false });
+  stop();
+  expect(useOperatorStatus.getState()).toMatchObject({ state: 'stopped', waiting: false });
+});
+
 it('derives hasMenus from the agent name when the status lacks the field', () => {
   expect(hasMenusFor({ agent: 'claude_code' })).toBe(true);
   expect(hasMenusFor({ agent: 'codex' })).toBe(false);

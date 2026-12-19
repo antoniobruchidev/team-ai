@@ -44,6 +44,17 @@ it('maps the status: running unless stopped, dogs and the reason it is blocked',
   stop();
 });
 
+it('gives the state and whether the agent waits; an older TeamAI does not say so', async () => {
+  mockApi.mockResolvedValueOnce(status({ state: 'starting', waiting: true })).mockResolvedValueOnce(status({ state: 'busy' }));
+  const stop = followSuperStatus();
+  await flush();
+  expect(useSuperStatus.getState()).toMatchObject({ state: 'starting', waiting: true });
+  jest.advanceTimersByTime(SUPER_POLL_MS);
+  await flush();
+  expect(useSuperStatus.getState()).toMatchObject({ state: 'busy', waiting: false });
+  stop();
+});
+
 it('polls once for two subscribers', async () => {
   mockApi.mockResolvedValue(status());
   const a = followSuperStatus();

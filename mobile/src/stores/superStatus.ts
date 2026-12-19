@@ -11,13 +11,18 @@ export const SUPER_POLL_MS = 5_000;
 
 // The part of the web app's SuperStatus (frontend/src/types.ts) that the app reads.
 interface SuperAnswer {
-  state: 'stopped' | 'starting' | 'idle' | 'busy';
+  state: 'stopped' | 'starting' | 'idle' | 'busy' | 'disconnected';
+  /** A permission prompt or a question is up; an older backend does not say. */
+  waiting?: boolean;
   dogs?: boolean;
   dogs_blocked?: string | null;
 }
 
 interface SuperState {
   running: boolean;
+  state: SuperAnswer['state'];
+  /** A permission prompt or a question is up, as far as TeamAI knows. */
+  waiting: boolean;
   /** The dogs-out switch: approvals in edit workflows go to the reviewer. */
   dogs: boolean;
   /** Why the switch cannot be turned on now; null when it can. */
@@ -40,6 +45,8 @@ const ticket = latest();
 
 const fromAnswer = (a: SuperAnswer) => ({
   running: a.state !== 'stopped',
+  state: a.state,
+  waiting: a.waiting === true,
   dogs: !!a.dogs,
   dogsBlocked: a.dogs_blocked ?? null,
   loaded: true,
@@ -91,6 +98,8 @@ export const useSuperStatus = create<SuperState>((set, get) => {
   };
   return {
     running: false,
+    state: 'stopped',
+    waiting: false,
     dogs: false,
     dogsBlocked: null,
     loaded: false,
@@ -120,7 +129,7 @@ export function stopSuperPolling(): void {
   ticket();
 }
 
-export const initialSuperStatus = { running: false, dogs: false, dogsBlocked: null, loaded: false, error: null };
+export const initialSuperStatus = { running: false, state: 'stopped', waiting: false, dogs: false, dogsBlocked: null, loaded: false, error: null } as const;
 
 /** The look in flight, if any: a tick is skipped while it runs. Ending the poll forgets it. */
 let looking: object | null = null;

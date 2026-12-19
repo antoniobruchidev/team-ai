@@ -1,4 +1,4 @@
-import { parseMenu } from './menu';
+import { menuQuestion, parseMenu } from './menu';
 
 const permission = [
   '● Bash(scripts/test-web.sh)',
@@ -72,5 +72,111 @@ describe('parseMenu', () => {
       { key: '1', label: 'New' },
       { key: '2', label: 'Newer' },
     ]);
+  });
+});
+
+/** The recorded screens of Claude Code 2.1.353 (docs/superpowers/spikes/2026-12-19-transcripts.md), made-up text. */
+const rule = (n: number, ch = '─') => ch.repeat(n);
+const permissionScreen = (cols: number, command = [' echo first > first.txt']) => [
+  '❯ Write a file for me',
+  '',
+  '● Bash(echo first > first.txt)',
+  '  ⎿  Waiting…',
+  '',
+  rule(cols),
+  ' Bash command',
+  ' Write "first" into first.txt',
+  '',
+  rule(cols, '╌'),
+  ...command,
+  rule(cols, '╌'),
+  '',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. Yes, and always allow access to',
+  '      /home/user/project from this project',
+  '   3. No',
+  '',
+  ' tab to amend · esc to cancel',
+];
+const questionScreen = (question: string[]) => [
+  '❯ Ask me which fruit I like.',
+  '',
+  rule(110),
+  '  Ask · Fruit',
+  '',
+  ...question,
+  '  ❯ 1. Apple',
+  '       The apple.',
+  '    2. Pear',
+  '       The pear.',
+  '',
+  '  ↑/↓ to navigate · enter to select · esc to cancel',
+];
+const choices = [' ❯ 1. Ja', '   2. Nein'];
+
+describe('menuQuestion', () => {
+  it.each([110, 48])('gives the command and its question, at %d columns', (cols) => {
+    expect(parseMenu(permissionScreen(cols))).toHaveLength(3);
+    expect(menuQuestion(permissionScreen(cols))).toBe(
+      'Bash command\nWrite "first" into first.txt\n\necho first > first.txt\n\nDo you want to proceed?',
+    );
+  });
+
+  it('gives a question of several lines, without its choices', () => {
+    expect(menuQuestion(questionScreen(['  Which fruit do you like:', '  apple or pear?']))).toBe(
+      'Ask · Fruit\n\nWhich fruit do you like:\napple or pear?',
+    );
+  });
+
+  it('reads the layout, not the words, and keeps the indentation inside the block', () => {
+    expect(menuQuestion([rule(40), ' Skript', '   if x:', '     y()', ' Weiter?', ...choices])).toBe('Skript\n  if x:\n    y()\nWeiter?');
+  });
+
+  it('ends at a box edge as wide as the screen', () => {
+    for (const edge of [`╭${rule(38)}╮`, `╰${rule(38)}╯`, rule(40, '▔')]) {
+      expect(menuQuestion([' outside', edge, ' Weiter?', ...choices])).toBe('Weiter?');
+    }
+  });
+
+  it('is null with nothing above the menu, or only blank lines', () => {
+    expect(menuQuestion(choices)).toBeNull();
+    expect(menuQuestion(['', '', ...choices])).toBeNull();
+    expect(menuQuestion([' outside', rule(40), '', ...choices])).toBeNull();
+    expect(menuQuestion([rule(40), rule(40, '╌'), ...choices])).toBeNull();
+  });
+
+  it('is null when the top of the block is not on the screen', () => {
+    expect(menuQuestion(permissionScreen(110).slice(6))).toBeNull();
+    expect(menuQuestion(permission)).toBeNull();
+  });
+
+  it('is null when conversation text stands between the rule and the menu', () => {
+    expect(menuQuestion([rule(40), '● Done with that.', '', ' Weiter?', ...choices])).toBeNull();
+  });
+
+  it('is null when there is no menu', () => {
+    expect(menuQuestion([rule(40), ' Plan:', ' 1. Install', ' 2. Build'])).toBeNull();
+    expect(menuQuestion([])).toBeNull();
+  });
+
+  it('does not take a line drawn inside the command for the edge of the block', () => {
+    const got = menuQuestion(permissionScreen(60, [' rm -r build', ` ${rule(59)}`, ' ┌───┐', ' echo ok']));
+    expect(got).toContain('rm -r build\n───');
+    expect(got).toContain('Bash command');
+  });
+
+  it('does not take a short line for a full-width rule', () => {
+    expect(menuQuestion([' a line that is much wider than the rule below it', rule(30), ' Weiter?', ...choices])).toBeNull();
+    expect(menuQuestion(['───', ' Weiter?', ...choices])).toBeNull();
+  });
+
+  it('keeps the 12 lines nearest the menu, the first saying that some are missing', () => {
+    const body = (n: number) => Array.from({ length: n }, (_, i) => ` line ${i + 1}`);
+    expect(menuQuestion([rule(40), ...body(12), ...choices])!.split('\n')).toEqual(body(12).map((l) => l.trim()));
+    const cut = menuQuestion([rule(40), ...body(20), ...choices])!.split('\n');
+    expect(cut).toHaveLength(12);
+    expect(cut[0]).toBe('…');
+    expect(cut.slice(1)).toEqual(body(20).slice(9).map((l) => l.trim()));
   });
 });
