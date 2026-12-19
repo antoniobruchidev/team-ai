@@ -996,6 +996,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/superpowers/spikes/
 
 - `2026-11-16-codex-2b.md` — Spike record of running the Codex app server as the Operator user, covering setup, login and transport checks. <!--hash:a51be607-->
+- `2026-12-19-transcripts.md` — Spike: what Claude Code session files record per case, parentUuid chains, status file, menu screens <!--hash:4f2da11c-->
 
 ## frontend/
 
@@ -1483,6 +1484,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:edbf9eac-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
+- `spike-codex-history.py` — Owner-run spike: counts item types of a Codex thread history; prints no text <!--hash:3560fa49-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->
 - `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers, temporary files kept off /tmp. <!--hash:f8d314c8-->
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
