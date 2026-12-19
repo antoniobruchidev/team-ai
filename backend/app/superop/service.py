@@ -37,7 +37,7 @@ SESSION_KEY = "super_session_id"
 SCROLLBACK_BYTES = 64 * 1024
 STOP_GRACE_S = 5.0
 FOLLOW_S = 0.5  # how often its conversation file is read
-TRANSCRIPT_FRAME_MAX = 2000  # entries taken from one frame of the follower
+ERROR_WAIT_S = 5.0  # how long it waits after an error
 SHORT_LIVED_S = 15.0  # a resumed session that ends sooner is not resumed again
 TEXT_MAX = 8000
 NO_CLAUDE = "claude was not found on TeamAI's PATH: set HARNESS_SUPER_CLAUDE in .env to its full path."
@@ -237,9 +237,9 @@ class SuperService:
                 await asyncio.sleep(0.05)
         finally:
             try:
-                await self._unfollow(s)
                 if self._session is s:
-                    self.clear_leftovers()
+                    self.clear_leftovers()  # the token goes first: nothing waits for it
+                await self._unfollow(s)  # and the follower is over before the rule below clears the id
                 if s.resumed and not s.stopping and time.time() - s.started_at < SHORT_LIVED_S:
                     await self.run_store.tg_state_set(SESSION_KEY, None)  # --resume found no conversation
             finally:
@@ -249,32 +249,39 @@ class SuperService:
 
     async def _follow(self, s: _Session) -> None:
         """Its conversation file into the store, while the session lives. One read at a time, in a
-        thread; nothing that goes wrong here reaches the session, and no text is ever logged."""
+        thread; nothing that goes wrong here reaches the session, and no text is ever logged.
+        After an error the follower starts over, so a start that was lost is sent again."""
         follower = Follower(self.settings.claude_sessions_dir.parent)
+        logged: str | None = None  # the kind of error last logged; a success clears it
+        pause = FOLLOW_S
         while True:
             try:
-                await asyncio.sleep(FOLLOW_S)
+                await asyncio.sleep(pause)
                 if self._live() is not s or s.stopping:
                     return
-                sid = await self._sync_session(s)
-                if sid is None:
-                    continue
-                frames = await asyncio.to_thread(follower.read, sid)
+                info = await asyncio.to_thread(self._session_file, s.proc.pid)
+                sid = await self._sync_session(s, info)
+                frames = await asyncio.to_thread(follower.read, sid) if sid else []
                 if self._live() is not s or s.stopping:
                     return
                 for f in frames:
                     self._transcript(f)
+                logged, pause = None, FOLLOW_S
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the conversation is a nicety, the session is not
-                log.warning("super-operator: following its conversation failed (%s)", type(exc).__name__)
+                follower.restart()
+                pause = ERROR_WAIT_S  # a lasting error must not re-read a big file twice a second
+                if type(exc).__name__ != logged:
+                    logged = type(exc).__name__
+                    log.warning("super-operator: following its conversation failed (%s)", logged)
 
     def _transcript(self, frame: dict) -> None:
         kind = frame.get("type")
         if kind == "transcript_start":
             self.transcripts.start(KEY)
         elif kind == "transcript" and isinstance(frame.get("put"), list):
-            self.transcripts.put(KEY, frame["put"][:TRANSCRIPT_FRAME_MAX], frame.get("drop_from"))
+            self.transcripts.put(KEY, frame["put"], frame.get("drop_from"))
         elif kind == "transcript_broken":
             self.transcripts.broken(KEY)
 
@@ -339,9 +346,8 @@ class SuperService:
             return None
         return data if isinstance(data, dict) else None
 
-    async def _sync_session(self, s: _Session) -> str | None:
-        """The live session's id from its session file, remembered when it changed."""
-        info = self._session_file(s.proc.pid)
+    async def _sync_session(self, s: _Session, info: dict | None) -> str | None:
+        """The live session's id from its parsed session file, remembered when it changed."""
         sid = info.get("sessionId") if info is not None else None
         if not isinstance(sid, str) or not sid:
             return None
@@ -363,7 +369,7 @@ class SuperService:
             if info.get("status") in ("idle", "busy"):
                 state = info["status"]
             out["waiting"] = info.get("status") == "waiting"
-            await self._sync_session(s)
+            await self._sync_session(s, info)
         out.update(state=state, pid=s.proc.pid, started_at=s.started_at, session_id=s.session_id,
                    channel=s.channels > 0)
         return out

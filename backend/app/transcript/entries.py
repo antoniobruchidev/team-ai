@@ -12,6 +12,7 @@ DETAIL_MAX = 4096
 TEXT_MAX = 100_000
 TITLE_MAX = 120
 ID_MAX = 128
+FRAME_ENTRIES_MAX = 2000  # entries in one transcript frame: the follower's limit, and the receiver's cut
 _CUT_NOTE = "\n… cut here; the terminal has the rest"
 
 

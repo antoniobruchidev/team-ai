@@ -20,13 +20,13 @@ from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
 from app.store.bus import Bus
 from app.store.runs import RunStore
+from app.transcript.entries import FRAME_ENTRIES_MAX
 from app.superop.key import KEY
 from app.tokens import TokenStore
 
 log = logging.getLogger(__name__)
 
 SCROLLBACK_BYTES = 64 * 1024
-TRANSCRIPT_FRAME_MAX = 2000  # entries taken from one frame of an Operator's conversation
 STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
 _SERVER_NAMES = {"opencode": "OpenCode", "codex": "Codex"}  # an agent's background server, for the logs
@@ -408,7 +408,7 @@ class OperatorService:
         if kind == "transcript_start" and isinstance(frame.get("session_id"), str):
             self.transcripts.start(slug)
         elif kind == "transcript" and isinstance(frame.get("put"), list):
-            self.transcripts.put(slug, frame["put"][:TRANSCRIPT_FRAME_MAX], frame.get("drop_from"))
+            self.transcripts.put(slug, frame["put"][:FRAME_ENTRIES_MAX], frame.get("drop_from"))
         elif kind == "transcript_broken":
             self.transcripts.broken(slug)
 

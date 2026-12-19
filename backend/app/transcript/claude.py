@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.transcript.entries import TEXT_MAX, clean, cut, step_title
+from app.transcript.entries import FRAME_ENTRIES_MAX, TEXT_MAX, clean, cut, step_title
 
 EVENT_MAX = 140
 FRAME_MAX = 500_000  # under the socket's 512 KB, with room for the frame's own fields
@@ -321,7 +321,7 @@ def _frames(puts: list[dict], drop: str | None) -> list[dict]:
     size = 0
     for entry in map(_fit, puts):
         more = _size(entry)
-        if size and size + more > FRAME_MAX:
+        if frames[-1]["put"] and (size + more > FRAME_MAX or len(frames[-1]["put"]) >= FRAME_ENTRIES_MAX):
             frames.append({"type": "transcript", "put": [], "drop_from": None})
             size = 0
         frames[-1]["put"].append(entry)

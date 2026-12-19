@@ -573,3 +573,20 @@ def test_a_broken_conversation_whose_file_goes_is_not_reported_again(session, tm
 def test_a_file_that_cannot_be_read_gives_nothing(session, tmp_path):
     session.mkdir()
     assert Follower(tmp_path).read(SID) == [START]
+
+
+def test_a_long_list_arrives_whole_in_frames_of_at_most_2000(session):
+    from app.transcript.claude import _frames
+    from app.transcript.entries import FRAME_ENTRIES_MAX
+
+    assert FRAME_ENTRIES_MAX == 2000
+    records = [typed(f"u{n}", "x", f"u{n - 1}" if n else None) for n in range(6000)]
+    add(session, data(*records))
+    frames = Follower(session.parent.parent.parent).read(SID)
+    assert frames[0] == START
+    puts = frames[1:]
+    assert all(len(f["put"]) <= 2000 for f in puts)
+    assert [e["id"] for f in puts for e in f["put"]] == [f"u{n}" for n in range(6000)]
+    assert all(f["drop_from"] is None for f in puts)
+    framed = _frames([{"id": f"e{n}", "kind": "note", "at": 1.0, "text": "x"} for n in range(5000)], "d")
+    assert [f["drop_from"] for f in framed] == ["d", None, None]

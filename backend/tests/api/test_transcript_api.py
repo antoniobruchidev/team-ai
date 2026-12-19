@@ -55,8 +55,9 @@ def _in_store(client, slug="flow") -> list[str]:
 def _agent(client, slug="flow"):
     """The Operator's MCP server's end of the channel, with a list started."""
     with OperatorClient(client, slug).websocket_connect(f"/ws/operator/{slug}/channel") as ws:
+        before = _store(client).epoch(slug)
         ws.send_json({"type": "transcript_start", "session_id": S9})
-        _wait(lambda: _store(client).epoch(slug))
+        _wait(lambda: _store(client).epoch(slug) not in (0, before))  # this start's list, not an older one
         yield ws
 
 

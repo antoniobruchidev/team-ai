@@ -553,6 +553,7 @@ def quick(monkeypatch):
     from app.superop import service
 
     monkeypatch.setattr(service, "FOLLOW_S", 0.05)
+    monkeypatch.setattr(service, "ERROR_WAIT_S", 0.05)
 
 
 def _file(tmp_path) -> Path:
@@ -678,12 +679,13 @@ def test_only_the_owner_watches_super(app, tmp_path, quick):
     state = app.app.state
     token = (state.settings.tokens_dir / "super" / "token").read_text()
     nobody = TestClient(app.app)
+    state.settings.workflows_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(Path(__file__).resolve().parents[3] / "workflows" / "example-loop.json",
-                state.settings.workflows_dir / "flow.json") if state.settings.workflows_dir.exists() else None
-    for headers in ({"Authorization": f"Bearer {token}"},
-                    {"Authorization": f"Bearer {state.tokens.issue_box('flow', 'box')}"}):
-        with nobody.websocket_connect(FEED, headers=headers) as ws:
-            assert _feed_closed(ws) in (4401, 4403)
+                state.settings.workflows_dir / "flow.json")
+    tv, _ = state.tv_tokens.issue("flow")
+    for bearer in (token, state.tokens.issue_box("flow", "box"), tv):
+        with nobody.websocket_connect(FEED, headers={"Authorization": f"Bearer {bearer}"}) as ws:
+            assert _feed_closed(ws) == 4401
     with OperatorClient(app, "flow").websocket_connect(FEED) as ws:
         assert _feed_closed(ws) == 4403
 
@@ -758,3 +760,88 @@ def test_status_says_when_super_waits(app, tmp_path):
     assert app.get("/api/super").json()["waiting"] is True
     _session_file(tmp_path, "busy")
     assert app.get("/api/super").json()["waiting"] is False
+
+
+def test_asking_for_a_step_does_not_keep_the_unlock_alive(app, tmp_path, mono, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    phone = _phone(app)
+    with phone.websocket_connect(f"{FEED}?unlock={_unlock(phone)}") as ws:
+        epoch = _next(ws)["epoch"]
+        mono.t += IDLE_S - 10
+        ws.send_text(json.dumps({"step": "u1", "epoch": epoch}))
+        while _next(ws)["type"] != "step":
+            pass
+        mono.t += 20
+        _say(tmp_path, said("a1", "Later", "u1"))
+        assert _feed_closed(ws) == 4423
+
+
+def test_a_restart_after_stop_gets_a_fresh_list(app, tmp_path, quick):
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    store = app.app.state.super_transcript
+    _wait(lambda: store.epoch("super"))
+    app.post("/api/super/stop")
+    assert store.epoch("super") == 0
+    _start_here(app)
+    _wait(lambda: store.epoch("super"))
+    assert [e["id"] for e in store.page("super")["entries"]] == ["u1"]
+
+
+def test_a_quickly_ended_resumed_session_stays_cleared(app, tmp_path, quick):
+    _session_file(tmp_path)
+    run_store = app.app.state.run_store
+    app.portal.call(run_store.tg_state_set, "super_session_id", SID)
+    proc = _start_here(app)
+    proc._alive = False
+    app.portal.call(proc.feed, b"")
+    _wait(lambda: not app.app.state.superop.is_running())
+    time.sleep(0.3)  # the follower, were it still running, would write the id back
+    assert app.portal.call(run_store.tg_state_get, "super_session_id") is None
+
+
+def test_an_error_sends_the_start_again_and_is_logged_once_per_kind(app, tmp_path, quick, monkeypatch, caplog):
+    from app.transcript import claude
+
+    real = claude.Follower.read
+    calls = []
+
+    def flaky(self, sid):
+        calls.append(sid)
+        frames = real(self, sid)
+        if len(calls) <= 3:
+            raise RuntimeError("secret conversation text")  # its frames are lost
+        return frames
+
+    monkeypatch.setattr(claude.Follower, "read", flaky)
+    _session_file(tmp_path)
+    _say(tmp_path, typed("u1", "Hello Super"))
+    _start_here(app)
+    store = app.app.state.super_transcript
+    _wait(lambda: store.epoch("super") and [e["id"] for e in store.page("super")["entries"]] == ["u1"])
+    warned = [r for r in caplog.records if "following its conversation failed" in r.getMessage()]
+    assert len(warned) == 1 and "secret" not in caplog.text
+
+
+def test_the_session_file_is_read_off_the_loop_and_once_per_status(app, tmp_path, quick, monkeypatch):
+    service = app.app.state.superop
+    loop_thread = app.portal.call(threading.get_ident)
+    seen = []
+    real = service._session_file
+
+    def spy(pid):
+        seen.append(threading.get_ident())
+        return real(pid)
+
+    monkeypatch.setattr(service, "_session_file", spy)
+    _session_file(tmp_path)
+    _start_here(app)
+    _wait(lambda: any(t != loop_thread for t in seen))
+    time.sleep(0.2)
+    before = len(seen)
+    app.get("/api/super")
+    new = [t for t in seen[before:] if t == loop_thread]
+    assert 1 <= len(new) <= 1 + (len(seen) - before - 1)  # status read it once (the follower may too, in a thread)
