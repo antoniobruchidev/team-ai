@@ -39,17 +39,50 @@ export const stillSince = (changedAt: number, upSince: number): number => (chang
 /** Further than this from the newest entry the owner is reading, and the list stays where it is. */
 const AWAY = 60;
 
-/** Whether the list goes on showing the newest entry. Only the owner's own scrolling changes that: the
- * list also moves by itself, to keep its place when an entry is added. */
-export const following = (a: { was: boolean; byHand: boolean; offset: number }): boolean =>
-  a.byHand ? a.offset <= AWAY : a.was;
+/** After the content grew, the list's own moves are told within this, in any order. */
+const OWN_MOVE_MS = 250;
+/** A scroll that is the first to tell the new height is taken for the list's own for this long. */
+const LATE_MOVE_MS = 2000;
 
-/** `maintainVisibleContentPosition` for the list. React Native compares the threshold with the scroll
- * place in points on iPhone, but in pixels on Android. */
-export const keepPlace = (os: string, pixelRatio: number) => ({
-  minIndexForVisible: 0,
-  autoscrollToTopThreshold: Math.round(AWAY * (os === 'android' ? pixelRatio : 1)),
-});
+/** Whether the list goes on showing the newest entry, and what is needed to judge the next event. */
+export interface Following {
+  on: boolean;
+  /** The last event asks for a scroll to the newest entry. */
+  toLatest: boolean;
+  /** The content's height in the last scroll event, and as last told by the content itself. */
+  scrolledHeight: number;
+  contentHeight: number;
+  /** When the content last grew, or the list was sent to the newest entry. */
+  grownAt: number;
+}
+
+export const followStart: Following = { on: true, toLatest: false, scrolledHeight: 0, contentHeight: 0, grownAt: -Infinity };
+
+/** `at` is in ms. `byHand`: a finger is on the list, or it still rolls from one. The ends of a drag and of
+ * its rolling are scroll events too: they tell the true place, while the last one before may be lost. */
+export type ListEvent =
+  | { type: 'scroll'; offset: number; height: number; byHand: boolean; at: number }
+  | { type: 'content'; height: number; viewport: number; byHand: boolean; at: number }
+  | { type: 'latest'; at: number };
+
+/** Only the owner's scrolling ends following, with a finger or without (a screen reader sends no drag),
+ * and only growth sends the list back to the newest entry. When the content grows, the list also moves by
+ * itself to keep its place. Nothing marks that scroll, and it can be told before the new height, after
+ * it, or never. So a scroll is the list's own when the growth was just now, or when it is the first to
+ * tell a height that the content has not told yet, or told a moment ago. */
+export function followAfter(f: Following, e: ListEvent): Following {
+  if (e.type === 'latest') return { ...f, on: true, toLatest: true, grownAt: e.at };
+  if (e.type === 'content') {
+    const grew = e.height > f.contentHeight;
+    const on = f.on || e.height <= e.viewport; // a list that fits on the screen sends no scroll event
+    return { ...f, on, toLatest: grew && on && !e.byHand, contentHeight: e.height, grownAt: grew ? e.at : f.grownAt };
+  }
+  const first = Math.abs(e.height - f.scrolledHeight) > 1;
+  const grown = first && (e.height > f.contentHeight + 1 || e.at < f.grownAt + LATE_MOVE_MS);
+  const own = !e.byHand && (grown || e.at < f.grownAt + OWN_MOVE_MS);
+  const on = e.offset <= 1 || (own ? f.on : e.offset <= AWAY);
+  return { ...f, on, toLatest: false, scrolledHeight: e.height, grownAt: grown ? e.at : f.grownAt };
+}
 
 /** The room the arrow under a scrolled area takes. */
 export const ARROW = 18;

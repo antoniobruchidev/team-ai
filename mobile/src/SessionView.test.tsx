@@ -167,59 +167,85 @@ it('an opened step asks for its details, again when it finishes and after a new 
 
 describe('following the newest entry', () => {
   let scrollTo: jest.SpyInstance;
+  let height = 3000;
   const list = () => renderer.root.findByType(FlatList).props;
-  const scroll = (y: number) =>
-    act(() => list().onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 3000 }, layoutMeasurement: { height: 500 } } }));
-  const grow = () => act(() => list().onContentSizeChange(300, 3000));
+  const at = (y: number) => ({ nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 500 } } });
+  const scroll = (y: number) => act(() => list().onScroll(at(y)));
+  const measure = () => act(() => list().onContentSizeChange(300, height));
+  const wait = (ms: number) => act(() => jest.advanceTimersByTime(ms));
+  const jump = () => button('Jump to the latest');
   beforeEach(() => {
+    height = 3000;
     scrollTo = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
     frame(start([say('hello')]));
     act(() => list().onLayout({ nativeEvent: { layout: { height: 500 } } }));
+    measure();
+    scroll(0);
+    wait(1000);
     scrollTo.mockClear();
   });
   afterEach(() => scrollTo.mockRestore());
   const drag = (y: number) => {
-    act(() => list().onScrollBeginDrag());
+    act(() => list().onScrollBeginDrag(at(0)));
     scroll(y);
-  };
-  const release = () => {
-    act(() => list().onScrollEndDrag());
-    act(() => jest.advanceTimersByTime(200));
   };
 
   it('goes back to it after each of a burst of entries, without animation', () => {
-    for (const y of [300, 620]) {
-      scroll(y); // the list moved itself to keep its place
-      grow();
+    for (let i = 0; i < 3; i++) {
+      height += 300;
+      scroll(300); // the list moved itself to keep its place
+      measure();
+      expect(scrollTo).toHaveBeenCalledTimes(1);
       expect(scrollTo).toHaveBeenLastCalledWith({ offset: 0, animated: false });
       scrollTo.mockClear();
     }
-    expect(button('Jump to the latest')).toBeUndefined();
+    expect(jump()).toBeUndefined();
   });
 
-  it('never under the owner\'s finger, nor while the list still rolls', () => {
+  it("never under the owner's finger, nor while the list still rolls", () => {
     drag(30);
-    grow();
-    act(() => list().onScrollEndDrag());
-    act(() => list().onMomentumScrollBegin());
-    act(() => jest.advanceTimersByTime(200));
-    scroll(40);
-    grow();
+    height += 300;
+    measure();
+    act(() => list().onScrollEndDrag(at(30)));
+    act(() => list().onMomentumScrollBegin(at(30)));
+    wait(400);
+    height += 300;
+    measure();
     expect(scrollTo).not.toHaveBeenCalled();
-    act(() => list().onMomentumScrollEnd());
-    grow();
-    expect(scrollTo).toHaveBeenCalled();
+    act(() => list().onMomentumScrollEnd(at(20)));
+    height += 300;
+    measure();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
   });
 
-  it('not while the owner reads further up, until they jump to the latest', () => {
+  it('resumes when a fling ends at it, though the last scroll event told another place', () => {
     drag(900);
-    release();
-    grow();
-    scroll(1200);
+    act(() => list().onScrollEndDrag(at(900)));
+    act(() => list().onMomentumScrollBegin(at(900)));
+    scroll(90);
+    expect(jump()).toBeDefined();
+    act(() => list().onMomentumScrollEnd(at(0)));
+    expect(jump()).toBeUndefined();
+    height += 300;
+    measure();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it('a scroll without a finger, as a screen reader does it, is left alone', () => {
+    scroll(400);
     expect(scrollTo).not.toHaveBeenCalled();
-    act(() => button('Jump to the latest')!.props.onPress());
+    expect(jump()).toBeDefined();
+    height += 300;
+    measure();
+    expect(scrollTo).not.toHaveBeenCalled();
+    act(() => jump()!.props.onPress());
     expect(scrollTo).toHaveBeenCalledWith({ offset: 0, animated: false });
-    expect(button('Jump to the latest')).toBeUndefined();
+    expect(jump()).toBeUndefined();
+  });
+
+  it('no list scroll of its own that could pass for the owner is left to React Native', () => {
+    expect(list().maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    expect(list().scrollEventThrottle).toBeLessThan(17); // Android drops scroll events from 17 on
   });
 });
 

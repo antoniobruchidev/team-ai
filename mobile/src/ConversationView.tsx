@@ -1,12 +1,12 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useStore } from 'zustand';
 import { rowOpen, stepOpen, type ConversationHandle } from '@/conversation';
 import { clip } from '@/markdown';
 import { Markdown } from '@/Markdown';
 import { MONO } from '@/mono';
-import { following, keepPlace, nearTop } from '@/sessionView';
+import { followAfter, followStart, nearTop, type ListEvent } from '@/sessionView';
 import { colors } from '@/theme';
 import { stepsLine, type Entry, type Row } from '@/transcript';
 
@@ -42,9 +42,8 @@ export const ConversationView = memo(function ConversationView({ conversation }:
     [],
   );
 
-  // At the newest entry the list follows. React Native's own following stops when a second entry comes
-  // while it still scrolls to the first (Android), so each growth is followed here as well.
-  const follows = useRef(true);
+  // At the newest entry the list follows; followAfter() judges every event for that.
+  const follow = useRef(followStart);
   const byHand = useRef(false); // the finger is on the list, or the list still rolls from it
   const release = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hand = (on: boolean) => {
@@ -58,17 +57,16 @@ export const ConversationView = memo(function ConversationView({ conversation }:
     },
     [],
   );
-  const toLatest = () => list.current?.scrollToOffset({ offset: 0, animated: false });
-  const follow = () => {
-    if (follows.current && !byHand.current) toLatest();
+  const judge = (event: ListEvent) => {
+    follow.current = followAfter(follow.current, event);
+    setAway(!follow.current.on);
+    if (follow.current.toLatest) list.current?.scrollToOffset({ offset: 0, animated: false });
   };
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     scrolled.current = { offset: contentOffset.y, viewport: layoutMeasurement.height, content: contentSize.height };
-    follows.current = following({ was: follows.current, byHand: byHand.current, offset: contentOffset.y });
-    setAway(!follows.current);
-    if (contentOffset.y > 0) follow();
+    judge({ type: 'scroll', offset: contentOffset.y, height: contentSize.height, byHand: byHand.current, at: Date.now() });
     if (nearTop(scrolled.current)) conversation.askOlder();
   };
 
@@ -87,25 +85,26 @@ export const ConversationView = memo(function ConversationView({ conversation }:
         contentContainerStyle={styles.content}
         maintainVisibleContentPosition={KEEP_PLACE}
         onScrollBeginDrag={() => hand(true)}
-        onScrollEndDrag={() => {
+        onScrollEndDrag={(e) => {
           hand(true);
+          onScroll(e);
           release.current = setTimeout(() => hand(false), ROLL_MS);
         }}
         onMomentumScrollBegin={() => hand(true)}
-        onMomentumScrollEnd={() => hand(false)}
+        onMomentumScrollEnd={(e) => {
+          hand(true);
+          onScroll(e);
+          hand(false);
+        }}
         onScroll={onScroll}
-        scrollEventThrottle={100}
+        scrollEventThrottle={16} // from 17 on Android drops events, the last one of a fling too
         onLayout={(e) => {
           scrolled.current.viewport = e.nativeEvent.layout.height;
           look();
         }}
         onContentSizeChange={(_w, height) => {
           scrolled.current.content = height;
-          if (height <= scrolled.current.viewport) {
-            follows.current = true; // a new, short list sends no scroll event
-            setAway(false);
-          }
-          follow(); // whatever the offset last told: its event may still be on the way
+          judge({ type: 'content', height, viewport: scrolled.current.viewport, byHand: byHand.current, at: Date.now() });
           look();
         }}
         // On Android a clipped row's text can no longer be selected once it is back.
@@ -122,9 +121,7 @@ export const ConversationView = memo(function ConversationView({ conversation }:
           accessibilityLabel="Jump to the latest"
           onPress={() => {
             hand(false);
-            follows.current = true;
-            setAway(false);
-            toLatest();
+            judge({ type: 'latest', at: Date.now() });
           }}
           style={styles.jump}
         >
@@ -136,8 +133,9 @@ export const ConversationView = memo(function ConversationView({ conversation }:
 });
 
 const keyOf = (row: Row) => row.key;
-/** Further up than the newest entry, what is being read stays in place. */
-const KEEP_PLACE = keepPlace(Platform.OS, PixelRatio.get());
+/** What is being read stays in place. Without React Native's own `autoscrollToTopThreshold`: its animated
+ * scroll can't be told from the owner's, and on Android it stops halfway when a second entry comes. */
+const KEEP_PLACE = { minIndexForVisible: 0 };
 
 /** What stands above the oldest entry; it also keeps that entry clear of the Terminal button. */
 function Top({ conversation }: { conversation: ConversationHandle }) {

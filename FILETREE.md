@@ -1374,10 +1374,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/
 
 - `Choices.tsx` — Buttons for each choice of an Operator's or Super's on-screen menu plus Esc, under the menu's question or a line saying where to read it; woken shortly after the menu appears, a tap posts the key once. <!--hash:bfdf3a70-->
-- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, keeps its place and jumps to the latest. <!--hash:c8425d5f-->
+- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, follows the newest entry or keeps its place, and jumps to the latest. <!--hash:60c81398-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:d6cf4c88-->
-- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, and the fallbacks, state line, menu question and step details. <!--hash:3a58a115-->
+- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, following the newest entry, and the fallbacks, state line, menu question and step details. <!--hash:0a78a25d-->
 - `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:1111676c-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, unlock button, conversation and terminal. <!--hash:b7222a05-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:cf116ebe-->
@@ -1424,8 +1424,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reach.ts` — Store saying whether TeamAI answered the last request, set by the API client, and a count of its 2xx answers, which only TeamAI itself gives. <!--hash:86bee32e-->
 - `session.test.ts` — Tests for saving, loading, clearing and caching the session. <!--hash:bce95c9f-->
 - `session.ts` — Signed-in session (base, token, device) in secure storage with an in-memory cache and change listeners. <!--hash:ed15a890-->
-- `sessionView.test.ts` — Tests the layer choice and fallbacks, the scroll and following decisions, and the stillness start. <!--hash:c9fcf988-->
-- `sessionView.ts` — Pure decisions for a session's view: which layer shows, following the newest entry, when an older page is near, how small a scrolled area may get, and since when the screen is still. <!--hash:6c6068e7-->
+- `sessionView.test.ts` — Tests the layer choice and fallbacks, following over sequences of list events, the scroll decisions and the stillness start. <!--hash:d9e1f283-->
+- `sessionView.ts` — Pure decisions for a session's view: which layer shows, whether the list follows the newest entry after each scroll or growth, when an older page is near, how small a scrolled area may get, and since when the screen is still. <!--hash:34b8ca03-->
 - `settings.test.ts` — Tests for the Settings wording and decisions. <!--hash:7abfec27-->
 - `settings.ts` — Pure decisions and wording for the Settings screen: host display, device line, transcription choices and notes, shell line, sign-out order, attribution. <!--hash:e91da5aa-->
 - `stateLine.test.ts` — Tests the agent line for each state, a waiting agent, a menu and a still screen. <!--hash:c1ac9d04-->

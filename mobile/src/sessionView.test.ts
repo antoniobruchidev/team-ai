@@ -1,4 +1,4 @@
-import { following, keepPlace, layerOf, leastHeight, moreBelow, nearTop, stillSince } from './sessionView';
+import { followAfter, followStart, layerOf, leastHeight, moreBelow, nearTop, stillSince, type Following, type ListEvent } from './sessionView';
 
 describe('layerOf', () => {
   const base = { view: 'conversation', readiness: 'ready', late: false } as const;
@@ -49,19 +49,82 @@ describe('stillSince', () => {
   });
 });
 
-describe('following', () => {
-  it('only the owner ends or resumes it: the list moved by a new entry does not', () => {
-    expect(following({ was: true, byHand: false, offset: 900 })).toBe(true);
-    expect(following({ was: true, byHand: true, offset: 900 })).toBe(false);
-    expect(following({ was: true, byHand: true, offset: 60 })).toBe(true);
-    expect(following({ was: false, byHand: true, offset: 10 })).toBe(true);
-    expect(following({ was: false, byHand: false, offset: 10 })).toBe(false);
-  });
-});
+describe('followAfter', () => {
+  // A list of 3000 points at its newest entry, at rest. `at` is in ms.
+  const rest = { ...followStart, scrolledHeight: 3000, contentHeight: 3000 };
+  const scroll = (offset: number, at: number, height = 3000, byHand = false): ListEvent => ({ type: 'scroll', offset, height, byHand, at });
+  const grow = (height: number, at: number, byHand = false): ListEvent => ({ type: 'content', height, viewport: 500, byHand, at });
+  /** What each event leads to: whether the list follows, and whether it is sent to the newest entry. */
+  const run = (from: Following, ...events: ListEvent[]) => {
+    let f = from;
+    return events.map((e) => {
+      f = followAfter(f, e);
+      return [f.on, f.toLatest];
+    });
+  };
+  const reading: Following = { ...rest, on: false };
 
-it('the list is given its threshold in pixels on Android, in points on iPhone', () => {
-  expect(keepPlace('android', 2.625)).toEqual({ minIndexForVisible: 0, autoscrollToTopThreshold: 158 });
-  expect(keepPlace('ios', 3)).toEqual({ minIndexForVisible: 0, autoscrollToTopThreshold: 60 });
+  it('a fling that ends at the newest entry resumes, also when its last scroll event was lost', () => {
+    expect(run(reading, scroll(400, 1000, 3000, true), scroll(90, 1100, 3000, true), scroll(0, 1200, 3000, true))).toEqual([
+      [false, false], [false, false], [true, false],
+    ]);
+  });
+  it('whatever event says the list is at its newest entry resumes', () => {
+    expect(run(reading, scroll(0.4, 1000))).toEqual([[true, false]]);
+    expect(run(reading, scroll(0, 1000, 3300))).toEqual([[true, false]]);
+  });
+  it('a scroll without a finger and without growth is the owner reading further up, and is not undone', () => {
+    expect(run(rest, scroll(400, 1000), scroll(800, 1100), grow(3300, 1200))).toEqual([[false, false], [false, false], [false, false]]);
+    expect(run(rest, scroll(40, 1000))).toEqual([[true, false]]);
+  });
+  it('also when it is the first scroll since the list was filled, or since older rows were drawn', () => {
+    expect(run({ ...followStart, contentHeight: 3000 }, scroll(400, 5000))).toEqual([[false, false]]);
+    expect(run(rest, grow(3600, 1000), scroll(400, 5000, 3600))).toEqual([[true, true], [false, false]]);
+  });
+  it('a burst of three entries is followed when the scroll events come first', () => {
+    const out = run(
+      rest,
+      scroll(300, 1000, 3300), grow(3300, 1001), scroll(0, 1010, 3300),
+      scroll(300, 1050, 3600), grow(3600, 1051),
+      scroll(600, 1080, 3900), grow(3900, 1081), scroll(0, 1100, 3900),
+    );
+    expect(out.every(([on]) => on)).toBe(true);
+    expect(out.map(([, toLatest]) => toLatest)).toEqual([false, true, false, false, true, false, true, false]);
+  });
+  it('and when they come after, twice, or not at all', () => {
+    const out = run(
+      rest,
+      grow(3300, 1000), scroll(0, 1005, 3300), scroll(300, 1006, 3300),
+      grow(3600, 1050),
+      grow(3900, 1100), scroll(900, 1105, 3900),
+    );
+    expect(out.every(([on]) => on)).toBe(true);
+    expect(out.filter(([, toLatest]) => toLatest)).toHaveLength(3);
+  });
+  it('a late scroll event that first tells the new height is still the growth', () => {
+    expect(run(rest, grow(3300, 1000), scroll(300, 2000, 3300))).toEqual([[true, true], [true, false]]);
+  });
+  it('the owner can scroll up again once the list has settled', () => {
+    expect(run(rest, grow(3300, 1000), scroll(300, 1005, 3300), scroll(700, 1400, 3300)).at(-1)).toEqual([false, false]);
+  });
+  it('growth while away changes nothing', () => {
+    expect(run(reading, scroll(1200, 1000, 3300), grow(3300, 1001), grow(3600, 1500))).toEqual([[false, false], [false, false], [false, false]]);
+  });
+  it('a drag that ends close to the newest entry goes on following, with the next growth', () => {
+    expect(run(rest, scroll(50, 1000, 3000, true), scroll(45, 1100, 3000, true), grow(3300, 1500))).toEqual([
+      [true, false], [true, false], [true, true],
+    ]);
+  });
+  it('nothing is moved under the finger', () => {
+    expect(run(rest, grow(3300, 1000, true))).toEqual([[true, false]]);
+  });
+  it('growth only: a closed row, or the same height again, moves nothing', () => {
+    expect(run(rest, grow(2800, 1000), grow(2800, 1001))).toEqual([[true, false], [true, false]]);
+  });
+  it('a list that fits on the screen follows, and so does one sent to the latest, whatever scroll event was on its way', () => {
+    expect(run(reading, grow(400, 1000))[0]![0]).toBe(true);
+    expect(run(reading, { type: 'latest', at: 1000 }, scroll(1200, 1010))).toEqual([[true, true], [true, false]]);
+  });
 });
 
 describe('leastHeight', () => {
