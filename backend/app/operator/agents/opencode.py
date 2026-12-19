@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.aio import end_tasks
 from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents.base import Launched, LaunchContext
@@ -372,10 +373,7 @@ class OpenCodeAgent:
         if not isinstance(st, _OcState) or st.closed:
             return
         st.closed = True
-        tasks = [t for t in (st.poll, st.reader) if t is not None]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await end_tasks(st.poll, st.reader)
         try:
             await self._stop_server(st)
             await st.client.aclose()

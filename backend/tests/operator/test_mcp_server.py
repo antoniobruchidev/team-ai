@@ -571,7 +571,7 @@ async def _take(queue, timeout=5):
     return await asyncio.wait_for(queue.get(), timeout)
 
 
-START = {"type": "transcript_start", "session_id": SID}
+START = {"type": "transcript_start"}
 
 
 async def test_ws_channel_sends_the_conversation_and_what_is_added(tmp_path):

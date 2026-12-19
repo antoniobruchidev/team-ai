@@ -206,7 +206,9 @@ class OperatorService:
             if row["id"] is not None:
                 await self.run_store.operator_session_clear_server(row["id"])
 
-        transcript = SessionFeed(self.transcripts, slug) if self.transcripts is not None else None
+        transcript = None
+        if self.transcripts is not None and agent.pushes_wakes:  # else its MCP server reads the conversation
+            transcript = SessionFeed(self.transcripts, slug)
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
                             replies=self.replies, on_server=on_server, on_server_gone=on_server_gone,
@@ -421,7 +423,7 @@ class OperatorService:
         if self.transcripts is None or s is None or s.agent.pushes_wakes:
             return
         kind = frame.get("type")
-        if kind == "transcript_start" and isinstance(frame.get("session_id"), str):
+        if kind == "transcript_start":
             self.transcripts.start(slug)
         elif kind == "transcript" and isinstance(frame.get("put"), list):
             self.transcripts.put(slug, frame["put"][:FRAME_ENTRIES_MAX], frame.get("drop_from"))

@@ -23,7 +23,7 @@
 - Conversation text is held in memory only: never in the database, on disk or in a log line, and never in an exception message that gets logged.
 - The Operator's home stays closed to the backend. Raw file lines never leave the Operator's side.
 - Frames from an Operator are untrusted: check kind, types and sizes, and drop what doesn't fit.
-- Step input and output: 4096 characters each, then the line `… cut here; the terminal has the rest`. Store ceiling: 16 MB (16 * 1024 * 1024) per session.
+- Step input and output: 4096 characters each, then the line `… cut here; the terminal has the rest`. Store ceiling: 16 MB (16 * 1024 * 1024) per session, counting what each entry takes in memory.
 - A finished message or step reaches an open phone pane within about 2 seconds: the file is checked every 0.5 s.
 - Copy, exactly: `Conversation`, `Terminal`, `Working…`, `Waiting for you`, `May be waiting for you`, `No messages yet`, `Open the terminal to see the question`, `Conversation summarised`, `Interrupted`, `Earlier messages are no longer shown`.
 - `mobile/` is PolyForm Noncommercial 1.0.0; the parser and the feed are backend code (AGPL).
@@ -55,7 +55,7 @@ These shapes are shared by most tasks.
 | `answer` | `question` | the owner's answer, or `""` while open |
 
 **Agent side to backend**, on `/ws/operator/{slug}/channel`:
-- `{"type": "transcript_start", "session_id": str}`: a new list begins.
+- `{"type": "transcript_start"}`: a new list begins.
 - `{"type": "transcript", "put": [Entry], "drop_from": id | null}`: `drop_from` removes that entry and all after it, before the puts. Frames stay under 512 KB.
 - `{"type": "transcript_broken"}`: the parser can't read this conversation.
 
@@ -63,7 +63,7 @@ These shapes are shared by most tasks.
 - `{"type": "start", "epoch": int, "available": bool, "entries": [...], "more": bool, "trimmed": bool}`: the newest 100, oldest first. Sent on connect, and again after a new session, a `drop_from` or a broken report. It ends any `older` request under way, also when its epoch is unchanged: that happens on a reconnect, and in place of a long backlog or of a put with over 100 entries. The phone replaces its whole list with it, with one exception: the epoch is unchanged, it is available with `more: true`, and the phone holds its oldest entry (the same id and the same `at`). Then the phone keeps what it holds before that entry, with its own `more` and `trimmed`, and the start's entries replace everything from there on. After a Stop it comes with epoch 0, `available: false` and no entries.
 - `{"type": "put", "epoch": int, "entries": [...]}`: new or changed entries.
 - `{"type": "older", "epoch": int, "before": id, "entries": [...], "more": bool, "trimmed": bool}` answers the phone's `{"older": id, "epoch": int}`: the 100 before that entry. `before` repeats the id asked about: the phone drops an answer whose `before` isn't its oldest entry. A request that a new `start` overtakes may get no answer.
-- `{"type": "step", "epoch": int, "id": str, "input": str, "output": str}` answers `{"step": id, "epoch": int}`. Unknown id: both empty. An id over 128 characters, or one that can't be encoded, gets no answer here or for `older`.
+- `{"type": "step", "epoch": int, "id": str, "input": str, "output": str, "dropped"?: true}` answers `{"step": id, "epoch": int}`. Unknown id: both empty. `dropped` is there only when the details went for the memory ceiling, alone or with their entry; an older phone ignores it. An id over 128 characters, or one that can't be encoded, gets no answer here or for `older`.
 
 ---
 
@@ -108,7 +108,7 @@ Already known, to write down first (seen in Claude Code 2.1.345 to 2.1.353):
   - `class TranscriptStore(bus: Bus, *, max_bytes: int = 16 * 1024 * 1024)`
   - `start(key: str) -> None`, `put(key, entries: list, drop_from: str | None = None) -> None`, `broken(key) -> None`, `forget(key) -> None`
   - `page(key, before: str | None = None, limit: int = 100) -> dict` with `entries, more, trimmed`
-  - `head(key) -> dict`: the `start` frame; `step(key, id) -> dict`; `epoch(key) -> int`; `last_say(key) -> str`
+  - `head(key) -> dict`: the `start` frame; `step(key, id) -> dict`; `epoch(key) -> int`
   - `bus` publishes ready-to-send `start` and `put` frames under `key`. The Bus is `app.store.bus.Bus`.
 
 - [ ] **Step 1: Write the failing tests.** In `test_entries.py`:
@@ -253,7 +253,7 @@ Rules the tests pin:
   - The feed: `start`, then `put` after a new entry; `older` and `step` answers carry the epoch; an `older` with an old epoch is ignored; a client frame that isn't JSON is ignored.
   - Nothing is lost or doubled between the `start` frame and the first `put` (subscribe before the snapshot, as the terminal does).
   - Stop forgets the list; the store is empty after a session ends by itself.
-  - `test_a_reply_missing_from_the_entries_marks_it_broken`: a reply posted for a Claude Code Operator whose text isn't in `last_say` 5 seconds later gives `available: False`. Compare with whitespace collapsed; the reply may hold more than the last `say`.
+  - `test_a_reply_missing_from_the_entries_marks_it_broken`: a reply posted for a Claude Code Operator whose text isn't in the last `say` 5 seconds later gives `available: False`. Compare with whitespace collapsed; the reply may hold more than the last `say`.
 - [ ] **Step 2:** Run `scripts/test.sh tests/api/test_transcript_api.py tests/operator/test_mcp_server.py`. Expected: the new tests fail.
 - [ ] **Step 3: Implement.** A second loop beside `_report_loop` calls `Follower.read` in a thread every 0.5 s, with the session id from the latest report, and `restart()` on each new connection. Websocket sends from two loops share one lock. `_channel_acks` hands frames of the three transcript types to `OperatorService.transcript`. Put at most 2,000 entries per frame.
 - [ ] **Step 4:** Run them again, then `scripts/test.sh` in full. Expected: passes.
@@ -409,10 +409,10 @@ test.each([
 - [ ] **Step 2: Implement the view**, following mockup #565 variant A:
   - The terminal stays mounted at full size **under** the opaque conversation layer, so its screen is still read. It isn't hidden with zero size, opacity or `display`.
   - An inverted list: newest at the bottom, older pages asked for as the top nears, `maintainVisibleContentPosition` so it stays put when the owner has scrolled up, and a "jump to the latest" button then.
-  - `owner`: a bubble on the right. `event` and `note`: small grey, centred. `say`: `Markdown`. `question`: the text with the answer under it. `steps`: one line of at least 44 px, with `(n failed)` in red; a tap lists them; a tap on one asks for its details and shows them in the fixed-width font.
+  - `owner`: a bubble on the right. `event` and `note`: small grey, centred. `say`: `Markdown`. `question`: the text with the answer under it. `steps`: one line of at least 44 px, with `(n failed)`, `(n refused)` or `(n failed, n refused)` in red; a tap lists them; a tap on one asks for its details and shows them in the fixed-width font.
   - The `Terminal` / `Conversation` button sits at the pane's top right, at least 44 px high.
   - With a menu up: the question, or `Open the terminal to see the question`, above the buttons. With `May be waiting for you`: a `Terminal` button beside it.
-  - Unavailable, or `onClosed(0)`: the terminal, with one line saying `The conversation can't be shown here, so this is the terminal`.
+  - Unavailable, or `onClosed(0)`: the terminal, with one line saying why: `Update TeamAI on your computer to see the conversation here.` when its socket never gave a start while the terminal's works, `This agent's conversation can't be read, so here is its terminal.` when the list says it is broken, and `The conversation can't be shown here, so this is the terminal` for any other end.
   - At most 8 lines of question before it scrolls, so the buttons stay on screen.
 - [ ] **Step 3:** Run `scripts/test-mobile.sh` and `npx tsc --noEmit` in `mobile/`. Expected: both pass.
 - [ ] **Step 4: Write the guide** ("The Operator pane", "Super") and the CHANGELOG line under Added: `The phone app shows the Operator's and Super's conversation as text that fits the phone, with tool calls on one line. A button switches to the live terminal.`

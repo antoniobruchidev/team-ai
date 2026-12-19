@@ -456,7 +456,7 @@ def add(path, raw):
         f.write(raw)
 
 
-START = {"type": "transcript_start", "session_id": SID}
+START = {"type": "transcript_start"}
 
 
 def ids(frames):
@@ -491,7 +491,7 @@ def test_a_new_session_id_starts_a_new_list(session, tmp_path):
     follower = Follower(tmp_path)
     assert ids(follower.read(SID)) == ["u1"]
     frames = follower.read(SID2)
-    assert frames[0] == {"type": "transcript_start", "session_id": SID2} and ids(frames) == ["u2"]
+    assert frames[0] == {"type": "transcript_start"} and ids(frames) == ["u2"]
 
 
 def test_restart_begins_again(session, tmp_path):

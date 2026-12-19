@@ -154,7 +154,6 @@ def test_malformed_frames_leave_the_entries_and_the_socket(client):
                                                    {"kind": "say"}, say("t", text=5)]):
             ws.send_json({"type": "transcript", "put": put})
         ws.send_json({"type": "transcript"})
-        ws.send_json({"type": "transcript_start", "session_id": ["x"]})  # starts nothing
         ws.send_text("[" * 100_000)  # too deep for the JSON reader
         ws.send_text(json.dumps({"type": "transcript", "put": [say("big", "x" * 2_000_000)]}))
         _put(ws, say("last"))

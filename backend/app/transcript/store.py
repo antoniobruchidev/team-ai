@@ -1,5 +1,6 @@
 """In-memory conversation lists, one per key. Never persisted or logged."""
 import itertools
+import sys
 from itertools import islice
 from collections import deque
 
@@ -9,8 +10,14 @@ from app.transcript.entries import FRAME_ENTRIES_MAX, brief, clean
 PAGE = 100
 
 
+# What an entry takes besides its texts: its dict, its time and its places in the indexes. Measured on
+# Python 3.13: 190 to 385 bytes, by kind and by how full the indexes are.
+ENTRY_COST = 400
+
+
 def _size(entry: dict) -> int:
-    return sum(len(v.encode("utf-8")) for v in entry.values() if isinstance(v, str))
+    """The memory an entry takes, rounded up. `getsizeof`, as one wide character makes the whole text wide."""
+    return ENTRY_COST + sum(sys.getsizeof(v) for v in entry.values() if isinstance(v, str))
 
 
 class _List:
@@ -19,7 +26,7 @@ class _List:
         self.available = True
         self.trimmed = False
         self.entries: dict[str, dict] = {}
-        self.total = 0  # encoded bytes of every entry's text
+        self.total = 0  # every entry's `_size`
         self.detailed: dict[str, None] = {}  # ids still holding input/output, oldest first
 
 
@@ -80,8 +87,9 @@ class TranscriptStore:
             id = next(iter(lst.detailed))
             del lst.detailed[id]
             entry = lst.entries[id]
-            lst.total -= _size({"input": entry["input"], "output": entry["output"]})
-            entry["input"] = entry["output"] = ""
+            lst.total -= _size(entry)
+            entry["input"] = entry["output"] = None
+            lst.total += _size(entry)
         while lst.total > self.max_bytes and lst.entries:
             self._remove(lst, next(iter(lst.entries)))
             lst.trimmed = True
@@ -122,22 +130,22 @@ class TranscriptStore:
                 **self.page(key)}
 
     def step(self, key: str, id: str) -> dict:
+        """A step's details. `dropped`, only there when true: they went for the ceiling, alone or with the step."""
         lst = self._lists.get(key)
         entry = lst.entries.get(id) if lst else None
-        if not entry or entry["kind"] != "step":
-            return {"id": id, "input": "", "output": ""}
+        empty = {"id": id, "input": "", "output": ""}
+        dropped = {**empty, "dropped": True}
+        if entry is None:
+            return dropped if lst and lst.trimmed else empty
+        if entry["kind"] != "step":
+            return empty
+        if entry["input"] is None:
+            return dropped
         return {"id": id, "input": entry["input"], "output": entry["output"]}
 
     def epoch(self, key: str) -> int:
         lst = self._lists.get(key)
         return lst.epoch if lst else 0
-
-    def last_say(self, key: str) -> str:
-        lst = self._lists.get(key)
-        for entry in reversed(lst.entries.values()) if lst else ():
-            if entry["kind"] == "say":
-                return entry["text"]
-        return ""
 
 
 class SessionFeed:

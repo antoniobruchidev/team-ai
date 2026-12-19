@@ -330,7 +330,7 @@ class Follower:
     def read(self, session_id: str) -> list[dict]:
         if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
             return []
-        start = {"type": "transcript_start", "session_id": session_id}
+        start = {"type": "transcript_start"}
         frames = []
         if session_id != self._session:
             self._session = session_id

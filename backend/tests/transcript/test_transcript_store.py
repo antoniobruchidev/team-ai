@@ -1,7 +1,11 @@
+import gc
 import json
+import tracemalloc
+
+import pytest
 
 from app.store.bus import Bus
-from app.transcript.store import TranscriptStore
+from app.transcript.store import TranscriptStore, _size
 
 
 def store(**kw):
@@ -99,13 +103,8 @@ def test_frames_are_ready_to_send():
     assert q.get_nowait()["type"] == "start" and q.empty()
 
 
-def test_last_say():
-    s = store(); s.start("k"); assert s.last_say("k") == ""
-    s.put("k", [say("a", "one"), step("b"), say("c", "two")]); assert s.last_say("k") == "two"
-
-
 def test_surrogates_do_not_break_a_put():
-    s = store(max_bytes=100); s.start("k")
+    s = store(); s.start("k")
     s.put("k", [say("a", "x\ud800"), say("b")])
     assert [e["id"] for e in s.page("k")["entries"]] == ["a", "b"]
 
@@ -137,16 +136,61 @@ def test_the_byte_total_follows_replace_drop_and_trim():
     s = store(); s.start("k")
     s.put("k", [say("a", "x" * 100), step("b", output="o" * 50)])
     lst = s._lists["k"]
-    assert lst.total == sum(len(v.encode()) for e in lst.entries.values() for v in e.values() if isinstance(v, str))
+    assert lst.total == sum(map(_size, lst.entries.values()))
     s.put("k", [say("a", "y")]); s.put("k", [say("c")], drop_from="b")
-    expect = sum(len(v.encode()) for e in lst.entries.values() for v in e.values() if isinstance(v, str))
-    assert lst.total == expect
+    assert lst.total == sum(map(_size, lst.entries.values()))
+    s = store(max_bytes=8_000); s.start("k")
+    s.put("k", [step(str(i), output="o" * 1000) for i in range(30)])
+    lst = s._lists["k"]
+    assert lst.trimmed and 0 < lst.total == sum(map(_size, lst.entries.values())) <= 8_000
+
+
+def test_many_tiny_entries_reach_the_ceiling():
+    s = store(); s.start("k")
+    for at in range(0, 60_000, 2000):
+        s.put("k", [say(f"{i:06}", "") for i in range(at, at + 2000)])
+    page = s.page("k", limit=60_000)
+    assert 10_000 < len(page["entries"]) < 60_000 and page["trimmed"] and page["entries"][-1]["id"] == "059999"
+
+
+@pytest.mark.parametrize("make", [
+    lambda i: say(f"{i:06}", ""),
+    lambda i: {**say(f"{i:06}", ""), "kind": "question", "answer": ""},
+    lambda i: step(f"{i:06}", title=f"é{i}", input=f"→{i}", output=f"日{i}"),
+    lambda i: say(f"{i:06}", f"{i} \U0001f600" + "a" * 400),
+], ids=["empty", "question", "step", "wide text"])
+def test_the_counted_size_is_not_below_the_real_one(make):
+    n = 5_500  # just after the index grew, when it has the most room to spare
+    raw = json.dumps([make(i) for i in range(n)])
+    s = store(); s.start("k")
+    gc.collect()
+    tracemalloc.start()
+    try:
+        s.put("k", json.loads(raw))
+        gc.collect()
+        real = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    assert real <= s._lists["k"].total < 3 * real
 
 
 def test_under_the_ceiling_nothing_is_rescanned():
-    s = store(max_bytes=10_000); s.start("k")
+    s = store(max_bytes=30_000); s.start("k")
     s.put("k", [step(str(i), output="o" * 1000) for i in range(30)])
     lst = s._lists["k"]
-    assert lst.total <= 10_000 and not lst.trimmed
-    assert all(not lst.entries[i]["output"] for i in list(lst.entries)[:21])
+    assert lst.total <= 30_000 and not lst.trimmed
+    assert not lst.entries["0"]["output"] and lst.entries["29"]["output"]
     assert set(lst.detailed) == {i for i, e in lst.entries.items() if e["output"]}
+
+
+def test_a_step_says_when_its_details_were_dropped_for_memory():
+    s = store(max_bytes=20_000); s.start("k")
+    s.put("k", [step("a", output="o" * 4096), step("none")])
+    assert "dropped" not in s.step("k", "a") and "dropped" not in s.step("k", "none")
+    s.put("k", [step(str(i), output="o" * 4096) for i in range(5)])
+    assert s.step("k", "a") == {"id": "a", "input": "", "output": "", "dropped": True}
+    assert "dropped" not in s.step("k", "none") and "dropped" not in json.dumps(s.head("k"))
+    s.put("k", [step("a", output="again")])
+    assert s.step("k", "a") == {"id": "a", "input": "", "output": "again"}
+    s.put("k", [say(f"t{i}", "t" * 4000) for i in range(8)])
+    assert s.step("k", "a") == {"id": "a", "input": "", "output": "", "dropped": True}  # the whole entry went
