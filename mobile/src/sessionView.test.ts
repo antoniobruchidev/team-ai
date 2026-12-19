@@ -89,7 +89,7 @@ describe('followAfter', () => {
       scroll(600, 1080, 3900), grow(3900, 1081), scroll(0, 1100, 3900),
     );
     expect(out.every(([on]) => on)).toBe(true);
-    expect(out.map(([, toLatest]) => toLatest)).toEqual([false, true, false, false, true, false, true, false]);
+    expect(out.map(([, toLatest]) => toLatest)).toEqual([true, true, false, true, true, true, true, false]);
   });
   it('and when they come after, twice, or not at all', () => {
     const out = run(
@@ -99,16 +99,48 @@ describe('followAfter', () => {
       grow(3900, 1100), scroll(900, 1105, 3900),
     );
     expect(out.every(([on]) => on)).toBe(true);
-    expect(out.filter(([, toLatest]) => toLatest)).toHaveLength(3);
+    // The last one moved the list after it was sent back: it is sent back again.
+    expect(out.map(([, toLatest]) => toLatest)).toEqual([true, false, false, true, true, true]);
   });
   it('a late scroll event that first tells the new height is still the growth', () => {
-    expect(run(rest, grow(3300, 1000), scroll(300, 2000, 3300))).toEqual([[true, true], [true, false]]);
+    expect(run(rest, grow(3300, 1000), scroll(300, 2000, 3300))).toEqual([[true, true], [true, true]]);
+  });
+  // Android can run the scroll to the newest entry before the growth that asked for it is drawn: it does
+  // nothing, and the list then moves up to keep its place.
+  it.each([1, 3])('a list moved after it was sent back (growths: %d) ends at the newest entry, asked once for each', (growths) => {
+    let f = rest;
+    let asked = 0;
+    const tell = (e: ListEvent) => {
+      f = followAfter(f, e);
+      if (f.toLatest) asked += 1;
+      return f.toLatest;
+    };
+    let at = 1000;
+    for (let i = 1; i <= growths; i++) expect(tell(grow(3000 + 300 * i, (at += 5)))).toBe(true); // too early
+    asked = 0;
+    for (let i = 1; i <= growths; i++) {
+      const height = 3000 + 300 * i;
+      expect(tell(scroll(300, (at += 5), height))).toBe(true);
+      expect(tell(scroll(0, (at += 5), height))).toBe(false); // the answer asks for nothing more
+    }
+    expect(asked).toBe(growths);
+    expect(f).toMatchObject({ on: true, toLatest: false });
+  });
+  it('a scroll to the newest entry that changes nothing is not asked for over and over', () => {
+    expect(run(rest, grow(3300, 1000), scroll(300, 1005, 3300), scroll(300, 1010, 3300), scroll(300, 1015, 3300))).toEqual([
+      [true, true], [true, true], [true, false], [true, false],
+    ]);
+  });
+  it('a hand on the list is not overruled by a late move', () => {
+    expect(run(rest, scroll(40, 1000, 3300, true))).toEqual([[true, false]]);
   });
   it('the owner can scroll up again once the list has settled', () => {
     expect(run(rest, grow(3300, 1000), scroll(300, 1005, 3300), scroll(700, 1400, 3300)).at(-1)).toEqual([false, false]);
   });
   it('growth while away changes nothing', () => {
-    expect(run(reading, scroll(1200, 1000, 3300), grow(3300, 1001), grow(3600, 1500))).toEqual([[false, false], [false, false], [false, false]]);
+    expect(run(reading, scroll(1200, 1000, 3300), grow(3300, 1001), grow(3600, 1500), scroll(1500, 1505, 3600))).toEqual([
+      [false, false], [false, false], [false, false], [false, false],
+    ]);
   });
   it('a drag that ends close to the newest entry goes on following, with the next growth', () => {
     expect(run(rest, scroll(50, 1000, 3000, true), scroll(45, 1100, 3000, true), grow(3300, 1500))).toEqual([

@@ -66,10 +66,10 @@ export type ListEvent =
   | { type: 'latest'; at: number };
 
 /** Only the owner's scrolling ends following, with a finger or without (a screen reader sends no drag),
- * and only growth sends the list back to the newest entry. When the content grows, the list also moves by
- * itself to keep its place. Nothing marks that scroll, and it can be told before the new height, after
- * it, or never. So a scroll is the list's own when the growth was just now, or when it is the first to
- * tell a height that the content has not told yet, or told a moment ago. */
+ * and only growth, or the move it causes, sends the list back to the newest entry. When the content
+ * grows, the list also moves by itself to keep its place. Nothing marks that scroll, and it can be told
+ * before the new height, after it, or never. So a scroll is the list's own when the growth was just now,
+ * or when it is the first to tell a height that the content has not told yet, or told a moment ago. */
 export function followAfter(f: Following, e: ListEvent): Following {
   if (e.type === 'latest') return { ...f, on: true, toLatest: true, grownAt: e.at };
   if (e.type === 'content') {
@@ -81,7 +81,9 @@ export function followAfter(f: Following, e: ListEvent): Following {
   const grown = first && (e.height > f.contentHeight + 1 || e.at < f.grownAt + LATE_MOVE_MS);
   const own = !e.byHand && (grown || e.at < f.grownAt + OWN_MOVE_MS);
   const on = e.offset <= 1 || (own ? f.on : e.offset <= AWAY);
-  return { ...f, on, toLatest: false, scrolledHeight: e.height, grownAt: grown ? e.at : f.grownAt };
+  // The growth moved the list, maybe after it was sent back (Android): send it again. Once for a height.
+  const toLatest = own && grown && f.on && e.offset > 1;
+  return { ...f, on, toLatest, scrolledHeight: e.height, grownAt: grown ? e.at : f.grownAt };
 }
 
 /** The room the arrow under a scrolled area takes. */

@@ -193,9 +193,10 @@ describe('following the newest entry', () => {
   it('goes back to it after each of a burst of entries, without animation', () => {
     for (let i = 0; i < 3; i++) {
       height += 300;
-      scroll(300); // the list moved itself to keep its place
       measure();
       expect(scrollTo).toHaveBeenCalledTimes(1);
+      scroll(300); // the list moved itself to keep its place, after it was sent back
+      expect(scrollTo).toHaveBeenCalledTimes(2);
       expect(scrollTo).toHaveBeenLastCalledWith({ offset: 0, animated: false });
       scrollTo.mockClear();
     }
