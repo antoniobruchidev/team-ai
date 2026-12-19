@@ -1427,7 +1427,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcb3c08d-->
 - `terminalBridge.ts` — Terminal page message types, the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:0a9d3fb8-->
 - `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, refusal codes, close, input and background. <!--hash:8622ddc9-->
-- `terminalFeed.ts` — Terminal WebSocket owner: size and output to handlers, backoff reconnects, final codes ending the feed (sign-out to the gate), background pause. <!--hash:e5fa755f-->
+- `terminalFeed.ts` — The reconnecting WebSocket both feeds share (backoff, final codes to the gate, background pause) and the terminal feed on it: size and output to handlers. <!--hash:57023035-->
 - `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:7bad9add-->
 - `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:ba7351b5-->
 - `terminalSize.test.ts` — Tests which terminal sizes are accepted and refused. <!--hash:1b0455ac-->
@@ -1436,6 +1436,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `tickets.test.ts` — Tests the app ticket decisions: open list order, buttons per state, title, note limits and error text. <!--hash:c0c9ad87-->
 - `tickets.ts` — Ticket shapes and pure decisions for the app: open tickets newest first, the buttons, titles, return note check, error text. <!--hash:e9612671-->
+- `transcript.test.ts` — Tests applying conversation frames (replace, update, older pages, odd input), the rows of steps and their line. <!--hash:26d65a67-->
+- `transcript.ts` — Pure conversation list for the phone: checks and applies start, put and older frames, groups steps into rows and words their line. <!--hash:345f644b-->
+- `transcriptFeed.test.ts` — Tests the conversation feed with a fake socket: frames, sending, reconnects, final codes, background, close and an older TeamAI. <!--hash:0f4d20b4-->
+- `transcriptFeed.ts` — Conversation WebSocket on the terminal feed's reconnecting socket: parsed frames out, JSON requests in, code 0 when TeamAI lacks the path. <!--hash:ff7dbcf1-->
 - `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:1bbd34c7-->
 - `unlock.ts` — Holds the shell unlock: ensure with a reason, submit password, cancel, lapsed, lock, refusal sentences, sheet text; zustand store useUnlock. <!--hash:93c4bc2d-->
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->

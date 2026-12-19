@@ -1,0 +1,122 @@
+type StepState = 'running' | 'done' | 'failed' | 'refused';
+
+/** One thing in the conversation, as TeamAI sends it in a list; `at` is seconds since 1970. */
+export type Entry =
+  | { id: string; kind: 'owner' | 'event' | 'say' | 'note'; at: number; text: string }
+  | { id: string; kind: 'question'; at: number; text: string; /** `''` while the question is open. */ answer: string }
+  | { id: string; kind: 'step'; at: number; title: string; state: StepState };
+
+/** What the phone holds of one conversation. Once `loaded`, an unavailable one with epoch 0 is no
+ * conversation at all (stopped, or not begun yet), and one with any other epoch can't be read. */
+export interface Talk {
+  epoch: number;
+  available: boolean;
+  /** Oldest first, each id once. */
+  entries: Entry[];
+  /** TeamAI has entries older than these. */
+  more: boolean;
+  /** The oldest entries are gone from TeamAI too. */
+  trimmed: boolean;
+  /** A first page has arrived. */
+  loaded: boolean;
+}
+
+export const emptyTalk: Talk = { epoch: 0, available: false, entries: [], more: false, trimmed: false, loaded: false };
+
+const ID_MAX = 128;
+const STATES: readonly unknown[] = ['running', 'done', 'failed', 'refused'] satisfies StepState[];
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/** The entry with only its known fields, or null if it doesn't fit. */
+function readEntry(raw: unknown): Entry | null {
+  if (!isObject(raw)) return null;
+  const { id, kind, at, text, title, state, answer } = raw;
+  if (typeof id !== 'string' || id === '' || id.length > ID_MAX || typeof at !== 'number' || !Number.isFinite(at)) return null;
+  if (kind === 'step') {
+    return typeof title === 'string' && STATES.includes(state) ? { id, kind, at, title, state: state as StepState } : null;
+  }
+  if (typeof text !== 'string') return null;
+  if (kind === 'question') return typeof answer === 'string' ? { id, kind, at, text, answer } : null;
+  return kind === 'owner' || kind === 'event' || kind === 'say' || kind === 'note' ? { id, kind, at, text } : null;
+}
+
+/** The entries that fit, by id: the last one of an id counts, at the place of the first. */
+function readEntries(raw: unknown[]): Map<string, Entry> {
+  const found = new Map<string, Entry>();
+  for (const one of raw) {
+    const entry = readEntry(one);
+    if (entry) found.set(entry.id, entry);
+  }
+  return found;
+}
+
+/** Both come from `readEntry`, so the same kind has the same fields in the same order. */
+const same = (a: Entry, b: Entry) => JSON.stringify(a) === JSON.stringify(b);
+
+function put(talk: Talk, news: Map<string, Entry>): Talk {
+  let changed = false;
+  const entries = talk.entries.map((old) => {
+    const entry = news.get(old.id);
+    if (!entry) return old;
+    news.delete(old.id);
+    if (same(old, entry)) return old;
+    changed = true;
+    return entry;
+  });
+  return changed || news.size > 0 ? { ...talk, entries: [...entries, ...news.values()] } : talk;
+}
+
+function older(talk: Talk, page: Map<string, Entry>, more: boolean, trimmed: boolean): Talk {
+  for (const entry of talk.entries) page.delete(entry.id);
+  if (page.size === 0 && more === talk.more && trimmed === talk.trimmed) return talk;
+  return { ...talk, entries: page.size > 0 ? [...page.values(), ...talk.entries] : talk.entries, more, trimmed };
+}
+
+/** The conversation after one frame of the socket; the same object when the frame changes nothing. A
+ * `start` always gives a new one, and ends an older page under way: TeamAI may never answer it. */
+export function applyFrame(talk: Talk, frame: unknown): Talk {
+  if (!isObject(frame)) return talk;
+  const { type, epoch, available, entries, more, trimmed, before } = frame;
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 0 || !Array.isArray(entries)) return talk;
+  const current = talk.loaded && talk.available && epoch === talk.epoch;
+  if (type === 'put') return current ? put(talk, readEntries(entries)) : talk;
+  if (typeof more !== 'boolean' || typeof trimmed !== 'boolean') return talk;
+  if (type === 'start' && typeof available === 'boolean') {
+    return { epoch, available, entries: [...readEntries(entries).values()], more, trimmed, loaded: true };
+  }
+  // An answer about an entry that is no longer the oldest would leave a gap.
+  if (type === 'older' && current && typeof before === 'string' && before === talk.entries[0]?.id) {
+    return older(talk, readEntries(entries), more, trimmed);
+  }
+  return talk;
+}
+
+export type Row =
+  | { type: 'entry'; key: string; entry: Entry }
+  | { type: 'steps'; key: string; steps: Entry[]; /** How many failed or were refused. */ failed: number };
+
+/** The rows on the screen, oldest first: steps with nothing between them share one, keyed by its first step. */
+export function rowsOf(entries: Entry[]): Row[] {
+  const rows: Row[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== 'step') {
+      rows.push({ type: 'entry', key: entry.id, entry });
+      continue;
+    }
+    let row = rows[rows.length - 1];
+    if (row?.type !== 'steps') {
+      row = { type: 'steps', key: entry.id, steps: [], failed: 0 };
+      rows.push(row);
+    }
+    row.steps.push(entry);
+    if (entry.state === 'failed' || entry.state === 'refused') row.failed += 1;
+  }
+  return rows;
+}
+
+/** The one line for a row of steps: the only step's title, or a count and the titles. */
+export function stepsLine(steps: Entry[]): string {
+  const titles = steps.map((step) => (step.kind === 'step' ? step.title : '')).join(', ');
+  return steps.length === 1 ? titles : `${steps.length} steps: ${titles}`;
+}

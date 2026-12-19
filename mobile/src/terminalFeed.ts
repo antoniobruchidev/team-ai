@@ -44,9 +44,22 @@ type SocketCtor = new (
 
 const awake = () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
 
-/** Opens the terminal socket and keeps it open: reconnects with backoff after a drop, closes while the
- * app is in the background and reopens on return. Every socket after the first starts with `onReset`. */
-export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
+type SocketHooks = {
+  /** A socket reached open; `again` when an earlier one had too. */
+  onOpen?(again: boolean): void;
+  onMessage(data: unknown): void;
+  /** Asked at each close that is not final: true ends it with code 0 instead of trying again. */
+  givesUp?(): boolean;
+  /** Closed for good: a final code, or 0. */
+  onClosed(code: number): void;
+};
+
+/** Opens a socket of the backend and keeps it open: reconnects with backoff after a drop, closes while
+ * the app is in the background and reopens on return. `send` writes only while the socket is open. */
+export function keepOpen(
+  target: { path: string; unlock?: boolean },
+  hooks: SocketHooks,
+): { close(): void; send(data: string | Uint8Array): void } {
   let ws: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
@@ -66,13 +79,13 @@ export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
     s.close();
   };
 
-  /** Ends the feed for good; `cause` is what sends the app back through the gate, if anything. */
+  /** Ends it for good; `cause` is what sends the app back through the gate, if anything. */
   const end = (code: number, cause: unknown) => {
     done = true;
     cancelRetry();
     drop();
     sub.remove();
-    handlers.onClosed(code);
+    hooks.onClosed(code);
     if (cause !== undefined) reportFailure(cause);
   };
 
@@ -92,30 +105,24 @@ export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
     ws = s;
     let heard = false;
     s.onopen = () => {
-      if (opened++ > 0) handlers.onReset();
+      hooks.onOpen?.(opened++ > 0);
     };
     s.onmessage = (e: MessageEvent) => {
       if (!heard) {
         heard = true;
         attempt = 0; // a socket that talks resets the backoff
       }
-      if (typeof e.data === 'string') {
-        let size: unknown;
-        try {
-          size = (JSON.parse(e.data) as { size?: unknown }).size;
-        } catch {
-          return;
-        }
-        if (Array.isArray(size) && size.length === 2 && validSize(size[0], size[1])) handlers.onSize(size[0], size[1]);
-      } else if (e.data instanceof ArrayBuffer) {
-        handlers.onData(new Uint8Array(e.data));
-      }
+      hooks.onMessage(e.data);
     };
     s.onclose = (e: CloseEvent) => {
       ws = null;
       if (done) return;
       if (FINAL_CODES.includes(e.code)) {
         end(e.code, GATE_ERRORS[e.code]);
+        return;
+      }
+      if (hooks.givesUp?.()) {
+        end(0, undefined);
         return;
       }
       const wait = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
@@ -146,9 +153,38 @@ export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
       drop();
       sub.remove();
     },
+    send(data) {
+      if (ws && ws.readyState === 1) ws.send(data);
+    },
+  };
+}
+
+/** Opens the terminal socket and keeps it open. Every socket after the first starts with `onReset`. */
+export function connect(target: FeedTarget, handlers: FeedHandlers): Feed {
+  const socket = keepOpen(target, {
+    onOpen(again) {
+      if (again) handlers.onReset();
+    },
+    onMessage(data) {
+      if (typeof data === 'string') {
+        let size: unknown;
+        try {
+          size = (JSON.parse(data) as { size?: unknown }).size;
+        } catch {
+          return;
+        }
+        if (Array.isArray(size) && size.length === 2 && validSize(size[0], size[1])) handlers.onSize(size[0], size[1]);
+      } else if (data instanceof ArrayBuffer) {
+        handlers.onData(new Uint8Array(data));
+      }
+    },
+    onClosed: (code) => handlers.onClosed(code),
+  });
+  return {
+    close: socket.close,
     send(bytes: Uint8Array) {
       const input = typeof target.input === 'function' ? target.input() : target.input;
-      if (input && ws && ws.readyState === 1) ws.send(bytes);
+      if (input) socket.send(bytes);
     },
   };
 }
