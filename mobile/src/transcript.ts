@@ -122,7 +122,7 @@ export function applyFrame(talk: Talk, frame: unknown): Talk {
 
 export type Row =
   | { type: 'entry'; key: string; entry: Entry }
-  | { type: 'steps'; key: string; steps: Entry[]; /** How many failed or were refused. */ failed: number };
+  | { type: 'steps'; key: string; steps: Entry[] };
 
 /** The rows on the screen, oldest first: steps with nothing between them share one, keyed by its first step. */
 export function rowsOf(entries: Entry[]): Row[] {
@@ -134,11 +134,10 @@ export function rowsOf(entries: Entry[]): Row[] {
     }
     let row = rows[rows.length - 1];
     if (row?.type !== 'steps') {
-      row = { type: 'steps', key: entry.id, steps: [], failed: 0 };
+      row = { type: 'steps', key: entry.id, steps: [] };
       rows.push(row);
     }
     row.steps.push(entry);
-    if (entry.state === 'failed' || entry.state === 'refused') row.failed += 1;
   }
   return rows;
 }
@@ -149,4 +148,13 @@ const NAMED = 20;
 export function stepsLine(steps: Entry[]): string {
   const titles = steps.slice(0, NAMED).map((step) => (step.kind === 'step' ? step.title : '')).join(', ');
   return steps.length === 1 ? titles : `${steps.length} steps: ${titles}${steps.length > NAMED ? '…' : ''}`;
+}
+
+/** What stands in red after a row of steps: how many failed and how many were refused, or ''. */
+export function troubleLine(steps: Entry[]): string {
+  const said = (['failed', 'refused'] as const).flatMap((state) => {
+    const n = steps.filter((step) => step.kind === 'step' && step.state === state).length;
+    return n > 0 ? [`${n} ${state}`] : [];
+  });
+  return said.length > 0 ? `(${said.join(', ')})` : '';
 }

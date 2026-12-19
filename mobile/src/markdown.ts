@@ -162,10 +162,10 @@ export const CUT_LINE = '… cut here; the rest is on the desktop';
 export const isCut = (text: string): boolean => text.length > MAX_TEXT;
 
 /** The tokens of `text` as native-friendly blocks. Untrusted text: pure, and it never produces an
- * address to load or a handler to run. Text past `MAX_TEXT` is cut and a last line says so. */
-export function blocks(text: string): Block[] {
-  const cut = isCut(text);
-  const out = walk(md.parse(cut ? text.slice(0, MAX_TEXT) : text, {}), 0)[0];
+ * address to load or a handler to run. Text past `max` is cut and a last line says so. */
+export function blocks(text: string, max = MAX_TEXT): Block[] {
+  const cut = text.length > max;
+  const out = walk(md.parse(cut ? text.slice(0, max) : text, {}), 0)[0];
   if (cut) out.push({ type: 'paragraph', spans: [{ text: CUT_LINE, italic: true }] });
   return out;
 }

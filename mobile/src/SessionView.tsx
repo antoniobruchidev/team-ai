@@ -35,6 +35,11 @@ type Props = {
   onClosed: (code: number) => void;
 };
 
+const TOO_OLD = 'Update TeamAI on your computer to see the conversation here.';
+const UNREADABLE = "This agent's conversation can't be read, so here is its terminal.";
+/** Its socket ended for another reason. */
+const UNAVAILABLE = "The conversation can't be shown here, so this is the terminal";
+
 /** A running agent's session, for the Operator's pane and Super's: its conversation over its live
  * terminal, the button between the two, and a button per choice of a menu. The terminal is never hidden
  * or resized while it is covered, as menus are read off its screen; neither layer is ever remounted by
@@ -60,9 +65,13 @@ export function SessionView(props: Props) {
     onClosed.current(code);
   };
 
+  const terminalUp = useRef(false);
+  const [tooOldIn, setTooOldIn] = useState(-1); // the session that found TeamAI without conversations
   useEffect(
     () =>
       conversation.connect({ path: transcriptPath, unlock }, (code) => {
+        // The terminal's socket works and this one never did, so it isn't the connection.
+        if (code === 0 && terminalUp.current && !conversation.store.getState().talk.loaded) setTooOldIn(session);
         if (code === 4423) closed(code); // any other end is the conversation's alone: the terminal shows
       }),
     [conversation, transcriptPath, unlock, session],
@@ -70,6 +79,8 @@ export function SessionView(props: Props) {
 
   const late = useLate(ready === 'unknown' || ready === 'none');
   const { layer, unavailable, canSwitch } = layerOf({ view, readiness: ready, late });
+  const live = useStore(conversation.store, (c) => c.ended === null);
+  const why = tooOldIn === session ? TOO_OLD : live ? UNREADABLE : UNAVAILABLE;
   const terminal = layer === 'terminal';
   const show = (next: typeof view) => useUi.getState().setView(target.kind, next);
 
@@ -93,6 +104,7 @@ export function SessionView(props: Props) {
           onScreen={props.onScreen}
           onClosed={closed}
           onUp={(up) => {
+            terminalUp.current = up;
             setUpSince(up ? Date.now() : null);
             props.onUp(up);
           }}
@@ -101,7 +113,7 @@ export function SessionView(props: Props) {
       <View style={styles.front} pointerEvents="box-none">
         {unavailable && (
           <Text style={styles.unavailable} onLayout={(e) => setLineHeight(e.nativeEvent.layout.height)}>
-            The conversation can't be shown here, so this is the terminal
+            {why}
           </Text>
         )}
         {/* Unseen but laid out under the terminal's view, so its scroll place is kept. */}

@@ -1,4 +1,4 @@
-import { applyFrame, emptyTalk, rowsOf, stepsLine, type Entry, type Talk } from './transcript';
+import { applyFrame, emptyTalk, rowsOf, stepsLine, troubleLine, type Entry, type Talk } from './transcript';
 
 const step = (id: string, title: string, state = 'done') => ({ id, kind: 'step', at: 1, title, state }) as Entry;
 const say = (id: string, text = id) => ({ id, kind: 'say', at: 1, text }) as Entry;
@@ -21,16 +21,20 @@ describe('rowsOf', () => {
   test('a row of steps keeps its key while it grows', () => {
     expect(rowsOf([step('b', 'x')])[0]!.key).toBe(rowsOf([step('b', 'x'), step('c', 'y')])[0]!.key);
   });
-  test('failed counts the failed and the refused', () => {
-    const [row] = rowsOf([step('a', 'x', 'failed'), step('b', 'x'), step('c', 'x', 'refused'), step('d', 'x', 'running')]);
-    expect(row).toMatchObject({ type: 'steps', failed: 2 });
-  });
   test('no entries, no rows', () => expect(rowsOf([])).toEqual([]));
 });
 
 test('the line counts, then names', () => {
   expect(stepsLine([step('a', 'Read config.py')])).toBe('Read config.py');
   expect(stepsLine([step('a', 'Read a'), step('b', 'Ran: t'), step('c', 'Read c')])).toBe('3 steps: Read a, Ran: t, Read c');
+});
+
+test('what went wrong is counted apart: failed, refused, or both', () => {
+  const [ok, running, failed, refused] = ['done', 'running', 'failed', 'refused'].map((state) => step(state, 'x', state));
+  expect(troubleLine([ok!, running!])).toBe('');
+  expect(troubleLine([refused!])).toBe('(1 refused)');
+  expect(troubleLine([failed!, ok!, failed!])).toBe('(2 failed)');
+  expect(troubleLine([refused!, failed!, running!])).toBe('(1 failed, 1 refused)');
 });
 
 test('the line names 20 steps at most, and still counts them all', () => {

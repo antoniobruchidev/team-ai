@@ -56,6 +56,8 @@ const button = (label: string) =>
   renderer.root.findAll((n: ReactTestInstance) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function')[0];
 const has = (text: string) => renderer.root.findAll((n: ReactTestInstance) => n.props.children === text).length > 0;
 const LINE = "The conversation can't be shown here, so this is the terminal";
+const TOO_OLD = 'Update TeamAI on your computer to see the conversation here.';
+const UNREADABLE = "This agent's conversation can't be read, so here is its terminal.";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -117,6 +119,86 @@ it('a lapsed unlock is told once, whichever sockets say so; a refused conversati
     mockTerminal.props.onClosed(4423);
   });
   expect(onClosed.mock.calls).toEqual([[4423]]);
+});
+
+describe('the line says why there is no conversation', () => {
+  const lines = () => [LINE, TOO_OLD, UNREADABLE].filter(has);
+  const giveUp = () => act(() => feeds[feeds.length - 1]!.onClosed(0));
+  it('a TeamAI that shows the terminal but never had a conversation is too old', () => {
+    act(() => mockTerminal.props.onUp(true));
+    giveUp();
+    expect(lines()).toEqual([TOO_OLD]);
+    act(() => mockTerminal.props.onUp(false));
+    expect(lines()).toEqual([TOO_OLD]);
+    update({ session: 1 });
+    expect(lines()).toEqual([]);
+  });
+  it('a list that says it is broken cannot be read', () => {
+    act(() => mockTerminal.props.onUp(true));
+    frame(start([], { epoch: 3, available: false }));
+    expect(lines()).toEqual([UNREADABLE]);
+  });
+  it('a lost connection never says to update: not while the terminal is down too', () => {
+    act(() => jest.advanceTimersByTime(10_000));
+    expect(lines()).toEqual([]);
+    giveUp();
+    act(() => mockTerminal.props.onUp(true));
+    expect(lines()).toEqual([LINE]);
+  });
+  it('nor once a conversation was read, whatever came of it', () => {
+    act(() => mockTerminal.props.onUp(true));
+    frame(start([say('hello')]));
+    update({ session: 1 });
+    act(() => mockTerminal.props.onUp(true));
+    giveUp();
+    expect(lines()).toEqual([LINE]);
+  });
+});
+
+it('a very long text is cut, and a tap shows all of it', () => {
+  const shown = (text: string) => renderer.root.findAll((n) => n.props.children === text || n.props.text === text).length > 0;
+  const kinds = [
+    ['say', 20_000],
+    ['owner', 20_000],
+    ['question', 20_000],
+    ['event', 1_000],
+    ['note', 1_000],
+  ] as const;
+  for (const [kind, limit] of kinds) {
+    const of = (text: string, over: object = {}) => start([{ id: 'x', kind, at: 1, text, answer: '', ...over }], { epoch: limit + kind.length });
+    const fits = 'a'.repeat(limit);
+    frame(of(fits));
+    expect(shown(fits)).toBe(true);
+    expect(button('Show all')).toBeUndefined();
+    const long = `${fits} and the end`;
+    frame(of(long));
+    expect(shown(long)).toBe(false);
+    expect(shown(`${fits}…`)).toBe(true);
+    act(() => button('Show all')!.props.onPress());
+    expect(shown(long)).toBe(true);
+    act(() => button('Show less')!.props.onPress());
+    expect(shown(long)).toBe(false);
+    frame(start([]));
+  }
+  const answer = `${'b'.repeat(20_000)} and the end`;
+  frame(start([{ id: 'x', kind: 'question', at: 1, text: 'Which?', answer }], { epoch: 9 }));
+  expect(shown(answer)).toBe(false);
+  act(() => button('Show all')!.props.onPress());
+  expect(shown(answer)).toBe(true);
+});
+
+it('a refused step on its own says so', () => {
+  frame(start([{ id: 's', kind: 'step', at: 1, title: 'Ran: ls', state: 'refused' }]));
+  expect(has('(1 refused)')).toBe(true);
+});
+
+it('a step says whether it never had details or they are no longer kept', () => {
+  frame(start([{ id: 's', kind: 'step', at: 1, title: 'Ran: ls', state: 'done' }]));
+  act(() => button('Ran: ls')!.props.onPress());
+  frame({ type: 'step', epoch: 1, id: 's', input: '', output: '' });
+  expect(has('No details')).toBe(true);
+  frame({ type: 'step', epoch: 1, id: 's', input: '', output: '', dropped: true });
+  expect(has('Details no longer kept')).toBe(true);
 });
 
 it('an agent without a conversation yet: says so first, then shows the terminal, then the conversation', () => {

@@ -13,8 +13,9 @@ export interface Conversation {
   starts: number;
   /** The entry whose older page is under way, or brought nothing. */
   olderAsked: string | null;
-  details: ReadonlyMap<string, { input: string; output: string }>;
-  /** `row:<key>` for a list of steps, `step:<id>` for a step's details. */
+  /** `dropped`: TeamAI no longer keeps them. */
+  details: ReadonlyMap<string, { input: string; output: string; dropped: boolean }>;
+  /** `row:<key>` for a list of steps, `step:<id>` for a step's details, `text:<id>` for all of a long text. */
   open: ReadonlySet<string>;
   /** The code the feed ended with for good, or null. */
   ended: number | null;
@@ -33,6 +34,7 @@ const nothing: Conversation = {
 
 export const rowOpen = (key: string) => `row:${key}`;
 export const stepOpen = (id: string) => `step:${id}`;
+export const textOpen = (id: string) => `text:${id}`;
 
 function sameRow(a: Row, b: Row): boolean {
   if (a.type === 'entry') return b.type === 'entry' && a.entry === b.entry;
@@ -62,11 +64,11 @@ function withTalk(c: Conversation, talk: Talk): Conversation {
 /** The state after one frame of the socket; the same object when the frame changes nothing. */
 function afterFrame(c: Conversation, frame: unknown): Conversation {
   if (typeof frame !== 'object' || frame === null) return c;
-  const { type, epoch, id, input, output, before } = frame as Record<string, unknown>;
+  const { type, epoch, id, input, output, dropped, before } = frame as Record<string, unknown>;
   if (type === 'step') {
     if (!c.talk.available || epoch !== c.talk.epoch) return c;
     if (typeof id !== 'string' || typeof input !== 'string' || typeof output !== 'string') return c;
-    return { ...c, details: new Map(c.details).set(id, { input, output }) };
+    return { ...c, details: new Map(c.details).set(id, { input, output, dropped: dropped === true }) };
   }
   const talk = applyFrame(c.talk, frame);
   if (talk === c.talk) return c;
@@ -142,6 +144,7 @@ export function createConversation() {
       toggle(rowOpen(row.key), ...lone);
     },
     toggleStep: (id: string) => toggle(stepOpen(id)),
+    toggleText: (id: string) => toggle(textOpen(id)),
   };
 }
 

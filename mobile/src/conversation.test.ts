@@ -119,7 +119,9 @@ describe('opened steps', () => {
     t.c.askDetails('s1');
     expect(t.sent).toEqual([{ step: 's1', epoch: 1 }]);
     t.frame({ type: 'step', epoch: 1, id: 's1', input: 'in', output: 'out' });
-    expect(t.get().details.get('s1')).toEqual({ input: 'in', output: 'out' });
+    expect(t.get().details.get('s1')).toEqual({ input: 'in', output: 'out', dropped: false });
+    t.frame({ type: 'step', epoch: 1, id: 's1', input: '', output: '', dropped: true });
+    expect(t.get().details.get('s1')).toEqual({ input: '', output: '', dropped: true });
   });
   it('drops an answer of another conversation, or of an odd shape', () => {
     const t = setup();

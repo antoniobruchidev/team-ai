@@ -2,13 +2,13 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useStore } from 'zustand';
-import { rowOpen, stepOpen, type ConversationHandle } from '@/conversation';
-import { clip } from '@/markdown';
+import { rowOpen, stepOpen, textOpen, type ConversationHandle } from '@/conversation';
+import { MAX_TEXT } from '@/markdown';
 import { Markdown } from '@/Markdown';
 import { MONO } from '@/mono';
 import { followAfter, followStart, nearTop, type ListEvent } from '@/sessionView';
 import { colors } from '@/theme';
-import { stepsLine, type Entry, type Row } from '@/transcript';
+import { stepsLine, troubleLine, type Entry, type Row } from '@/transcript';
 
 /** The list draws new rows in batches: their height is judged once it had time to. */
 const SETTLE_MS = 150;
@@ -145,55 +145,61 @@ function Top({ conversation }: { conversation: ConversationHandle }) {
   return <View style={styles.top}>{!!text && <Text style={styles.small}>{text}</Text>}</View>;
 }
 
+/** A longer event or note is cut. Every other text is at `MAX_TEXT`, which no ordinary reply reaches. */
+const MAX_SMALL = 1000;
+
 const RowView = memo(function RowView({ row, conversation }: { row: Row; conversation: ConversationHandle }) {
   if (row.type === 'steps') return <Steps row={row} conversation={conversation} />;
-  const { entry } = row;
-  switch (entry.kind) {
-    case 'say':
-      return (
-        <View style={styles.row}>
-          <Markdown text={entry.text} />
-        </View>
-      );
-    case 'owner':
-      return (
-        <View style={[styles.row, styles.bubble]}>
-          <Text selectable style={styles.text}>
-            {clip(entry.text)}
-          </Text>
-        </View>
-      );
-    case 'question':
-      return (
-        <View style={[styles.row, styles.question]}>
-          <Text selectable style={styles.text}>
-            {clip(entry.text)}
-          </Text>
-          {!!entry.answer && (
-            <Text selectable style={[styles.text, styles.answer]}>
-              {clip(entry.answer)}
-            </Text>
-          )}
-        </View>
-      );
-    case 'event':
-    case 'note':
-      return <Text style={[styles.row, styles.small]}>{entry.text}</Text>;
-    default:
-      return null; // a step is never a row of its own
-  }
+  return <Message entry={row.entry} conversation={conversation} />;
 });
+
+/** Anything but a step. One with a very long text shows its start, and a tap shows all of it. */
+function Message({ entry, conversation }: { entry: Entry; conversation: ConversationHandle }) {
+  const whole = useStore(conversation.store, (c) => c.open.has(textOpen(entry.id)));
+  if (entry.kind === 'step') return null; // never a row of its own
+  const { kind, text } = entry;
+  const answer = kind === 'question' ? entry.answer : '';
+  const small = kind === 'event' || kind === 'note';
+  const max = small ? MAX_SMALL : MAX_TEXT;
+  const shown = (t: string) => (whole || t.length <= max ? t : `${t.slice(0, max)}…`);
+  return (
+    <View style={[styles.row, kind === 'owner' && styles.bubble, kind === 'question' && styles.question]}>
+      {kind === 'say' ? (
+        <Markdown text={shown(text)} whole={text.length > max} />
+      ) : (
+        <Text selectable={!small} style={small ? styles.small : styles.text}>
+          {shown(text)}
+        </Text>
+      )}
+      {!!answer && (
+        <Text selectable style={[styles.text, styles.answer]}>
+          {shown(answer)}
+        </Text>
+      )}
+      {(text.length > max || answer.length > max) && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={whole ? 'Show less' : 'Show all'}
+          onPress={() => conversation.toggleText(entry.id)}
+          style={styles.more}
+        >
+          <Text style={styles.moreText}>{whole ? 'Show less' : 'Show all'}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
 
 function Steps({ row, conversation }: { row: Extract<Row, { type: 'steps' }>; conversation: ConversationHandle }) {
   const open = useStore(conversation.store, (c) => c.open.has(rowOpen(row.key)));
   const line = stepsLine(row.steps);
-  const failed = row.failed > 0 ? `(${row.failed} failed)` : '';
+  const trouble = troubleLine(row.steps);
   const lone = row.steps.length === 1;
   return (
     <View style={styles.steps}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={failed ? `${line} ${failed}` : line}
+        accessibilityLabel={trouble ? `${line} ${trouble}` : line}
         accessibilityState={{ expanded: open }}
         onPress={() => conversation.toggleRow(row)}
         style={styles.line}
@@ -202,7 +208,7 @@ function Steps({ row, conversation }: { row: Extract<Row, { type: 'steps' }>; co
         <Text numberOfLines={1} style={styles.lineText}>
           {line}
         </Text>
-        {!!failed && <Text style={styles.failed}>{failed}</Text>}
+        {!!trouble && <Text style={styles.failed}>{trouble}</Text>}
       </Pressable>
       {open && (
         <View style={styles.listed}>
@@ -253,6 +259,7 @@ function Details({ step, conversation }: { step: Entry; conversation: Conversati
   const state = step.kind === 'step' ? step.state : '';
   useEffect(() => conversation.askDetails(step.id), [conversation, step.id, state, starts]);
   if (!details) return <Text style={styles.hint}>Loading…</Text>;
+  if (details.dropped) return <Text style={styles.hint}>Details no longer kept</Text>;
   if (!details.input && !details.output) return <Text style={styles.hint}>No details</Text>;
   return (
     <View style={styles.details}>
@@ -293,6 +300,8 @@ const styles = StyleSheet.create({
   small: { color: colors.muted, fontSize: 12, lineHeight: 17, textAlign: 'center' },
   question: { gap: 6, paddingLeft: 10, borderLeftWidth: 3, borderLeftColor: colors.accent },
   answer: { color: colors.accent },
+  more: { minHeight: 44, justifyContent: 'center' },
+  moreText: { color: colors.accent, fontSize: 14 },
   steps: { marginVertical: 2 },
   line: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
   lineText: { flexShrink: 1, color: colors.muted, fontSize: 14 },
