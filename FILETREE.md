@@ -1369,7 +1369,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/scripts/
 
-- `build-terminal-html.mjs` — Bundles the terminal page and xterm with esbuild into one offline HTML string in src/terminalHtml.ts, with a source hash. <!--hash:5d1e82be-->
+- `build-terminal-html.mjs` — Bundles the terminal page and xterm with esbuild into one offline HTML string in src/terminalHtml.ts, with a source hash. <!--hash:248dc926-->
 
 ## mobile/src/
 
@@ -1378,9 +1378,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:fca8e529-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:3adc5037-->
 - `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, and the fallbacks, state line, menu question and step details. <!--hash:48cfcba5-->
-- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:01c0f8b7-->
+- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:f2747f67-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, unlock button, conversation and terminal. <!--hash:4e0c71f6-->
-- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:2d6de4ef-->
+- `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:729dced6-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:d98e1370-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
 - `WaitCard.tsx` — Full-screen card over the main screen's panes for the oldest waiting node: text, JSON, yes/no, Picker and Display answers, and Aside. <!--hash:88e69b4d-->
@@ -1408,8 +1408,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `linkIntent.ts` — Pure rule for links from outside the app: home screen on a cold start, ignored while running, so no link opens a screen. <!--hash:691fbfc2-->
 - `markdown.test.ts` — Tests that markdown blocks keep scripts as text, load no images, make no links tappable and survive huge input. <!--hash:fbffd526-->
 - `markdown.ts` — Turns untrusted markdown into native-friendly blocks; no HTML, no images loaded, links never tappable. <!--hash:67d04f9f-->
-- `menu.test.ts` — Tests menu parsing (permission prompts, wrapped labels, prose and old menus ignored) and the question above a menu: whole, or null when not understood. <!--hash:8f6ea036-->
-- `menu.ts` — Reads a numbered selection menu off the bottom of a terminal screen, and the whole question in its own block above the choices (or null), from the layout only. <!--hash:4cf414d5-->
+- `menu.test.ts` — Tests menu parsing (permission prompts, wrapped labels, prose and old menus ignored) and the question above a menu: whole, or null when not understood. <!--hash:5c2740f9-->
+- `menu.ts` — Reads a numbered selection menu off the bottom of a terminal screen, and the whole question in its own block above the choices (or null), from the layout only. <!--hash:c4cf672f-->
 - `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, the buttons' key, reconnect detection and where a menu key is posted. <!--hash:2a157837-->
@@ -1433,12 +1433,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
 - `superPane.test.ts` — Tests for the super pane decisions. <!--hash:ac186352-->
 - `superPane.ts` — Pure decisions of the super pane: which view, dogs label and switch, voice target, error line. <!--hash:13151ba6-->
-- `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcb3c08d-->
-- `terminalBridge.ts` — Terminal page message types, the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:0a9d3fb8-->
+- `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:6f3f25b9-->
+- `terminalBridge.ts` — Terminal page message types (a screen's rows, and which are wrapped), the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:5f99ac7e-->
 - `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, up and down, refusal codes, close, input and background. <!--hash:6f334142-->
 - `terminalFeed.ts` — The reconnecting WebSocket both feeds share (backoff, final codes to the gate, background pause) and the terminal feed on it: size, output, up and down to handlers. <!--hash:9dd4b206-->
-- `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:7bad9add-->
-- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:ba7351b5-->
+- `terminalHtml.test.ts` — Tests the generated terminal page is current with its sources and loads nothing from the network. <!--hash:ecaa1eab-->
+- `terminalHtml.ts` — Generated terminal page HTML and its source hash; rebuild with npm run build:terminal, never edit. <!--hash:c5779c82-->
+- `terminalRows.test.ts` — Tests with the real xterm that a resized or replayed permission prompt never gives part of its question. <!--hash:507010a0-->
+- `terminalRows.ts` — Reads xterm's live screen for the app: the rows as text, and which of them the terminal wrapped. <!--hash:d53a842f-->
 - `terminalSize.test.ts` — Tests which terminal sizes are accepted and refused. <!--hash:1b0455ac-->
 - `terminalSize.ts` — Checks a terminal size is whole columns and rows from 1 to 1000; shared by the feed and the terminal page. <!--hash:296b92bd-->
 - `theme.test.ts` — Checks the three super-operator state colours are distinct. <!--hash:daf16cd7-->
@@ -1454,8 +1456,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `unlockToken.test.ts` — Tests for the in-memory unlock holder. <!--hash:044cbc1f-->
 - `unlockToken.ts` — Holds the shell unlock in memory only and notifies listeners when it changes. <!--hash:a01843eb-->
 - `usePush.ts` — Registers the Expo push token, sets the handler and Android channel, opens the card on a tap, per-workflow notify switch. <!--hash:c7033a53-->
-- `useScreenMenu.test.ts` — Tests the screen menu hook: when the screen counts as changed, and the question given with its menu. <!--hash:cb20c9ce-->
-- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen: the choices to offer as buttons (an answered one is hidden briefly), what they ask, and when the screen last changed; shared by the Operator and Super panes. <!--hash:7562d4e2-->
+- `useScreenMenu.test.ts` — Tests the screen menu hook: when the screen counts as changed, and the question given with its menu. <!--hash:c3e69671-->
+- `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen: the choices to offer as buttons (an answered one is hidden briefly), what they ask, and when the screen last changed; shared by the Operator and Super panes. <!--hash:ce6eb282-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
 - `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->
@@ -1510,7 +1512,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/terminal-web/
 
-- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows. <!--hash:220c7bca-->
+- `terminal.ts` — The app's terminal page: read-only xterm at the server's size, font scaled to the width, takes base64 output, posts the visible rows and which are wrapped. <!--hash:bca5a28d-->
 
 ## scripts/
 

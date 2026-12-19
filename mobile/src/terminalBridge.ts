@@ -8,8 +8,9 @@ export type ToPage =
   | { type: 'data'; data: string } // base64
   | { type: 'reset' };
 
-/** Page -> app, through window.ReactNativeWebView.postMessage. */
-export type FromPage = { type: 'ready' } | { type: 'screen'; lines: string[] };
+/** Page -> app, through window.ReactNativeWebView.postMessage. `wrapped`: see liveScreen in
+ * terminalRows.ts; missing means none. */
+export type FromPage = { type: 'ready' } | { type: 'screen'; lines: string[]; wrapped?: number[] };
 
 export type FrameScheduler = { request(cb: () => void): number; cancel(id: number): void };
 
@@ -72,10 +73,12 @@ export function parsePageMessage(data: string): FromPage | null {
     return null;
   }
   if (!msg || typeof msg !== 'object') return null;
-  const m = msg as { type?: unknown; lines?: unknown };
+  const m = msg as { type?: unknown; lines?: unknown; wrapped?: unknown };
   if (m.type === 'ready') return { type: 'ready' };
   if (m.type === 'screen' && Array.isArray(m.lines) && m.lines.every((l) => typeof l === 'string')) {
-    return { type: 'screen', lines: m.lines };
+    if (m.wrapped === undefined) return { type: 'screen', lines: m.lines };
+    if (!Array.isArray(m.wrapped) || !m.wrapped.every((n) => Number.isInteger(n))) return null;
+    return { type: 'screen', lines: m.lines, wrapped: m.wrapped };
   }
   return null;
 }

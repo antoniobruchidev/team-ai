@@ -49,35 +49,53 @@ const EDGE = /^─+$/;
 const INNER_RULE = /^[╌╍┄┅┈┉]+$/;
 const NO_WIDTH = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f]/g; // combining marks, joiners, variation selectors
 
+const columns = (row: string): number => [...row.trimEnd().replace(NO_WIDTH, '')].length;
+
 /** What the menu on the screen asks: all the lines of its own block above the first choice, without
  * the dashed rules, the shared indentation and repeated blank lines. It comes whole or not at all: null
  * when there is no menu or its block is not understood, as a wrong or partial question above an
  * approval button is worse than none.
  *  It reads the layout only, never the words. The block starts under the nearest `─` rule as wide as
  * the screen, its dashed rules come in pairs, and all of its text is indented: anything else in the
- * first column is the conversation's, or a drawing not understood. */
-export function menuQuestion(lines: string[]): string | null {
+ * first column is the conversation's, or a drawing not understood.
+ *  `wrapped`: the rows that carry on the row above because the terminal broke the line (a screen made
+ * narrower, before the agent draws it again). Such a row of text stays, as a row of its own, but never
+ * passes for a rule: it can be the rest of a line drawn inside the command. */
+export function menuQuestion(lines: string[], wrapped: readonly number[] = []): string | null {
   const menu = findMenu(lines);
   if (!menu) return null;
+  const carriesOn = new Set(wrapped);
+  if (carriesOn.has(menu.start)) return null;
   // The screen's width is not told; nothing on it is wider than a rule across it.
-  const width = Math.max(MIN_RULE, ...lines.map((l) => [...l.trimEnd().replace(NO_WIDTH, '')].length));
-  const block: string[] = [];
+  const width = Math.max(MIN_RULE, ...lines.map(columns));
+  /** A rule the agent drew across the screen, in one row. */
+  const isRule = (row: number, rule: RegExp): boolean => {
+    const line = lines[row]!.trimEnd();
+    if (!rule.test(line) || line.length !== width || carriesOn.has(row) || carriesOn.has(row + 1)) return false;
+    // The marks can be lost (line feeds over old rows): a row above that runs into this one is its start.
+    const above = (lines[row - 1] ?? '').trimEnd();
+    return !(above.endsWith(line[0]!) && columns(above) === width);
+  };
+  const block: { text: string; wrapped: boolean }[] = [];
   let dashed = 0;
   let top = menu.start - 1;
   for (; top >= 0; top--) {
-    const line = lines[top]!.trimEnd();
-    if (EDGE.test(line) && line.length === width) break;
-    if (INNER_RULE.test(line)) {
+    const text = lines[top]!.trimEnd();
+    if (isRule(top, EDGE)) break;
+    if (isRule(top, INNER_RULE)) {
       dashed++;
-      block.unshift('');
-    } else if (/^\S/.test(line)) return null;
-    else block.unshift(line);
+      block.unshift({ text: '', wrapped: false });
+      continue;
+    }
+    const rest = carriesOn.has(top);
+    if (/^\S/.test(text) && (!rest || INNER_RULE.test(text) || (EDGE.test(text) && text.length === width))) return null;
+    block.unshift({ text, wrapped: rest });
   }
   if (top < 0) return null; // the block's top is not on the screen
   if (dashed % 2) return null; // the solid rule stands inside the dashed ones: not the block's top
-  const text = block.filter((l, i) => l || block[i - 1]); // one blank line of several, none at the start
-  if (text.length > 0 && !text[text.length - 1]) text.pop();
-  if (text.length === 0) return null;
-  const indent = Math.min(...text.filter(Boolean).map((l) => l.search(/\S/)));
-  return text.map((l) => l.slice(indent)).join('\n');
+  const shown = block.filter((l, i) => l.text || block[i - 1]?.text); // one blank line of several, none at the start
+  if (shown.length > 0 && !shown[shown.length - 1]!.text) shown.pop();
+  if (shown.length === 0) return null;
+  const indent = Math.min(...shown.filter((l) => l.text && !l.wrapped).map((l) => l.text.search(/\S/)));
+  return shown.map((l) => (l.wrapped ? l.text : l.text.slice(indent))).join('\n');
 }

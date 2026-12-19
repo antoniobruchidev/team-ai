@@ -28,7 +28,7 @@ export function useScreenMenu(a: { hasMenus: boolean; running: boolean; unreacha
     setChangedAt(0);
   }, [a.running]);
 
-  const onScreen = useRef((lines: string[]) => {
+  const onScreen = useRef((lines: string[], wrapped?: number[]) => {
     const text = lines.join('\n').trimEnd();
     // A terminal opened afresh is blank first: that is not a change either.
     if (text && text !== shownText.current) {
@@ -37,7 +37,7 @@ export function useScreenMenu(a: { hasMenus: boolean; running: boolean; unreacha
     }
     const next = parseMenu(lines);
     setMenu((old) => (sameMenu(old, next) ? old : next));
-    setQuestion(menuQuestion(lines));
+    setQuestion(menuQuestion(lines, wrapped));
     if (!next) setAnswered(null);
   }).current;
   const reset = useRef(() => {

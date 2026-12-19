@@ -88,6 +88,10 @@ describe('parsePageMessage', () => {
     expect(parsePageMessage('{"type":"screen","lines":["a",""]}')).toEqual({ type: 'screen', lines: ['a', ''] });
   });
 
+  it('takes the wrapped rows along, when the page tells them', () => {
+    expect(parsePageMessage('{"type":"screen","lines":["a","b"],"wrapped":[1]}')).toEqual({ type: 'screen', lines: ['a', 'b'], wrapped: [1] });
+  });
+
   it.each([
     'not json',
     'null',
@@ -98,6 +102,8 @@ describe('parsePageMessage', () => {
     '{"type":"screen"}',
     '{"type":"screen","lines":"a"}',
     '{"type":"screen","lines":[1]}',
+    '{"type":"screen","lines":["a"],"wrapped":1}',
+    '{"type":"screen","lines":["a"],"wrapped":["0"]}',
   ])('ignores %p', (data) => {
     expect(parsePageMessage(data)).toBeNull();
   });

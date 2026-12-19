@@ -28,7 +28,7 @@ type Props = {
   offered: MenuChoice[] | null;
   question: string | null;
   changedAt: number;
-  onScreen: (lines: string[]) => void;
+  onScreen: (lines: string[], wrapped?: number[]) => void;
   onAnswered: (menu: MenuChoice[]) => void;
   /** The terminal ended for good, or the unlock lapsed (4423, from either socket: told once a session). */
   onClosed: (code: number) => void;

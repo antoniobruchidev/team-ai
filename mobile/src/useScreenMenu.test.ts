@@ -77,3 +77,11 @@ it('gives no question while its menu is hidden', () => {
   act(() => got.answer(got.offered));
   expect(got).toMatchObject({ question: null, offered: null });
 });
+
+it('reads the question with the rows the terminal wrapped', () => {
+  const lines = ['─'.repeat(40), ` ${'x'.repeat(39)}`, 'yy', ' ❯ 1. Yes', '   2. No'];
+  act(() => got.onScreen(lines, [2]));
+  expect(got.question).toBe(`${'x'.repeat(39)}\nyy`);
+  act(() => got.onScreen(lines)); // an older page does not tell: text in the first column
+  expect(got.question).toBeNull();
+});

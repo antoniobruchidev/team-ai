@@ -214,4 +214,34 @@ describe('menuQuestion', () => {
     const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
     expect(menuQuestion([rule(40), ...body.map((l) => ` ${l}`), ...choices])).toBe(body.join('\n'));
   });
+
+  describe('rows the terminal wrapped', () => {
+    const head = [rule(40), ' rm -r /data'];
+    const tail = [' echo ok', ' Weiter?', ...choices];
+
+    it('is null when the rule that would end the block is a wrapped row, or goes on in the next', () => {
+      expect(menuQuestion([...head, ` ${rule(39)}`, rule(40), ...tail], [3])).toBeNull();
+      expect(menuQuestion([rule(40), '  x', ' Weiter?', ...choices], [1])).toBeNull();
+    });
+
+    it('is null when the row above runs into the rule, also when nothing says it is wrapped', () => {
+      expect(menuQuestion([...head, ` ${rule(39)}`, rule(40), ...tail])).toBeNull();
+    });
+
+    it('keeps wrapped text in the first column as a row of its own', () => {
+      expect(menuQuestion([...head, ` ${'x'.repeat(39)}`, 'yy', ...tail], [3])).toBe(`rm -r /data\n${'x'.repeat(39)}\nyy\necho ok\nWeiter?`);
+    });
+
+    it('is null when the first choice is itself the rest of a line', () => {
+      expect(menuQuestion([...head, ` ${'x'.repeat(39)}`, ...choices], [3])).toBeNull();
+    });
+  });
+
+  it('takes a dashed line in the first column for a rule only at full width and unwrapped', () => {
+    const around = (b: string[], wrapped?: number[]) => menuQuestion([rule(40), ' rm', ...b, ' ls', ...b, ' Weiter?', ...choices], wrapped);
+    expect(around([rule(40, '╌')])).toBe('rm\n\nls\n\nWeiter?');
+    expect(around([rule(39, '╌')])).toBeNull();
+    expect(around([rule(40, '╌')], [2, 4])).toBeNull();
+    expect(around([rule(40, '╌'), rule(5, '╌')], [3, 6])).toBeNull();
+  });
 });

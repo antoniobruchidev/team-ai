@@ -20,7 +20,7 @@ type Props = {
   /** Lets `ref.send` write to the socket. Typing in the view itself stays off. */
   input?: boolean;
   /** The visible rows as text, when they change (at most 4 times a second). */
-  onScreen?: (lines: string[]) => void;
+  onScreen?: (lines: string[], wrapped?: number[]) => void;
   /** The feed ended for good (4401 signed out, 4403, 4404, 4409, 4423). */
   onClosed?: (code: number) => void;
   /** The feed came up (true) or went down (false). */
@@ -71,7 +71,7 @@ export function TerminalView({ path, unlock = false, input = false, onScreen, on
   const onMessage = (e: WebViewMessageEvent) => {
     const msg = parsePageMessage(e.nativeEvent.data);
     if (msg?.type === 'ready') setPage((p) => p + 1);
-    else if (msg?.type === 'screen') latest.current.onScreen?.(msg.lines);
+    else if (msg?.type === 'screen') latest.current.onScreen?.(msg.lines, msg.wrapped);
   };
 
   // The page is gone: stop the feed and mount a new web view; its `ready` starts the feed again.
