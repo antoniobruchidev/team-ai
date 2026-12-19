@@ -468,6 +468,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
 - `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:6035fea7-->
 
+## backend/app/transcript/
+
+- `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
+- `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:c81aebaf-->
+- `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames <!--hash:ea72f07f-->
+
 ## backend/app/tv/
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
@@ -861,6 +867,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_volumes.py` — Tests the volume record that maps each workflow storage to a unique volume name and survives reloads. <!--hash:18bc0e3c-->
 - `test_webhooks_store.py` — Tests webhook signing and the webhook store that saves, lists and retrieves webhook entries. <!--hash:c77b1d2a-->
 - `test_workflows.py` — Tests the workflow store: creating workflows with a goal node, saving, loading and listing them. <!--hash:fc031b9d-->
+
+## backend/tests/transcript/
+
+- `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:f2925d40-->
+- `test_transcript_store.py` — Tests for the transcript store <!--hash:f4dfeae7-->
 
 ## backend/tests/tv/
 
