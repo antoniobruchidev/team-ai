@@ -990,6 +990,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:f6fc0266-->
 - `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
+- `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:4496469e-->
 
 ## docs/superpowers/spikes/
 
