@@ -764,17 +764,25 @@ def test_status_says_when_super_waits(app, tmp_path):
 
 def test_asking_for_a_step_does_not_keep_the_unlock_alive(app, tmp_path, mono, quick):
     _session_file(tmp_path)
-    _say(tmp_path, typed("u1", "Hello Super"))
+    ran = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "notes.md"}
+    _say(tmp_path, typed("u1", "Hello Super"),
+         _rec("assistant", "a1", "u1", message={"role": "assistant", "content": [ran]}),
+         _rec("user", "r1", "a1", message={"role": "user", "content": [result]}))
     _start_here(app)
+    store = app.app.state.super_transcript
+    _wait(lambda: store.epoch("super"))
+    step, = [e["id"] for e in store.page("super")["entries"] if e["kind"] == "step"]
     phone = _phone(app)
     with phone.websocket_connect(f"{FEED}?unlock={_unlock(phone)}") as ws:
         epoch = _next(ws)["epoch"]
         mono.t += IDLE_S - 10
-        ws.send_text(json.dumps({"step": "u1", "epoch": epoch}))
-        while _next(ws)["type"] != "step":
+        ws.send_text(json.dumps({"step": step, "epoch": epoch}))
+        while (answer := _next(ws))["type"] != "step":
             pass
+        assert "ls" in answer["input"] and answer["output"] == "notes.md"
         mono.t += 20
-        _say(tmp_path, said("a1", "Later", "u1"))
+        _say(tmp_path, said("a2", "Later", "r1"))
         assert _feed_closed(ws) == 4423
 
 
