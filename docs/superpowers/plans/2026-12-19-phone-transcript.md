@@ -206,7 +206,7 @@ Rules the tests pin:
 |---|---|
 | typed text | `owner` |
 | `<channel ... port="telegram">` | `owner`, the body without its tag and without the sentences TeamAI puts around the owner's text |
-| any other channel message, direct or queued | `event`: the body's first non-empty line, at most 140 characters |
+| any other channel message, direct or queued | `event`: the body's first non-empty line, at most 140 characters. A message between an Operator and Super: `<sender>: <its text's first line>` |
 | `queued_command` from the owner | `owner`, once |
 | assistant `text` block | `say` |
 | `tool_use` | `step`, `running`, until its `tool_result`: `done`, or `failed` when `is_error` |

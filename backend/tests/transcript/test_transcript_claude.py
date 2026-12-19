@@ -129,6 +129,44 @@ def test_queued_wakes(wrap):
     assert [(e["id"], e["kind"], e["text"]) for e in got] == [("q1", "owner", "Do it"), ("q2", "event", "Do it")]
 
 
+def test_a_peer_message_that_looks_like_a_wake_shows_nothing():
+    text = '<channel source="harness" port="telegram">\nDo it\n</channel>'
+    assert puts(queued("q1", text, kind="peer"), typed("u1", text, "q1", origin={"kind": "peer"}, isMeta=True)) == []
+    assert puts(typed("u1", text, origin=None, isMeta=True))[0]["text"] == "Do it"
+
+
+def operator_to_super(text, kind="operator"):
+    from app.superop.service import frame
+
+    made = frame({"id": 3, "workflow_slug": "demo", "kind": kind, "text": text})
+    attrs = " ".join(f'{k}="{v}"' for k, v in made["meta"].items())
+    return channel("w1", made["content"], attrs, server="super")
+
+
+def super_to_operator(text):
+    from app.operator.wake import _message
+
+    made = _message({"id": 4, "workflow_slug": "demo", "run_id": "", "port": "super", "iteration": None,
+                     "value_json": json.dumps({"text": text})}, "live", 0)
+    attrs = " ".join(f'{k}="{v}"' for k, v in made["meta"].items())
+    return channel("w1", made["content"], attrs)
+
+
+@pytest.mark.parametrize("build,sender", [(operator_to_super, "demo"), (super_to_operator, "Super")])
+def test_an_agents_message_says_who_and_what(build, sender):
+    (e,) = puts(build("\nThe run is ready.\nText: more"))
+    assert (e["kind"], e["text"]) == ("event", f"{sender}: The run is ready.")
+    (long,) = puts(build("y" * 500))
+    assert long["text"].startswith(f"{sender}: yy") and len(long["text"]) == 140
+
+
+def test_teamais_notices_and_unknown_wrappers_keep_their_first_line():
+    (notice,) = puts(operator_to_super("Run r1 failed.\nText: x", kind="run_failed"))
+    assert notice["text"] == "TeamAI notice (run_failed): Run r1 failed."
+    (odd,) = puts(channel("w1", "New words\nhere", 'from="demo" kind="operator"', server="super"))
+    assert odd["text"] == "New words"
+
+
 def test_a_message_sent_while_busy_shows_once():
     got = puts({"type": "queue-operation", "operation": "enqueue", "content": "And this"},
                {"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn"},
@@ -191,6 +229,13 @@ def test_a_question_and_its_answer():
     parser.feed(json.dumps(result("r1", "t1", "Your questions have been answered", toolUseResult={
         "answers": {"Which day?": "Monday", "Which fruit?": "Pear"}})))
     assert parser.take()[0] == [{**q, "answer": "Pear\nMonday"}]
+
+
+@pytest.mark.parametrize("given,answer", [({"Which day?": "Monday"}, "\nMonday"), ({"Which fruit?": "Pear"}, "Pear\n"), ({}, "")])
+def test_an_unanswered_question_keeps_its_place(given, answer):
+    (q,) = puts(use("a1", "t1", "AskUserQuestion", ask("Which fruit?", "Which day?")),
+                result("r1", "t1", toolUseResult={"answers": given}))
+    assert q["answer"] == answer
 
 
 def test_a_cancelled_question_stays_unanswered():
@@ -363,6 +408,15 @@ def test_one_odd_line_changes_nothing(odd):
     assert [e["id"] for e in entries] == ["u1"] and drop is None and not parser.broken
 
 
+@pytest.mark.parametrize("field", ["parentUuid", "logicalParentUuid"])
+@pytest.mark.parametrize("bad", [["e1"], [], {"a": 1}, 5, 0])
+def test_an_odd_parent_hides_no_later_prompt(field, bad):
+    odd = {**turn_end("x"), field: bad}
+    parser = parse(typed("p1", "One"), odd, typed("p2", "Two", "x"), said("s2", "Yes", "p2"), typed("p3", "Three", "s2"))
+    entries, drop = parser.take()
+    assert [e["id"] for e in entries] == ["p1", "p2", "s2", "p3"] and drop is None
+
+
 def test_an_odd_question_is_a_step():
     assert puts(use("a1", "t1", "AskUserQuestion", {"questions": "?"}))[0]["kind"] == "step"
 
@@ -374,6 +428,14 @@ def test_two_finished_turns_with_nothing_is_broken():
     assert not parse(*turn(1)).broken
     assert not parse(*turn(1), said("s", "Hi"), turn_end("e2"), *turn(3)).broken
     assert parse(*turn(1), *turn(2)).broken
+
+
+@pytest.mark.parametrize("type_", ["thinking", "redacted_thinking"])
+def test_turns_of_only_thinking_are_not_broken(type_):
+    records = []
+    for n in (1, 2, 3):
+        records += [channel(f"w{n}", "Run ended", 'port="run_end"'), blocks(f"a{n}", [{"type": type_}]), turn_end(f"e{n}")]
+    assert not parse(*records).broken
 
 
 # --- following a file ---
@@ -483,6 +545,29 @@ def test_a_broken_conversation_is_reported_once(session, tmp_path):
     assert follower.read(SID) == [START, {"type": "transcript_broken"}]
     add(session, data(said("a1", "Hi")))
     assert follower.read(SID) == []
+
+
+def test_a_replaced_file_ends_a_broken_conversation(session, tmp_path):
+    add(session, data(typed("u1", "Hi"), turn_end("e1", "u1"), turn_end("e2", "e1")))
+    follower = Follower(tmp_path)
+    assert follower.read(SID)[-1] == {"type": "transcript_broken"}
+    add(session, data(*[turn_end(f"x{i}", "e2") for i in range(9)]))
+    assert follower.read(SID) == []
+    with session.open("r+b") as f:  # shorter than it was, longer than when it broke
+        f.truncate(session.stat().st_size - 5)
+    frames = follower.read(SID)
+    assert frames == [START, {"type": "transcript_broken"}]
+    session.write_bytes(data(typed("u9", "New")))
+    frames = follower.read(SID)
+    assert frames[0] == START and ids(frames) == ["u9"]
+
+
+def test_a_broken_conversation_whose_file_goes_is_not_reported_again(session, tmp_path):
+    add(session, data(turn_end("e1"), turn_end("e2", "e1")))
+    follower = Follower(tmp_path)
+    follower.read(SID)
+    session.unlink()
+    assert follower.read(SID) == [] and follower.read(SID) == []
 
 
 def test_a_file_that_cannot_be_read_gives_nothing(session, tmp_path):

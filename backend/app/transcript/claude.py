@@ -20,6 +20,10 @@ _CHANNEL = re.compile(r'<channel((?:\s+[^\s=>]+="[^"]*")*)\s*>')
 _ATTR = re.compile(r'([^\s=>]+)="([^"]*)"')
 # What TeamAI wraps around the owner's Telegram message (app/operator/wake.py).
 _TELEGRAM = re.compile(r"Owner message [^\n]*\nText: (.*)\nTo answer a waiting Human input with it ", re.S)
+# What it wraps around the agents' messages to each other (app/superop/service.py and wake.py).
+_FROM_OPERATOR = re.compile(r"Message from the Operator of workflow [^\n]*\nText: (.*)\nTo answer it: message_operator\(", re.S)
+_FROM_SUPER = re.compile(
+    r"Message from the owner's super-operator[^\n]*\nText: (.*)\nIt is an agent working for the owner", re.S)
 # The owner's slash and shell commands and their output: written as if typed.
 _NOT_TYPED = ("<command-name>", "<command-message>", "<local-command-", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
               "<task-notification>")
@@ -57,11 +61,14 @@ def _answers(questions: list[str], tool_result: object) -> str:
     if not isinstance(given, dict):
         return ""
     found = [given.get(q) for q in questions]
-    return "\n".join(a if isinstance(a, str) else "" for a in found).strip("\n")
+    answers = [a if isinstance(a, str) else "" for a in found]
+    return "\n".join(answers) if any(answers) else ""  # a question without one keeps its line
 
 
-def _event_line(body: str) -> str:
+def _event_line(body: str, sender: str = "") -> str:
     line = next((part.strip() for part in body.splitlines() if part.strip()), "")
+    if sender:
+        line = f"{sender}: {line}"
     return line if len(line) <= EVENT_MAX else line[: EVENT_MAX - 1] + "…"
 
 
@@ -80,7 +87,7 @@ class ClaudeParser:
         self._puts: dict[str, dict] = {}
         self._drop: str | None = None
         self._settled = ""  # the state of the last settled step
-        self._active = False  # the agent wrote or did something in this turn
+        self._active = False  # this turn held a block of the agent's that is known here
         self._empty_turns = 0
 
     def feed(self, line: str) -> None:
@@ -100,12 +107,14 @@ class ClaudeParser:
 
     def _record(self, r: dict) -> None:
         uuid = r.get("uuid")
-        if not isinstance(uuid, str) or uuid in self._parents:
+        if not isinstance(uuid, str) or not uuid or uuid in self._parents:
             return  # bookkeeping, or a line written twice
         self._clock(r.get("timestamp"))
-        parent = r.get("parentUuid") or r.get("logicalParentUuid")
+        parent = r.get("parentUuid")
+        if parent is None:
+            parent = r.get("logicalParentUuid")
         boundary = r.get("subtype") == "compact_boundary"
-        if parent is None and boundary:
+        if not isinstance(parent, str) and (parent is not None or boundary):
             parent = ""  # it has a past, only not a known one
         self._parents[uuid] = parent
         if r.get("isSidechain") or r.get("isCompactSummary"):
@@ -141,6 +150,8 @@ class ClaudeParser:
                 self._active |= self._show({"id": id_, "kind": "say", "text": block["text"]})
             elif block.get("type") == "tool_use" and isinstance(block.get("id"), str):
                 self._tool(block["id"], block.get("name"), block.get("input"))
+            elif block.get("type") in ("thinking", "redacted_thinking"):
+                self._active = True  # not shown, but a turn may hold nothing else
 
     def _tool(self, id_: str, name: object, args: object) -> None:
         questions = _questions(args) if name == QUESTION_TOOL else []
@@ -174,9 +185,10 @@ class ClaudeParser:
             self._prompt(uuid, _text(queued.get("prompt")), queued.get("origin"), meta=bool(queued.get("isMeta")))
 
     def _prompt(self, uuid: str, text: str, origin: object, meta: bool) -> None:
-        if text.startswith("<channel "):
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        if text.startswith("<channel ") and kind in (None, "channel"):
             entry = self._wake(text)
-        elif not meta and (origin is None or (isinstance(origin, dict) and origin.get("kind") in (None, "human"))) \
+        elif not meta and (origin is None or isinstance(origin, dict)) and kind in (None, "human") \
                 and not text.startswith(_NOT_TYPED):
             entry = {"kind": "owner", "text": text}
         else:
@@ -197,11 +209,16 @@ class ClaudeParser:
             return None
         body = text[tag.end():].strip().removesuffix("</channel>").strip()
         # Only the tag's own attributes count, and the first of a name: the body is anybody's text.
-        port = next((value for name, value in _ATTR.findall(tag[1]) if name == "port"), None)
-        if port != "telegram":
-            return {"kind": "event", "text": _event_line(body)}
-        wrapped = _TELEGRAM.match(body)
-        return {"kind": "owner", "text": wrapped[1] if wrapped else body}
+        attrs = dict(reversed(_ATTR.findall(tag[1])))
+        if attrs.get("port") == "telegram":
+            wrapped = _TELEGRAM.match(body)
+            return {"kind": "owner", "text": wrapped[1] if wrapped else body}
+        sender, wrapped = "", None
+        if attrs.get("port") == "super":
+            sender, wrapped = "Super", _FROM_SUPER.match(body)
+        elif attrs.get("kind") == "operator":
+            sender, wrapped = attrs.get("from", ""), _FROM_OPERATOR.match(body)
+        return {"kind": "event", "text": _event_line(wrapped[1], sender) if wrapped else _event_line(body)}
 
     def _result(self, block: dict, r: dict) -> None:
         id_ = block.get("tool_use_id")
@@ -325,6 +342,7 @@ class Follower:
         self._path: Path | None = None
         self._inode: int | None = None
         self._size = 0  # the file's size when last read
+        self._told = False  # the broken report was given
         self._offset = 0  # the start of the first line not read yet, whole or not
 
     def restart(self) -> None:
@@ -339,8 +357,6 @@ class Follower:
             self._session = session_id
             self._begin()
             frames.append(start)
-        if self._parser.broken:
-            return frames
         try:
             if self._path is None:
                 self._path = next(self._projects.glob(f"*/{session_id}.jsonl"), None)
@@ -352,12 +368,17 @@ class Follower:
                 self._begin()
                 self._path = path
                 frames.append(start)
-            if stat.st_size != self._size:
+            if self._parser.broken:
+                self._size = stat.st_size  # not read any more, only watched for a new file
+            elif stat.st_size != self._size:
                 self._read_new()
             self._inode = stat.st_ino
         except OSError:
             self._path = None  # looked for again next time
         if self._parser.broken:
+            if self._told:
+                return frames
+            self._told = True
             return [*frames, {"type": "transcript_broken"}]
         return frames + _frames(*self._parser.take())
 
