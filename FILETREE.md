@@ -955,6 +955,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-11-tv-cast.md` — Implementation plan for casting a workflow's live canvas to a TV: TV tokens and feed, the TV page, phone relay and Cast button, and nginx. <!--hash:56e67215-->
 - `2026-12-12-tv-camera-tools.md` — Implementation plan for the Operator TV camera tools: camera state and name matching, camera routes and feed message, MCP tools with list_changed, the TV view and last run panel, docs. <!--hash:c252a18a-->
 - `2026-12-16-phone-answers.md` — Implementation plan for answering waiting nodes on the phone: backend waits route, push tokens and switch, Expo sender, phone card, Display media, dictation, notifications and owner setup docs. <!--hash:c249f540-->
+- `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:1e5c5412-->
 
 ## docs/superpowers/specs/
 
