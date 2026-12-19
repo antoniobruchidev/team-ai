@@ -8,7 +8,10 @@ import asyncio
 import hashlib
 import json
 import posixpath
+import re
+import shlex
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +24,9 @@ _ENCODER = json.JSONEncoder(indent=2, ensure_ascii=False)
 _STARTED, _COMPLETED, _ENDED = "item/started", "item/completed", "turn/completed"
 _OUTPUT = "item/commandExecution/outputDelta"
 _METHODS = (_STARTED, _COMPLETED, _ENDED, _OUTPUT)
+_LOST = "connection lost"  # not the server's: put in the queue by `lost`
+_WRAPPED = re.compile(r"\S*sh['\"]?\s+-l?c\s")  # a command that may be another one in a shell
+_WRAPPED_MAX = 64 * 1024  # longer ones are shown as they are: splitting them takes long
 SLICE_S = 0.01  # how long a long history is worked on before others get their turn
 PUT_MAX = 500  # entries of the history put at once
 OUTPUT_EVERY_S = 1.0  # between puts of a running command's growing output
@@ -78,17 +84,37 @@ def _json(value: object) -> str:
     return "".join(parts)
 
 
+def _unwrapped(command: object) -> str:
+    """The command itself, without the shell Codex runs it in."""
+    if isinstance(command, list) and all(isinstance(part, str) for part in command):
+        command = shlex.join(command)
+    command = _str(command)
+    if len(command) <= _WRAPPED_MAX and _WRAPPED.match(command):
+        try:
+            parts = shlex.split(command)
+        except ValueError:
+            return command
+        if len(parts) == 3 and parts[0].endswith("sh") and parts[1] in ("-c", "-lc"):
+            return parts[2]
+    return command
+
+
 def _command(item: dict) -> dict:
-    command = _str(item.get("command"))
+    command = _unwrapped(item.get("command"))
     return {"title": step_title("Bash", {"command": command}), "input": command,
             "output": _str(item.get("aggregatedOutput"))}
 
 
-def _mcp(item: dict) -> dict:
-    result, error = item.get("result"), item.get("error")
+def _tool(item: dict) -> dict:
+    """Any tool call; one of a type not known here is named by its tool, or else by its type."""
+    result, error, tool = item.get("result"), item.get("error"), _str(item.get("tool"))
     said = _parts(_dict(result).get("content"))
-    return {"title": step_title(f"mcp__{_str(item.get('server'))}__{_str(item.get('tool'))}", item.get("arguments")),
-            "input": _json(item.get("arguments")),
+    if item.get("type") == "mcpToolCall":
+        title = step_title(f"mcp__{_str(item.get('server'))}__{tool}", item.get("arguments"))
+    else:
+        title = (step_title(tool, item.get("arguments")) if tool.strip()
+                 else re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", _str(item.get("type"))).capitalize())
+    return {"title": title, "input": _json(item.get("arguments")),
             "output": _str(_dict(error).get("message")) or _json(error) or said or _json(result)}
 
 
@@ -105,7 +131,9 @@ def _files(item: dict) -> dict:  # not in the recorded thread: named as Codex's 
             "output": "\n".join(_str(c.get("diff")) for c in changes)}
 
 
-_STEPS = {"commandExecution": _command, "mcpToolCall": _mcp, "webSearch": _search, "fileChange": _files}
+_STEPS = {"commandExecution": _command, "mcpToolCall": _tool, "webSearch": _search, "fileChange": _files}
+_HIDDEN = ("reasoning", "sleep")
+_KNOWN = (*_STEPS, *_HIDDEN, "userMessage", "agentMessage", "contextCompaction")
 
 
 def _state(item: dict, running: bool) -> str:
@@ -117,13 +145,29 @@ def _state(item: dict, running: bool) -> str:
     return _STATES.get(_str(status)) or ("running" if running else "done")
 
 
+def _questions(value: object) -> str:
+    asked = [q if isinstance(q, str) else _str(_dict(q).get("question")) or _str(_dict(q).get("text"))
+             for q in (value if isinstance(value, list) else [value])]
+    return "\n".join(q for q in asked if q.strip())
+
+
+def _readable(item: dict) -> bool | None:
+    """Whether a message has the shape known here; None for an item that is no message."""
+    if item.get("type") == "userMessage":
+        return isinstance(item.get("content"), (list, str))
+    if item.get("type") == "agentMessage":
+        return isinstance(item.get("text"), str) or bool(_questions(item.get("questions")))
+    return None
+
+
 def entry_of(item: dict, *, running: bool) -> dict | None:
     """The checked entry of one item; None for one that isn't shown. `running`: it may still go on."""
     type_, id_ = _str(item.get("type")), item.get("id")
     if not isinstance(id_, str):
         return None
-    if type_ in _STEPS:
-        found = {"kind": "step", "state": _state(item, running), **_STEPS[type_](item)}
+    unknown = bool(type_) and type_ not in _KNOWN
+    if type_ in _STEPS or (unknown and (item.get("status") is not None or item.get("tool") is not None)):
+        found = {"kind": "step", "state": _state(item, running), **_STEPS.get(type_, _tool)(item)}
         found.update(title=found["title"] or "Tool", input=cut(found["input"]), output=cut(found["output"]))
     else:
         if type_ == "userMessage":
@@ -131,7 +175,8 @@ def entry_of(item: dict, *, running: bool) -> dict | None:
             found = (wake_text_entry(text.removeprefix(_WAKE_PREFIX)) if text.startswith(_WAKE_PREFIX)
                      else {"kind": "owner", "text": text})
         elif type_ == "agentMessage":
-            found = {"kind": "say", "text": _str(item.get("text"))}
+            text = _str(item.get("text"))
+            found = {"kind": "say", "text": text if text.strip() else _questions(item.get("questions"))}
         elif type_ == "contextCompaction":  # as `fileChange`
             found = {"kind": "note", "text": "Conversation summarised"}
         else:
@@ -163,8 +208,11 @@ class Conversation:
     notifications. They wait in a queue of their own, so that whatever happens here holds up
     nothing else of the adapter."""
 
-    def __init__(self, feed: Any, turns: Any) -> None:
+    def __init__(self, feed: Any, turns: Any, trouble: Callable[[str], None] = lambda kind: None) -> None:
+        """`trouble`: told once, when a notification can't be converted, the error's type."""
         self._feed = feed
+        self._trouble: Callable[[str], None] | None = trouble
+        self._late: dict[str, _Held] = {}  # running commands with output not put yet, by entry id
         self._turns = turns
         self._queue: asyncio.Queue | None = asyncio.Queue()
         self._held: dict[str, dict[str, _Held]] = {}  # item id -> turn id -> its entry
@@ -179,6 +227,11 @@ class Conversation:
         if self._queue is not None and method in _METHODS:
             self._queue.put_nowait((method, params))
 
+    def lost(self) -> None:
+        """The connection is gone: after what it still brought, nothing runs as far as is known."""
+        if self._queue is not None:
+            self._queue.put_nowait((_LOST, {}))
+
     def broken(self) -> None:
         self._queue = None
         self._feed.broken()
@@ -187,13 +240,17 @@ class Conversation:
         """The history, whole, as a new list; raises when it can't be read, before anything is shown."""
         turns, self._turns = self._turns, None
         entries: dict[str, dict] = {}
-        seen, known, since = 0, 0, time.perf_counter()
+        items = known = messages = readable = 0
+        since = time.perf_counter()
         for turn in self._list(turns):
             id_ = _str(_dict(turn).get("id"))
             self._last_turn, self._retold = id_, []
             for item in self._list(_dict(turn).get("items")):
-                seen += 1
-                known += isinstance(_dict(item).get("id"), str) and isinstance(item.get("type"), str)
+                fits = _readable(_dict(item))
+                items += 1
+                known += isinstance(_dict(item).get("id"), str) and item.get("type") in _KNOWN
+                messages += fits is not None
+                readable += fits is True
                 entry = self._item(item, id_, _dict(turn).get("status") == "inProgress", told=False)
                 if entry is not None:
                     entries[entry["id"]] = entry
@@ -202,7 +259,7 @@ class Conversation:
                     since = time.perf_counter()
             for entry in self._end(id_, turn.get("status"), next(reversed(entries.values()), {}).get("at", 0.0)):
                 entries[entry["id"]] = entry
-        if seen and not known:
+        if (items and not known) or (messages and not readable):
             raise Unreadable
         self._feed.start()
         whole = list(entries.values())
@@ -220,18 +277,55 @@ class Conversation:
         """The notifications, for as long as the session lasts."""
         while self._queue is not None:
             queue = self._queue
-            method, params = await queue.get()
+            try:
+                wait = self._show_late()
+            except Exception as exc:  # noqa: BLE001 - as below
+                self._skipped(exc)
+                wait = None
+            try:
+                async with asyncio.timeout(wait):
+                    method, params = await queue.get()
+            except TimeoutError:
+                continue
             try:
                 entries = self._told(method, params)
                 if entries:
                     self._feed.put(entries)
-            except Exception:  # noqa: BLE001 - one odd item is skipped; not logged, it is conversation text
-                pass
+            except Exception as exc:  # noqa: BLE001 - one odd item is skipped
+                self._skipped(exc)
             finally:
                 queue.task_done()
             await asyncio.sleep(0)
 
+    def _skipped(self, exc: Exception) -> None:
+        if self._trouble is not None:
+            trouble, self._trouble = self._trouble, None
+            trouble(type(exc).__name__)
+
+    def _show_late(self) -> float | None:
+        """Puts the output held back long enough; how long until the next is due."""
+        now, wait = time.monotonic(), None
+        for held in list(self._late.values()):
+            left = held.put_at + OUTPUT_EVERY_S - now
+            if held.running is None:
+                del self._late[held.id]
+            elif left > 0:
+                wait = left if wait is None else min(wait, left)
+            else:
+                self._feed.put([self._shown(held, now)])
+        return wait
+
+    def _shown(self, held: _Held, now: float) -> dict:
+        """The running step with its output so far."""
+        self._late.pop(held.id, None)
+        held.put_at = now
+        held.running = {**held.running, "output": cut(held.output)}
+        held.last = hash(tuple(held.running.values()))
+        return held.running
+
     def _told(self, method: str, params: dict) -> list[dict]:
+        if method == _LOST:
+            return self._fail(held for turns in self._held.values() for held in turns.values())
         if method == _ENDED:
             turn = _dict(params.get("turn"))
             return self._end(_str(turn.get("id")), turn.get("status"), time.time())
@@ -253,9 +347,13 @@ class Conversation:
 
     def _item(self, item: object, turn: str, running: bool, *, told: bool) -> dict | None:
         """The entry to put for an item, if it is new or changed. `told`: by a notification."""
+        if not told and isinstance(item, dict) and item.get("status") is None:
+            running = running and item.get("completedAtMs") is None  # it has ended, though its turn has not
         try:
             entry = entry_of(item, running=running) if isinstance(item, dict) else None
-        except Exception:  # noqa: BLE001 - skipped, as in `follow`
+        except Exception as exc:  # noqa: BLE001 - skipped, as in `follow`
+            if told:
+                self._skipped(exc)
             return None
         id_ = _str(_dict(item).get("id"))
         held = self._find(id_, turn)
@@ -299,28 +397,32 @@ class Conversation:
             return None
         held.output = (held.output + text)[:DETAIL_MAX + 1]
         now = time.monotonic()
-        if now - held.put_at < OUTPUT_EVERY_S:
+        if now - held.put_at < OUTPUT_EVERY_S and len(held.output) <= DETAIL_MAX:
+            self._late[held.id] = held
             return None
-        held.put_at = now
-        held.running = {**held.running, "output": cut(held.output)}
-        return self._changed(held, held.running)
+        return self._shown(held, now)  # also once it is as long as it is shown: no more is taken
 
     def _end(self, turn: str, status: object, at: float) -> list[dict]:
         """What a turn's end changes. A command may go on after a turn that completed."""
         if status not in ("interrupted", "failed"):
             return []
-        out = []
-        for turns in self._held.values():
-            for held in turns.values():
-                if held.turn == turn and held.running is not None:
-                    entry, held.running = {**held.running, "state": "failed", "output": cut(held.output)}, None
-                    out.append(self._changed(held, entry))
+        out = self._fail(held for turns in self._held.values() for held in turns.values() if held.turn == turn)
         if status == "interrupted":
             id_ = f"{turn}:interrupted"
             if id_ not in self._held:
                 self._held[id_] = {turn: _Held(_id(id_), turn, at)}
                 out.append({"id": _id(id_), "kind": "note", "at": at, "text": "Interrupted"})
-        return [e for e in out if e is not None]
+        return out
+
+    def _fail(self, ended: Iterable[_Held]) -> list[dict]:
+        """The steps of these that still ran, as failed. A real end told later still corrects them."""
+        out = []
+        for held in ended:
+            if held.running is not None:
+                entry = {**held.running, "state": "failed", "output": cut(held.output)}
+                held.running, held.last = None, hash(tuple(entry.values()))
+                out.append(entry)
+        return out
 
     @staticmethod
     def _changed(held: _Held, entry: dict) -> dict | None:

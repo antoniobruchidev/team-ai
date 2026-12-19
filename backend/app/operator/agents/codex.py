@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.aio import end_tasks
 from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents import server_proc
@@ -234,7 +235,8 @@ class CodexAgent:
                 await client.aclose()
             raise
         if ctx.transcript is not None:
-            st.conversation = Conversation(ctx.transcript, turns)
+            st.conversation = Conversation(ctx.transcript, turns, lambda kind: log.warning(
+                "operator %s: a Codex item could not be shown in the conversation (%s)", ctx.slug, kind))
             st.reader = asyncio.create_task(self._read(st.conversation, ctx.slug))
         st.events = asyncio.create_task(self._events(st, ctx.slug, ctx.replies))
         return Launched(proc=pane, session_id=st.thread_id, files=[], state=st)
@@ -332,6 +334,8 @@ class CodexAgent:
                 if queue.empty() and client.closed.is_set():
                     st.status = "disconnected"
                     log.warning("operator %s: Codex server connection closed", slug)
+                    if st.conversation is not None:
+                        st.conversation.lost()
                     return
                 get = asyncio.create_task(queue.get())
                 await asyncio.wait({get, closed}, return_when=asyncio.FIRST_COMPLETED)
@@ -469,10 +473,7 @@ class CodexAgent:
         if not isinstance(st, _CxState) or st.closed:
             return
         st.closed = True
-        tasks = [t for t in (st.events, st.reader) if t is not None]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await end_tasks(st.events, st.reader)
         try:
             await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone, "Codex")
         finally:

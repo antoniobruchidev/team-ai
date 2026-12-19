@@ -3,6 +3,7 @@ harness-operator through the sudo rule; resume, stop and boot cleanup.
 
 The fake in tests/operator/fake_codex.py stands in for `codex`; no real agent runs."""
 
+import asyncio
 import contextlib
 import json
 import os
@@ -17,6 +18,7 @@ from app.config import Settings
 from app.main import create_app
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
+from app.transcript.codex import Conversation
 from op_user import as_operator_user
 
 HERE = Path(__file__).resolve().parent
@@ -768,6 +770,7 @@ def test_trouble_with_the_live_conversation_leaves_the_rest_working(client_codex
     assert wait_replies(client_codex, 1)[0]["text"] == "echo: hello"
     _wait(lambda: _status(client_codex)["state"] == "idle")
     assert "private words" not in caplog.text
+    assert len([r for r in caplog.records if "ValueError" in r.getMessage()]) == 1
     _stop(client_codex, fake_log, "wf")
 
 
@@ -778,17 +781,25 @@ def test_a_long_history_does_not_hold_up_a_wake(client_codex, fake_log, tmp_path
         {"type": "userMessage", "id": f"u{n}", "startedAtMs": 1_700_000_000_000, "content": [{"type": "text", "text": f"m{n}"}]},
         {"type": "commandExecution", "id": f"c{n}", "command": "ls", "status": "completed", "exitCode": 0,
          "aggregatedOutput": "y" * 2000}]} for n in range(3000)])
+    load, released = Conversation.load, []
+
+    async def held(self):
+        while not released:
+            await asyncio.sleep(0.01)
+        await load(self)
+
+    monkeypatch.setattr(Conversation, "load", held)
     _start(client_codex)
     _enqueue(client_codex)
     assert wait_replies(client_codex, 1)
+    assert not _available(client_codex)  # still loading
+    released.append(True)
     _wait(lambda: len(_conversation(client_codex)) == 6003)
     assert _texts(client_codex)[0] == "m0" and _texts(client_codex)[-1].startswith("echo: ")
     _stop(client_codex, fake_log, "wf")
 
 
 def test_a_start_that_fails_after_launch_leaves_no_conversation(client_codex, monkeypatch):
-    import asyncio
-
     async def broken(*a, **kw):
         await asyncio.sleep(0.3)  # long enough for the list to be started
         raise RuntimeError("database is locked")
@@ -808,4 +819,17 @@ def test_an_interrupted_turn_gives_the_note_live_and_after_a_resume(turns_2s, cl
     _stop(client_codex, fake_log, "wf")
     _start(client_codex)
     _wait(lambda: _texts(client_codex) == ["one", "working: one", "Interrupted"])
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_a_dropped_connection_ends_a_running_step_on_the_phone(client_codex, fake_log):
+    _start(client_codex)
+    _wait(lambda: _available(client_codex))
+    st = client_codex.app.state.operator.session_for("wf").launched.state
+    client_codex.portal.call(st.client.events().put, {"method": "item/started", "params": {
+        "threadId": st.thread_id, "turnId": "t", "item": {"type": "commandExecution", "id": "c", "command": "make",
+                                                            "status": "inProgress"}}})
+    _wait(lambda: [e["state"] for e in _conversation(client_codex)] == ["running"])
+    client_codex.portal.call(st.client._ws.close)
+    _wait(lambda: [e["state"] for e in _conversation(client_codex)] == ["failed"])
     _stop(client_codex, fake_log, "wf")

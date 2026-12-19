@@ -104,6 +104,17 @@ def test_command_states(status, exit_code, running, state):
     assert entry_of(command("c", status=status, exit_code=exit_code), running=running)["state"] == state
 
 
+@pytest.mark.parametrize("given,shown", [
+    ("/bin/bash -lc 'git status && ls'", "git status && ls"), ("sh -c ls", "ls"),
+    (["/usr/bin/zsh", "-lc", "echo 'a b'"], "echo 'a b'"), (["ls", "-l", "a b"], "ls -l 'a b'"),
+    ("bash -lc 'ls' extra", "bash -lc 'ls' extra"), ("bash -x script", "bash -x script"),
+    ("python -c 'print(1)'", "python -c 'print(1)'"), ("bash -lc 'unbalanced", "bash -lc 'unbalanced"),
+    ("git commit -m x", "git commit -m x"), ([1, 2], "")])
+def test_a_shell_wrapper_around_a_command_is_left_out(given, shown):
+    e = entry_of(command("c", given), running=False)
+    assert (e["title"], e["input"]) == (f"Ran: {shown}" if shown else "Bash", shown)
+
+
 def test_a_command_with_no_output_recorded():
     assert entry_of(command("c", output=None), running=False)["output"] == ""
 
@@ -148,6 +159,27 @@ def test_file_change():
 def test_compaction_is_a_note():
     e = entry_of(item("x", "contextCompaction"), running=False)
     assert (e["kind"], e["text"]) == ("note", "Conversation summarised")
+
+
+def test_an_unknown_item_with_a_tool_or_a_status_is_a_plain_step():
+    e = entry_of(item("d", "dynamicToolCall", tool="look_up", arguments={"a": 1}, status="failed"), running=False)
+    assert (e["kind"], e["title"], e["state"]) == ("step", "look_up", "failed") and '"a": 1' in e["input"]
+    e = entry_of(item("d", "imageGeneration", status="inProgress"), running=True)
+    assert (e["title"], e["state"]) == ("Image generation", "running")
+
+
+@pytest.mark.parametrize("type_", ["reasoning", "sleep"])
+def test_reasoning_and_sleep_stay_hidden_whatever_they_carry(type_):
+    assert entry_of(item("r", type_, status="completed", tool="x"), running=False) is None
+
+
+@pytest.mark.parametrize("questions,text", [
+    (["Which one?", "And when?"], "Which one?\nAnd when?"),
+    ([{"id": "q1", "question": "Which one?"}, {"text": "And when?"}, 5], "Which one?\nAnd when?")])
+def test_a_message_that_only_asks_shows_its_questions(questions, text):
+    e = entry_of({**said("a", ""), "questions": questions}, running=False)
+    assert (e["kind"], e["text"]) == ("say", text)
+    assert entry_of({**said("a", "Words"), "questions": questions}, running=False)["text"] == "Words"
 
 
 @pytest.mark.parametrize("type_", ["reasoning", "sleep", "somethingNew", None])
@@ -217,7 +249,7 @@ class Kept:
 @contextlib.asynccontextmanager
 async def following(turns, *before):
     kept = Kept()
-    conversation = Conversation(kept, turns)
+    conversation = kept.conversation = Conversation(kept, turns)
     for method, params in before:
         conversation.event(method, params)
 
@@ -291,8 +323,56 @@ async def test_started_output_and_completed_update_one_entry():
 async def test_a_flood_of_output_is_not_a_flood_of_puts():
     async with following([], started(command("c", "make", "inProgress", None, None))) as (kept, send):
         await send(*[delta("c", "x" * 10) for _ in range(5000)])
-        assert len(kept.calls) < 10
+        assert 3 <= len(kept.calls) < 10  # the list, the step, its first output, and where it is cut
+        assert kept.store.step("wf", "c")["output"].startswith("x" * DETAIL_MAX)
         assert len(kept.store.step("wf", "c")["output"]) < DETAIL_MAX + 100
+
+
+async def test_output_held_back_is_shown_later_without_more_of_it(monkeypatch):
+    monkeypatch.setattr("app.transcript.codex.OUTPUT_EVERY_S", 0.2)
+    async with following([], started(command("c", "make", "inProgress", None, None))) as (kept, send):
+        await send(delta("c", "one "), delta("c", "two"))
+        assert kept.store.step("wf", "c")["output"] == "one "
+        await asyncio.sleep(0.4)
+        assert kept.store.step("wf", "c")["output"] == "one two"
+        calls = len(kept.calls)
+        await send(delta("c", "!"), delta("c", "!"), completed(command("c", "make", output="all of it")))
+        await asyncio.sleep(0.4)
+        assert kept.store.step("wf", "c")["output"] == "all of it" and len(kept.calls) == calls + 2
+
+
+async def test_a_dropped_connection_ends_the_steps_still_running():
+    async with following([]) as (kept, send):
+        conversation = kept.conversation
+        await send(started(command("c", "make", "inProgress", None, None)), started(command("d", status="inProgress")))
+        conversation.lost()
+        await send()
+        assert [e["state"] for e in kept.entries()] == ["failed", "failed"]
+        await send(completed(command("c", "make")))
+        assert [e["state"] for e in kept.entries()] == ["done", "failed"]
+
+
+async def test_an_item_without_a_status_that_completed_is_done_also_in_a_running_turn():
+    search = item("s", "webSearch", query="words", action=None, results=None)
+    going = {**search, "id": "s2", "completedAtMs": None}
+    async with following([turn("t1", search, going, status="inProgress")]) as (kept, _):
+        assert [e["state"] for e in kept.entries()] == ["done", "running"]
+
+
+async def test_trouble_with_live_items_is_told_once_by_its_type_only(monkeypatch):
+    def boom(*a, **kw):
+        raise ValueError("made up private words")
+
+    told = []
+    conversation = Conversation(Kept(), [], told.append)
+    await conversation.load()
+    monkeypatch.setattr("app.transcript.codex.entry_of", boom)
+    for n in range(3):
+        conversation.event(*completed(said(f"a{n}", "x")))
+    task = asyncio.create_task(conversation.follow())
+    await conversation._queue.join()
+    task.cancel()
+    assert told == ["ValueError"]
 
 
 async def test_a_message_is_shown_once_and_only_put_when_it_changed():
@@ -388,7 +468,10 @@ async def test_ids_too_long_for_an_entry_are_shortened_not_lost():
         assert kept.shown() == ["One", "Two"]
 
 
-@pytest.mark.parametrize("turns", [None, {"a": 1}, [5], [{"id": "t"}], [turn("t", {"kind": "new shape"}, {"kind": "x"})]])
+@pytest.mark.parametrize("turns", [None, {"a": 1}, [5], [{"id": "t"}], [turn("t", {"kind": "new shape"}, {"kind": "x"})],
+                                   [turn("t", item("a", "newThing"), item("b", "newTool", tool="x", status="completed"))],
+                                   [turn("t", item("u", "userMessage", content={"new": 1}),
+                                         item("a", "agentMessage", text={"new": 1}), command("c"))]])
 async def test_a_history_of_another_shape_is_unreadable_and_never_shown_as_available(turns):
     kept = Kept()
     conversation = Conversation(kept, turns)
@@ -398,6 +481,14 @@ async def test_a_history_of_another_shape_is_unreadable_and_never_shown_as_avail
     conversation.broken()
     conversation.event(*completed(said("a", "late")))
     assert not kept.available() and kept.shown() == []
+
+
+@pytest.mark.parametrize("items", [
+    [user("u", ""), said("a", " ")], [item("r", "reasoning", summary=[], content=[])], [command("c")],
+    [item("u", "userMessage", content={"new": 1}), said("a", "Yo")], [{**said("a", None), "questions": ["Which?"]}]])
+async def test_a_history_with_little_to_show_is_still_readable(items):
+    async with following([turn("t1", *items)]) as (kept, _):
+        assert kept.available()
 
 
 async def test_a_long_history_arrives_whole_and_lets_others_run():
