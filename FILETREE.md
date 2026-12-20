@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:ce42f7d3-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:eed375a1-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -1339,11 +1339,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `LICENSE.md` — PolyForm Noncommercial License 1.0.0 for the phone app, with the required copyright notice. <!--hash:945c704b-->
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:650ff64f-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:153db011-->
 - `app.config.js` — Expo dynamic config: app.json plus the Cast plugin and receiver id, the notifications plugin, googleServicesFile and the EAS project id (all from the environment). <!--hash:1f41d789-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:45641941-->
+- `app.json` — Expo app config: name TeamAI, icon, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:23fb6d43-->
 - `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:6a5431a1-->
-- `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
+- `eas.json` — EAS config: build numbers kept by EAS, an internal preview profile (Android APK) and a TestFlight profile for iPhone. <!--hash:59a6bbf3-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
 - `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:e09bb968-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:900feb08-->

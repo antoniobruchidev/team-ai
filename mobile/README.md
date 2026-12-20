@@ -34,14 +34,13 @@ Run it after you change any of those, or upgrade `@xterm/xterm`, and commit the 
 
 Nothing below has been run by an agent. The builds upload the project to Expo's servers or need your signing keys, so they are yours to run.
 
-`eas.json` sets `"appVersionSource": "local"`: the version and build numbers come from `app.json`. The app carries no Expo project id in `app.json` (the public repository keeps it out). It is read from the `EAS_PROJECT_ID` environment variable: set it where you build, and for EAS cloud builds add it as an EAS environment variable too. Step 1 below shows where the id comes from.
+`eas.json` sets `"appVersionSource": "remote"`: EAS keeps the build numbers, the version comes from `app.json`. The app carries no Expo project id in `app.json` (the public repository keeps it out). It is read from the `EAS_PROJECT_ID` environment variable: set it where you build, and for EAS cloud builds add it as an EAS environment variable too. Step 1 below shows where the id comes from.
 
-Android and iPhone builds, each an installable "preview" build (`eas.json`: internal distribution, an APK on Android):
+An installable "preview" build for Android (an APK):
 
 ```bash
 cd mobile
 npx eas-cli@latest build -p android --profile preview
-npx eas-cli@latest build -p ios --profile preview
 ```
 
 Or build and install on an Android phone connected to this machine:
@@ -51,7 +50,14 @@ cd mobile
 npx expo run:android
 ```
 
-The iPhone build needs an Apple developer account and the phone registered with it for internal distribution (EAS asks for the phone's identifier when you run the build).
+The iPhone app goes through TestFlight and needs a paid Apple developer account. This builds it and sends it to App Store Connect:
+
+```bash
+cd mobile
+npx eas-cli@latest build -p ios --profile testflight --auto-submit
+```
+
+The first time, EAS asks you to sign in to Apple, sets up the signing certificate and the push key, and creates the app in App Store Connect. Its identifier, `dev.antoniobruchi.teamai`, is permanent there; if you build your own copy, use one of your own. Keep your App Store Connect key and its ids out of `eas.json`, as the repository is public.
 
 ### Push notifications (the owner sets these up once)
 
@@ -63,7 +69,7 @@ Notifications for a workflow's waiting nodes (see "Answer waiting nodes on the p
 4. In Firebase, go to Project settings, Service accounts, and generate a new private key. In `mobile/`, run `npx eas-cli@latest credentials -p android`, choose a build profile (the key is kept for the app, so any profile will do), then Google Service Account, then "Manage your Google Service Account Key for Push Notifications (FCM V1)", and upload the key.
 5. Build a new preview APK and install it.
 6. In the app, open the workflow list, tap a workflow's bell and allow notifications. Then close the app and run a workflow with a Human input while the app is closed.
-7. Later, for iPhone: upload an Apple push key through `npx eas-cli@latest credentials` for iOS, and make a TestFlight build.
+7. For iPhone: let EAS set up the Apple push key when the TestFlight build asks for it, or do it later through `npx eas-cli@latest credentials -p ios`.
 
 People who install your APK need none of this. Their TeamAI only needs outbound internet to reach `exp.host`.
 

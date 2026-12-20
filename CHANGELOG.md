@@ -25,6 +25,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The phone's Super pane has an X to close it, and it closes by itself when you stop the super-operator. While it is open, the robot icon has a white ring.
 - The phone's Super pane shows a button per choice when the super-operator's session asks something, as the Operator pane does.
 - The phone app shows the Operator's and Super's conversation as text that fits the phone, with tool calls on one line. A button switches to the live terminal. Questions with choices get a button per choice, also when Codex asks them in a message.
+- The phone app has its own icon.
 
 ### Changed
 
