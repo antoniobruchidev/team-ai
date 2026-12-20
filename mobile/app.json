@@ -15,6 +15,7 @@
         "NSMicrophoneUsageDescription": "TeamAI records your voice messages for the Operator.",
         "NSSpeechRecognitionUsageDescription": "TeamAI can turn your voice into text on this phone.",
         "NSLocalNetworkUsageDescription": "TeamAI looks for a Chromecast or Google TV on your Wi-Fi to cast the canvas to.",
+        "NSPhotoLibraryUsageDescription": "TeamAI does not open your photos. A file library inside the app can, so iOS requires this text.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
