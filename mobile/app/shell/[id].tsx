@@ -12,6 +12,7 @@ import { MONO } from '@/mono';
 import { colors } from '@/theme';
 import { TerminalView, type TerminalViewHandle } from '@/TerminalView';
 import { useUnlock } from '@/unlock';
+import { straightText } from '@/waits';
 
 const STATE_POLL_MS = 3_000;
 /** The backend ignores an Enter that comes too soon after a viewer attached: Run waits this long after
@@ -231,7 +232,7 @@ function ShellBody({ id, slug }: { id: string | null; slug: string | null }) {
 
   const sendTyped = () => {
     if (!view.keys || !typed) return;
-    term.current?.send(utf8(typed));
+    term.current?.send(utf8(Platform.OS === 'ios' ? straightText(typed) : typed));
     setTyped('');
   };
 

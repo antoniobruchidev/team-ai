@@ -4,15 +4,16 @@ import { reportFailure } from '@/authSignal';
 import { usePrefs } from '@/stores/prefs';
 import { useWaits } from '@/stores/waits';
 import { ensureUnlock, lapsed } from '@/unlock';
+import { parseJsonAnswer } from '@/waits';
 import { createVoiceFlow, VoiceError, MESSAGES, type ClipRecorder, type VoiceState } from './flow';
 import { removeClip } from './recorder';
 import { onMachine, onPhone } from './transcribe';
 
-// The app's one voice flow, shared by the record button and the review sheet, with its real side effects.
+// The app's one voice flow, used by the message box, with its real side effects.
 
 let bound: ClipRecorder | null = null;
 
-/** The record button lends the flow its screen's recorder while it is mounted. Returns the unbind. */
+/** The message box lends the flow its screen's recorder while it is mounted. Returns the unbind. */
 export function bindRecorder(r: ClipRecorder): () => void {
   bound = r;
   return () => {
@@ -33,7 +34,17 @@ export const voice = createVoiceFlow({
   phone: onPhone,
   transcribe: onMachine,
   remove: removeClip,
-  toCard: (text) => useWaits.getState().appendDraft(text),
+  answer: async ({ key, json }, text) => {
+    let value: unknown = text;
+    if (json) {
+      const parsed = parseJsonAnswer(text);
+      if (!parsed.ok) throw new VoiceError(parsed.message);
+      value = parsed.value;
+    }
+    const outcome = await useWaits.getState().answer(value, key);
+    if (outcome === 'other') throw new VoiceError(MESSAGES.noLongerWaiting);
+    if (outcome === 'error') throw new VoiceError(useWaits.getState().error ?? MESSAGES.cannotReach);
+  },
   post: (path, json, opts) => api(path, { method: 'POST', json, unlock: opts?.unlock }),
   unlock: { ensure: ensureUnlock, lapsed },
   now: () => Date.now(),

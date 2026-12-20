@@ -1,4 +1,5 @@
-import type { Target } from './voice/flow';
+import type { AnswerTarget, Target } from './voice/flow';
+import { cardKind, waitKey, type Wait } from './waits';
 
 export type SuperView = 'closed' | 'stopped' | 'locked' | 'terminal';
 
@@ -23,10 +24,16 @@ export function dogsSwitch(a: { dogs: boolean; dogsBlocked: string | null }): {
   return { value: a.dogs, disabled: blocked, reason: blocked ? a.dogsBlocked : null };
 }
 
-/** Where the record button sends the text: the card's box while a Human input is up, else the super-operator while its pane is open (none when it is
+/** The card's node when its answer is a text or JSON, which the message box takes. */
+export function answerTarget(wait: Wait | null, aside: boolean): AnswerTarget | null {
+  const kind = wait && !aside ? cardKind(wait) : null;
+  return wait && (kind === 'text' || kind === 'json') ? { kind: 'answer', key: waitKey(wait), name: wait.name, json: kind === 'json' } : null;
+}
+
+/** Where the message box sends the text: the Human input whose card is up, else the super-operator while its pane is open (none when it is
  * stopped), else the chosen workflow's Operator, or none. */
-export function voiceTarget(a: { superOpen: boolean; running: boolean; slug: string | null; answering: boolean }): Target | null {
-  if (a.answering) return { kind: 'answer' };
+export function voiceTarget(a: { superOpen: boolean; running: boolean; slug: string | null; answering: AnswerTarget | null }): Target | null {
+  if (a.answering) return a.answering;
   if (a.superOpen) return a.running ? { kind: 'super' } : null;
   return a.slug ? { kind: 'operator', slug: a.slug } : null;
 }

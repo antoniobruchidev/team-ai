@@ -80,13 +80,11 @@ it('test the same wait does not clear aside', async () => {
 it('test answer posts node_id and value to the run\'s input route', async () => {
   served = [wait({ run_id: 'run 1' })];
   await useWaits.getState().poll();
-  useWaits.getState().setDraft('hello');
   await answerShown('hello');
   expect(mockApi).toHaveBeenLastCalledWith('/api/runs/run%201/input', { method: 'POST', json: { node_id: 'n1', value: 'hello' } });
   const s = useWaits.getState();
   expect(s.waits).toEqual([]);
   expect(s.sending).toBe(false);
-  expect(s.draft).toBe('');
 });
 
 it('test answer carries the wait\'s iteration', async () => {
@@ -173,19 +171,6 @@ it('test the same node at the next iteration shows again after it was answered',
   expect(s.aside).toBe(false);
 });
 
-it('the draft resets when the current wait changes', async () => {
-  served = [wait()];
-  await useWaits.getState().poll();
-  useWaits.getState().setDraft('typed');
-  useWaits.getState().appendDraft('more');
-  expect(useWaits.getState().draft).toBe('typed more');
-  await useWaits.getState().poll();
-  expect(useWaits.getState().draft).toBe('typed more');
-  served = [wait({ node_id: 'n0', since: 0 }), wait()];
-  await useWaits.getState().poll();
-  expect(useWaits.getState().draft).toBe('');
-});
-
 it('test an answer for a wait no longer shown posts nothing', async () => {
   served = [wait({ node_id: 'a' })];
   await useWaits.getState().poll();
@@ -194,7 +179,7 @@ it('test an answer for a wait no longer shown posts nothing', async () => {
   served = [wait({ node_id: 'b', since: 2 })];
   await useWaits.getState().poll();
   mockApi.mockClear();
-  await useWaits.getState().answer('for a', shownKey);
+  expect(await useWaits.getState().answer('for a', shownKey)).toBe('other');
   expect(mockApi).not.toHaveBeenCalled();
   expect(current(useWaits.getState())?.node_id).toBe('b');
   expect(useWaits.getState().sending).toBe(false);

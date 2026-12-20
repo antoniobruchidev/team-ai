@@ -1,12 +1,9 @@
-import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { keyboardBehavior } from '@/keyboardBehavior';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Markdown } from '@/Markdown';
 import { WaitDisplay } from '@/WaitMedia';
-import { MONO } from '@/mono';
 import { current, useWaits } from '@/stores/waits';
 import { colors } from '@/theme';
-import { buttonsOf, cardKind, choicesOf, detailsText, kindLabel, parseJsonAnswer, waitKey, type Wait } from '@/waits';
+import { buttonsOf, cardKind, choicesOf, detailsText, kindLabel, waitKey, type Wait } from '@/waits';
 
 /** The oldest node of the picked workflow waiting for the owner, over both panes of the main screen. */
 export function WaitCard() {
@@ -19,51 +16,19 @@ function Card({ wait }: { wait: Wait }) {
   const kind = cardKind(wait);
   const sending = useWaits((s) => s.sending);
   const error = useWaits((s) => s.error);
-  const draft = useWaits((s) => s.draft);
   const answerAny = useWaits((s) => s.answer);
   const setAside = useWaits((s) => s.setAside);
-  const setDraft = useWaits((s) => s.setDraft);
-  const [jsonError, setJsonError] = useState<string | null>(null);
   const slug = useWaits((s) => s.slug);
   const label = kindLabel(wait);
   // Answers only the wait drawn here: if a poll put another in its place meanwhile, nothing is sent.
   const answer = (value: unknown) => answerAny(value, waitKey(wait));
 
-  const sendDraft = () => {
-    if (kind === 'json') {
-      const parsed = parseJsonAnswer(draft);
-      if (!parsed.ok) return setJsonError(parsed.message);
-      void answer(parsed.value);
-    } else {
-      void answer(draft);
-    }
-  };
-
   let body: React.ReactNode = null;
   let footer: React.ReactNode = null;
-  if (kind === 'text' || kind === 'json') {
-    body = (
-      <>
-        {!!wait.prompt && <Text style={styles.prompt}>{wait.prompt}</Text>}
-        <TextInput
-          multiline
-          value={draft}
-          onChangeText={(t) => {
-            setDraft(t);
-            setJsonError(null);
-          }}
-          editable={!sending}
-          placeholder={kind === 'json' ? '{ }' : 'Your answer'}
-          placeholderTextColor={colors.muted}
-          autoCapitalize={kind === 'json' ? 'none' : 'sentences'}
-          autoCorrect={kind !== 'json'}
-          style={[styles.input, kind === 'json' && styles.mono]}
-          accessibilityLabel="Your answer"
-        />
-        {!!jsonError && <Text style={styles.error}>{jsonError}</Text>}
-      </>
-    );
-    footer = <Button text="Send" onPress={sendDraft} disabled={sending || (kind === 'text' && !draft.trim())} />;
+  // A text or JSON answer is typed, or spoken, in the message box under the card.
+  const boxed = kind === 'text' || kind === 'json';
+  if (boxed) {
+    body = !!wait.prompt && <Text style={styles.prompt}>{wait.prompt}</Text>;
   } else if (kind === 'boolean') {
     body = !!wait.prompt && <Text style={styles.prompt}>{wait.prompt}</Text>;
     footer = (
@@ -111,7 +76,7 @@ function Card({ wait }: { wait: Wait }) {
   }
 
   return (
-    <KeyboardAvoidingView style={styles.card} behavior={keyboardBehavior(Platform.OS)}>
+    <View style={styles.card}>
       <View style={styles.header}>
         <Text style={[styles.tag, { backgroundColor: label === 'Human input' ? colors.superAmber : colors.superGreen }]}>{label}</Text>
         <Text style={styles.name} numberOfLines={1}>
@@ -129,13 +94,13 @@ function Card({ wait }: { wait: Wait }) {
       >
         {body}
       </ScrollView>
-      {!!error && (
+      {!!error && !boxed && (
         <Text style={[styles.error, styles.footerError]} accessibilityRole="alert">
           {error}
         </Text>
       )}
       {footer && <View style={styles.footer}>{footer}</View>}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -180,19 +145,6 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   bodyContent: { padding: 14, gap: 8 },
   prompt: { color: colors.text, fontSize: 16, marginBottom: 4 },
-  input: {
-    minHeight: 150,
-    maxHeight: 300,
-    textAlignVertical: 'top',
-    backgroundColor: colors.panel2,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    color: colors.text,
-    fontSize: 15,
-    padding: 10,
-  },
-  mono: { fontFamily: MONO },
   choice: {
     backgroundColor: colors.panel2,
     borderWidth: 1,

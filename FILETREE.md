@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:ce42f7d3-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:50d26394-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -909,7 +909,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:7a520fd5-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:70afa9b8-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -1339,11 +1339,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/
 
 - `LICENSE.md` — PolyForm Noncommercial License 1.0.0 for the phone app, with the required copyright notice. <!--hash:945c704b-->
-- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:650ff64f-->
+- `README.md` — How to run the phone app's tests, rebuild its terminal page, build and install it (project id from EAS_PROJECT_ID), set up push notifications once, and cast to a TV with your own receiver. <!--hash:d974e02b-->
 - `app.config.js` — Expo dynamic config: app.json plus the Cast plugin and receiver id, the notifications plugin, googleServicesFile and the EAS project id (all from the environment). <!--hash:1f41d789-->
-- `app.json` — Expo app config: name TeamAI, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:45641941-->
+- `app.json` — Expo app config: name TeamAI, icon, bundle ids, dark UI, permissions, router without sitemap, secure store kept out of Android backups, camera, audio and speech plugins, local network text for Cast. <!--hash:e1c5b80b-->
 - `cast.json` — The Google Cast receiver app id the build casts to; empty means no Cast button. <!--hash:6a5431a1-->
-- `eas.json` — EAS config: app versions taken from app.json (local), and one internal preview build profile (Android APK). <!--hash:096ac667-->
+- `eas.json` — EAS config: build numbers kept by EAS, an internal preview profile (Android APK) and a TestFlight profile for iPhone. <!--hash:59a6bbf3-->
 - `jest.config.js` — Jest config for the mobile app using jest-expo and the @/ alias. <!--hash:848e5156-->
 - `package.json` — Mobile app package manifest pinned to the Expo SDK 57 family. <!--hash:e09bb968-->
 - `tsconfig.json` — TypeScript config for the mobile app with the @/ alias to src/. <!--hash:900feb08-->
@@ -1353,7 +1353,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `+native-intent.ts` — expo-router's hook for links from outside the app: a launching link opens the home screen, a link while running is dropped. <!--hash:fd76f68d-->
 - `_layout.tsx` — Root layout: header-less Stack behind the sign-in gate, the waits poll, and the waiting strip under every app screen but the main one. <!--hash:f972a91b-->
 - `files.tsx` — Files screen: what the chosen workflow Operator and the super-operator handed over, files and shell commands newest first, polled while shown. <!--hash:0878adeb-->
-- `index.tsx` — Main screen: top bar, the chosen workflow's Operator and Super panes while shown, the waiting card over them, the voice review sheet, the waiting strip and the red record button. <!--hash:bedf0f8d-->
+- `index.tsx` — Main screen: top bar, the chosen workflow's Operator and Super panes while shown, the waiting card over them, the waiting strip and the message box, kept above the keyboard. <!--hash:ea9b4d36-->
 - `proposals.tsx` — Proposals screen: list of what waits for the owner, detail view, confirmed approve and reject. <!--hash:e114653c-->
 - `settings.tsx` — Settings screen: server and sign-out, transcription mode and language, the TV address, shell lock, and the About attribution. <!--hash:7a170bc2-->
 - `sign-in.tsx` — Sign-in screen: QR scanner and Paste link field for the Connect phone link, asking Connect to <host>? before pairing. <!--hash:d37519ac-->
@@ -1366,7 +1366,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:98323fbe-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:18189611-->
 
 ## mobile/scripts/
 
@@ -1375,7 +1375,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/
 
 - `Choices.tsx` — A button per choice of an on-screen menu or of a question asked in a message, with the question above and Esc or Not now last. <!--hash:651f1d7a-->
-- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, follows the newest entry or keeps its place, and jumps to the latest. <!--hash:4dc96ca0-->
+- `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, follows the newest entry or keeps its place, and jumps to the latest. <!--hash:e462f3b0-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:22878c53-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:d6cf4c88-->
 - `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, following the newest entry, and the fallbacks, state line, menu question and step details. <!--hash:1a3453b0-->
@@ -1384,7 +1384,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:cf116ebe-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:5d7b6a3e-->
 - `UnlockSheet.tsx` — Modal asking for the shell password for the named server and reason, with Unlock and Cancel; cancelled when the app goes to the background. <!--hash:4c819abc-->
-- `WaitCard.tsx` — Full-screen card over the main screen's panes for the oldest waiting node: text, JSON, yes/no, Picker and Display answers, and Aside. <!--hash:88e69b4d-->
+- `WaitCard.tsx` — Full-screen card over the main screen's panes for the oldest waiting node: text, JSON, yes/no, Picker and Display answers, and Aside. <!--hash:18cadb89-->
 - `WaitMedia.tsx` — Shows a waiting Display's images, audio, video and sandboxed HTML page on the card, resolving blob references once per wait. <!--hash:bcb6521c-->
 - `WaitStrip.tsx` — Amber strip that brings the waiting card back (main screen when aside, every other app screen), or the short Already answered notice. <!--hash:9937fbcc-->
 - `api.test.ts` — Tests headers, refusals, the request deadline and its 408, non-JSON answers, reachability changes, socket URLs and raw bodies. <!--hash:363122fe-->
@@ -1433,8 +1433,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `stateLine.ts` — The line a pane shows about its agent: working, waiting for you, or may be waiting after 10 s of a still screen. <!--hash:2f0335ce-->
 - `superColor.test.ts` — Tests the Super chip colours for stopped, running and dogs-out states, with the pane open and closed. <!--hash:484e91e3-->
 - `superColor.ts` — Chooses the Super chip's background (red, amber, green) and icon colour from the super-operator's state. <!--hash:66e51c99-->
-- `superPane.test.ts` — Tests for the super pane decisions. <!--hash:ac186352-->
-- `superPane.ts` — Pure decisions of the super pane: which view, dogs label and switch, voice target, error line. <!--hash:13151ba6-->
+- `superPane.test.ts` — Tests for the super pane decisions. <!--hash:e968a167-->
+- `superPane.ts` — Pure decisions of the super pane: which view, dogs label and switch, voice target, error line. <!--hash:4679b85c-->
 - `terminalBridge.test.ts` — Tests the terminal outbox order, byte merging, frame scheduling and dispose, and which page messages are accepted. <!--hash:fcad7c0e-->
 - `terminalBridge.ts` — Terminal page message types (a screen's rows, and which are wrapped), the per-frame outbox that batches output into one injected script, and the parser for page messages. <!--hash:f3f9e4cb-->
 - `terminalFeed.test.ts` — Tests the terminal feed with a fake socket: order of frames, reconnect and reset, up and down, refusal codes, close, input and background. <!--hash:6f334142-->
@@ -1462,8 +1462,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen, only since its feed last came up: the choices to offer (an answered one is hidden briefly), what they ask, and when the screen last changed; for both panes. <!--hash:6a874ea5-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
-- `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->
-- `waits.ts` — Types and pure helpers for nodes waiting for the owner: wait key, card kind, kind label, Picker choices, Display buttons, JSON check, strip text, answer outcome. <!--hash:1666c44d-->
+- `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:89264f2b-->
+- `waits.ts` — Types and pure helpers for nodes waiting for the owner: wait key, card kind, kind label, Picker choices, Display buttons, JSON check, strip text, answer outcome. <!--hash:b9eff8f5-->
 - `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->
 - `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:279b380f-->
 
@@ -1487,30 +1487,30 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `operator.ts` — Polls and controls the chosen workflow's Operator: state, waiting for the owner, agent, menus, start and stop. <!--hash:3edf7068-->
 - `prefs.test.ts` — Tests the phone settings store: defaults, saving and reading back, damaged values, a late load. <!--hash:b57cc3a0-->
 - `prefs.ts` — Phone settings kept in secure storage: transcribe on the phone or the machine, the phone's recognition language, and the TV address for casting. <!--hash:1a2253ba-->
-- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:0b54f93b-->
+- `reset.test.ts` — Tests that the reset stops polling, empties stores and clears secure-store keys, and that late unsubscribes are harmless. <!--hash:f1346e0c-->
 - `reset.ts` — Sign-out reset: stops all pollers, empties the stores and forgets the remembered workflow and files-seen keys. <!--hash:8b20373b-->
 - `superStatus.test.ts` — Tests state and waiting, one timer for many followers, stale answers dropped, unlock use and error handling. <!--hash:0ee75f63-->
 - `superStatus.ts` — Shared super-operator status poll (state, waiting for the owner, dogs); start and dogs-out ask for the shell password first and retry once on a lapse. <!--hash:e8aea0f4-->
 - `ui.test.ts` — Tests that each pane's view starts on the conversation, changes alone and is reset by sign-out. <!--hash:d9999de2-->
 - `ui.ts` — Small zustand store: whether the super pane is open, and whether each pane shows the conversation or the terminal. <!--hash:308aec39-->
-- `waits.test.ts` — Tests the waits store: order and skipped kinds, aside on a new wait, one answer per tap, 409 handling, stale-slug drop and next iterations. <!--hash:ebb364fb-->
-- `waits.ts` — Waits store: polls the picked workflow's waiting nodes every 2 s, answers the oldest once, tracks aside, draft and the Already answered notice. <!--hash:e2eea212-->
+- `waits.test.ts` — Tests the waits store: order and skipped kinds, aside on a new wait, one answer per tap, 409 handling, stale-slug drop and next iterations. <!--hash:38ccc2a3-->
+- `waits.ts` — Waits store: polls the picked workflow's waiting nodes every 2 s, answers the oldest once and says how it went, tracks aside and the Already answered notice. <!--hash:33f15f58-->
 - `workflows.test.ts` — Tests loading, remembering, falling back and picking workflows. <!--hash:ca3ccbd3-->
 - `workflows.ts` — Workflow list (with each one's waiting-for-you flag) and the chosen workflow, remembered across launches in secure storage. <!--hash:abdabeda-->
 
 ## mobile/src/voice/
 
-- `RecordButton.tsx` — Red round record button: microphone, stop square with elapsed time, spinner; discards a recording when the screen or app is left. <!--hash:6d335b34-->
-- `ReviewSheet.tsx` — Sheet over a pane's lower part showing the heard text read-only, where it goes, with Send and Cancel. <!--hash:19aaaf85-->
-- `flow.test.ts` — Tests the voice flow with fakes: both modes, cancel, empty text, captured target, 5:00 stop, errors, Super unlock retry. <!--hash:cc9bc905-->
-- `flow.ts` — Pure voice state machine: record, transcribe, review, send to the captured Operator or Super target, limits and error sentences. <!--hash:abc593a6-->
-- `recordTap.test.ts` — Tests for the record tap and review target decisions. <!--hash:5c343fd9-->
-- `recordTap.ts` — Record-button tap decision (a tap during recording always stops) and which target the review sheet shows. <!--hash:1d3c6216-->
+- `Composer.test.tsx` — Tests the message box with the real flow: typing, recording into it, correcting, discarding, answering a waiting node and no target. <!--hash:2021ae3b-->
+- `Composer.tsx` — Message box under the panes: type or record a message for the Operator or Super, or a waiting Human input's answer; Discard and Send take the record button's place once it holds text. <!--hash:fe57c6b8-->
+- `flow.test.ts` — Tests the message flow with fakes: typing, both voice modes, cancel, captured target, 5:00 stop, a refused send keeping its text, Super unlock retry. <!--hash:4347a7cc-->
+- `flow.ts` — Pure message state machine: type, or record and transcribe, into one draft; send it to its captured Operator, Super or card target; limits and error sentences. <!--hash:a0aa60d7-->
+- `recordTap.test.ts` — Tests for the record tap, draft target and box hint decisions. <!--hash:66ce84cf-->
+- `recordTap.ts` — Record-button tap decision (a tap during recording always stops), the draft's target and the empty message box's hint. <!--hash:524ee099-->
 - `recorder.test.ts` — Tests the clip recorder: microphone permission, recording mode, file size from disk, discard deletes the clip. <!--hash:56599da6-->
 - `recorder.ts` — Records mono AAC m4a clips with expo-audio for the voice flow; reads clip size and deletes clips. <!--hash:f8d6cb42-->
 - `transcribe.test.ts` — Tests the clip upload's multipart field and the phone recogniser: permission, segments, silence, errors, abort. <!--hash:e43f0469-->
 - `transcribe.ts` — Turns voice into text: uploads a clip to the machine's transcriber, or runs the phone's own speech recognition live. <!--hash:025c4983-->
-- `voice.ts` — The app's single voice flow wired to the recorder, transcribers, API and shell unlock, with its React hook. <!--hash:4b021180-->
+- `voice.ts` — The app's single voice flow wired to the recorder, transcribers, API and shell unlock, with its React hook. <!--hash:d99f7d49-->
 
 ## mobile/terminal-web/
 

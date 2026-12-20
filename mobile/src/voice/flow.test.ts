@@ -65,7 +65,7 @@ function setup(over: Partial<FlowDeps> = {}) {
       timers.push(t);
       return () => void (t.live = false);
     },
-    toCard: jest.fn(),
+    answer: jest.fn(async () => {}),
     failed: jest.fn(),
     ...over,
   };
@@ -258,7 +258,7 @@ test.each([
   [413, 'the text is longer than 20000 characters', 'The message is too long'],
   [422, 'the text is empty', 'Nothing to send'],
   [409, 'No desktop tab has this workflow open: open it on the computer and say it again.', 'No desktop tab has this workflow open: open it on the computer and say it again.'],
-])('sending refused with %i (%s) ends in an error', async (status, detail, message) => {
+])('sending refused with %i (%s) keeps the text and says why', async (status, detail, message) => {
   const { flow, deps } = setup();
   (deps.post as jest.Mock).mockRejectedValueOnce(new Failure(status, detail));
   flow.tap(op);
@@ -267,7 +267,7 @@ test.each([
   await flush();
   flow.send();
   await flush();
-  expect(flow.get()).toEqual({ kind: 'error', message });
+  expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'hello from the machine', error: message });
   expect(deps.failed).toHaveBeenCalled();
 });
 
@@ -367,7 +367,7 @@ describe('the super target', () => {
     flow.send();
     await flush();
     expect(deps.post).toHaveBeenCalledTimes(2);
-    expect(flow.get().kind).toBe('error');
+    expect(flow.get()).toMatchObject({ kind: 'review', target: sup, error: expect.any(String) });
   });
 
   test('409 says the super-operator is not running', async () => {
@@ -376,7 +376,7 @@ describe('the super target', () => {
     await toReview(flow);
     flow.send();
     await flush();
-    expect(flow.get()).toEqual({ kind: 'error', message: 'The super-operator is not running' });
+    expect(flow.get()).toEqual({ kind: 'review', target: sup, text: 'hello from the machine', error: 'The super-operator is not running' });
   });
 });
 
@@ -459,7 +459,7 @@ describe('timeouts', () => {
     flow.send();
     await flush();
     expect(deps.post).toHaveBeenCalledTimes(1);
-    expect(flow.get()).toEqual({ kind: 'error', message: MESSAGES.mayHaveArrived });
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'hello from the machine', error: MESSAGES.mayHaveArrived });
     expect(MESSAGES.mayHaveArrived).toBe('No answer from TeamAI: it may have arrived. Check the session before sending again.');
   });
 
@@ -471,7 +471,7 @@ describe('timeouts', () => {
     await flush();
     expect(deps.post).toHaveBeenCalledTimes(1);
     expect(deps.unlock.lapsed).not.toHaveBeenCalled();
-    expect(flow.get()).toEqual({ kind: 'error', message: MESSAGES.mayHaveArrived });
+    expect(flow.get()).toEqual({ kind: 'review', target: { kind: 'super' }, text: 'hello from the machine', error: MESSAGES.mayHaveArrived });
   });
 
   test('a double send posts once', async () => {
@@ -601,18 +601,109 @@ describe('voiceMessage without an answer', () => {
   });
 });
 
-test('a review for the card goes to toCard and nothing is posted', async () => {
+test('an answer goes to the waiting node, and a refusal keeps the text with its reason', async () => {
   const { flow, deps, posts } = setup();
-  const card: Target = { kind: 'answer' };
+  const card: Target = { kind: 'answer', key: 'k', name: 'Ask', json: false };
   flow.tap(card);
   await flush();
   flow.tap(card);
   await flush();
-  expect(flow.get()).toEqual({ kind: 'review', target: card, text: 'hello from the machine' });
+  (deps.answer as jest.Mock).mockRejectedValueOnce(new VoiceError(MESSAGES.noLongerWaiting));
   flow.send();
   await flush();
-  expect(deps.toCard).toHaveBeenCalledWith('hello from the machine');
+  expect(flow.get()).toEqual({ kind: 'review', target: card, text: 'hello from the machine', error: MESSAGES.noLongerWaiting });
+  flow.send();
+  await flush();
+  expect(deps.answer).toHaveBeenLastCalledWith(card, 'hello from the machine');
   expect(posts).toEqual([]);
-  expect(deps.post).not.toHaveBeenCalled();
   expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+});
+
+describe('typing', () => {
+  const beta: Target = { kind: 'operator', slug: 'beta' };
+
+  test('typed text is sent without recording, trimmed', async () => {
+    const { flow, posts, recorder } = setup();
+    flow.edit('what is', op);
+    flow.edit('what is left?\n', op);
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'what is left?\n' });
+    flow.send();
+    await flush();
+    expect(posts).toEqual([{ path: '/api/workflows/alpha/operator/text', json: { text: 'what is left?' }, unlock: false }]);
+    expect(recorder.start).not.toHaveBeenCalled();
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+  });
+
+  test('a draft keeps the target it was started for; emptied, the next one takes the new target', () => {
+    const { flow } = setup();
+    flow.edit('a', op);
+    flow.edit('ab', beta);
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'ab' });
+    flow.edit('', beta);
+    expect(flow.get()).toEqual({ kind: 'idle', notice: null });
+    flow.edit('c', beta);
+    expect(flow.get()).toEqual({ kind: 'review', target: beta, text: 'c' });
+  });
+
+  test('the heard text can be corrected before it is sent', async () => {
+    const { flow, posts } = setup();
+    flow.tap(op);
+    await flush();
+    flow.edit('typed while recording', op);
+    expect(flow.get().kind).toBe('recording');
+    flow.tap(op);
+    flow.edit('typed while transcribing', op);
+    await flush();
+    flow.edit('hello from the machine, please', op);
+    flow.send();
+    await flush();
+    expect(posts[0].json).toEqual({ text: 'hello from the machine, please' });
+  });
+
+  test('blank text or no target sends nothing', async () => {
+    const { flow, posts } = setup();
+    flow.edit('lost', null);
+    expect(flow.get().kind).toBe('idle');
+    flow.edit(' \n', op);
+    flow.send();
+    await flush();
+    expect(posts).toEqual([]);
+    expect(flow.get().kind).toBe('review');
+  });
+
+  test('nothing is typed while the microphone is opening', async () => {
+    const { flow } = setup();
+    flow.tap(op);
+    flow.edit('x', op);
+    expect(flow.get().kind).toBe('idle');
+    await flush();
+    expect(flow.get().kind).toBe('recording');
+  });
+
+  test('typing over an error or a notice is not ended by its timer', async () => {
+    const { flow, advance } = setup({ transcribe: jest.fn(async () => Promise.reject(new Failure(502))) });
+    flow.tap(op);
+    await flush();
+    flow.tap(op);
+    await flush();
+    expect(flow.get().kind).toBe('error');
+    flow.edit('typed instead', op);
+    advance(ERROR_MS);
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'typed instead' });
+  });
+
+  test("a refused send's reason goes on a tap or an edit, and the text can be sent again", async () => {
+    const { flow, deps, posts } = setup();
+    (deps.post as jest.Mock).mockRejectedValueOnce(new Failure(409, 'the operator is not running'));
+    flow.edit('hi', op);
+    flow.send();
+    await flush();
+    expect(flow.get()).toMatchObject({ text: 'hi', error: MESSAGES.operatorNotRunning });
+    flow.dismiss();
+    expect(flow.get()).toEqual({ kind: 'review', target: op, text: 'hi' });
+    flow.send();
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(flow.get().kind).toBe('idle');
+  });
 });
