@@ -2,7 +2,9 @@
 // with error(message). Typing goes from idle straight to review, the one draft typed and heard text share. Every side effect is injected (recorder, recogniser, transcriber, sender, unlock,
 // clock), so nothing here imports React or Expo.
 
-export type Target = { kind: 'operator'; slug: string } | { kind: 'super' } | { kind: 'answer' };
+/** A waiting Human input: `key` is its wait's, so a text never answers another one. */
+export type AnswerTarget = { kind: 'answer'; key: string; name: string; json: boolean };
+export type Target = { kind: 'operator'; slug: string } | { kind: 'super' } | AnswerTarget;
 export type Mode = 'phone' | 'machine';
 export type PhoneLanguage = 'it-IT' | 'en-US';
 
@@ -33,6 +35,7 @@ export const MESSAGES = {
   cannotReach: 'Cannot reach TeamAI',
   micRefused: "Allow the microphone in the phone's settings",
   noRecognizer: 'This phone has no speech recognition: switch to On my machine in Settings',
+  noLongerWaiting: 'This node is no longer waiting for that answer: nothing was sent',
   nothingHeard: 'Nothing was heard',
   nothingRecorded: 'Nothing was recorded',
   mayHaveArrived: 'No answer from TeamAI: it may have arrived. Check the session before sending again.',
@@ -88,8 +91,8 @@ export interface FlowDeps {
   transcribe(uri: string): Promise<string>;
   /** Deletes a temporary clip. */
   remove(uri: string): void;
-  /** Types the text into the waiting card's box (nothing goes to the server; the owner sends from the card). */
-  toCard(text: string): void;
+  /** Answers the waiting node; throws a VoiceError with the reason when it could not. */
+  answer(target: AnswerTarget, text: string): Promise<void>;
   post(path: string, json: unknown, opts?: { unlock?: boolean }): Promise<unknown>;
   unlock: { ensure(reason?: string): Promise<boolean>; lapsed(): void };
   now(): number;
@@ -310,7 +313,7 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
 
   async function deliver(target: Target, text: string): Promise<'sent' | 'cancelled' | { gesture: GestureAnswer }> {
     if (target.kind === 'answer') {
-      deps.toCard(text);
+      await deps.answer(target, text);
       return 'sent';
     }
     if (target.kind === 'operator') {

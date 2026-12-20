@@ -22,7 +22,7 @@ The top bar holds the workflow picker and five buttons: the super-operator (the 
 
 When a node in the chosen workflow is waiting for you (a Human input for text, JSON or yes/no, a Picker, or a Display with buttons), a card covers the Operator and Super panes on the main screen, below the top bar. The top bar stays usable.
 
-- **Human input**: type the answer, or use the record button (below). A JSON answer is checked before it is sent.
+- **Human input**: type or record the answer in the message box under the card (see below); yes/no has two buttons. A JSON answer is checked before it is sent.
 - **Picker**: one tap on a choice sends it.
 - **Display**: images, audio and video from Storage show above the markdown, then the node's HTML page, which is sealed off: it cannot reach TeamAI or load anything from the internet, and its links and forms are blocked. The buttons are at the bottom.
 
@@ -30,7 +30,7 @@ If several nodes wait, the oldest comes first. `Aside` hides the card. An amber 
 
 If the node was answered somewhere else, or the run stopped, the card closes by itself. An answer that arrives too late says "Already answered". In the workflow list, a workflow with a waiting node has an amber "waiting for you" pill.
 
-While a Human input's card is up, you type in the card, and the box at the bottom only records: what you say shows there first, and its send button puts it into the card's box. With the card put aside, the message box goes to the pane as before.
+While the card of a Human input for text or JSON is up, the message box at the bottom answers that node. A text you had already started for the Operator still goes there, as the line above the box says. If the node stops waiting before you send, nothing is sent and your text stays. With the card put aside, the message box goes to the pane as before.
 
 ### Notifications
 
@@ -61,7 +61,7 @@ The app sends no other keys to the Operator. You talk to it through the message 
 
 ## Messages and voice
 
-The box at the bottom takes your message to the Operator of the chosen workflow, or to the super-operator while its pane is open and it is running. Type in it, or tap the record button inside it to record and tap again to stop; what was heard fills the box, where you can correct it. While the box holds text, two buttons take the record button's place: discard (the bin) and send. A line above the box says where the text goes. Nothing is sent as a message until you tap send, and if sending fails the text stays in the box with the reason above it; tap the reason to dismiss it. Dragging the conversation closes the keyboard.
+The box at the bottom takes your message to the Operator of the chosen workflow, to the super-operator while its pane is open and it is running, or to the waiting Human input whose card is up. Type in it, or tap the record button inside it to record and tap again to stop; what was heard fills the box, where you can correct it. While the box holds text, two buttons take the record button's place: discard (the bin) and send. A line above the box says where the text goes. Nothing is sent as a message until you tap send, and if sending fails the text stays in the box with the reason above it; tap the reason to dismiss it. Dragging the conversation closes the keyboard.
 
 A recording stops by itself at 5 minutes, and with `On this phone` also when the phone's recognition ends by itself (the iPhone stops it after about a minute): the box then holds the text heard so far. Settings → Transcription decides where the audio is turned into text.
 

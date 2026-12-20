@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useWorkflows } from '@/stores/workflows';
+import { MONO } from '@/mono';
 import { colors } from '@/theme';
 import type { Target, VoiceState } from './flow';
 import { useClipRecorder } from './recorder';
@@ -32,18 +33,20 @@ function useTargetName(target: Target | null): string {
   const list = useWorkflows((s) => s.list);
   if (!target) return '';
   if (target.kind === 'super') return 'Super';
-  if (target.kind === 'answer') return 'the card';
+  if (target.kind === 'answer') return target.name;
   return list.find((w) => w.slug === target.slug)?.name ?? target.slug;
 }
 
 /** The message box under the panes. Empty, it holds the record button on its right; with text in it, typed
  * or heard, Discard over Send take its place. `target` is where a new message goes (captured at the first
- * character or the record tap); null disables it, but a recording can always be stopped. */
+ * character or the record tap): the Operator, Super or the waiting Human input; null disables it, but a recording can always be stopped. */
 export function Composer({ target, superOpen }: { target: Target | null; superOpen: boolean }) {
   const state = useVoice();
   const recorder = useClipRecorder();
   const elapsed = useElapsed(state);
   const draftFor = useTargetName(reviewTarget(state));
+  const to = reviewTarget(state) ?? target;
+  const json = to?.kind === 'answer' && to.json;
 
   // Unmounting (sign-out) drops whatever is going on, before the recorder goes away.
   useEffect(() => {
@@ -68,8 +71,7 @@ export function Composer({ target, superOpen }: { target: Target | null; superOp
   const drafting = state.kind === 'review' || sending;
   const text = drafting ? state.text : '';
   const free = state.kind === 'idle' || state.kind === 'error';
-  // A waiting card has its own box to type in: here only the voice is taken, until there is a text to correct.
-  const editable = state.kind === 'review' || (free && target !== null && target.kind !== 'answer');
+  const editable = state.kind === 'review' || (free && target !== null);
   const canSend = state.kind === 'review' && text.trim() !== '';
   const canRecord = recording || (free && target !== null);
 
@@ -100,7 +102,9 @@ export function Composer({ target, superOpen }: { target: Target | null; superOp
           placeholder={hint}
           placeholderTextColor={colors.muted}
           accessibilityLabel="Message"
-          style={styles.input}
+          autoCapitalize={json ? 'none' : 'sentences'}
+          autoCorrect={!json}
+          style={[styles.input, json && styles.mono]}
         />
         <View style={styles.side}>
           {drafting ? (
@@ -180,6 +184,7 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 10,
   },
+  mono: { fontFamily: MONO },
   side: { width: 68, alignItems: 'center', justifyContent: 'center', gap: 6 },
   button: { width: 52, height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   discard: { backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border },

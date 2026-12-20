@@ -65,7 +65,7 @@ function setup(over: Partial<FlowDeps> = {}) {
       timers.push(t);
       return () => void (t.live = false);
     },
-    toCard: jest.fn(),
+    answer: jest.fn(async () => {}),
     failed: jest.fn(),
     ...over,
   };
@@ -601,19 +601,21 @@ describe('voiceMessage without an answer', () => {
   });
 });
 
-test('a review for the card goes to toCard and nothing is posted', async () => {
+test('an answer goes to the waiting node, and a refusal keeps the text with its reason', async () => {
   const { flow, deps, posts } = setup();
-  const card: Target = { kind: 'answer' };
+  const card: Target = { kind: 'answer', key: 'k', name: 'Ask', json: false };
   flow.tap(card);
   await flush();
   flow.tap(card);
   await flush();
-  expect(flow.get()).toEqual({ kind: 'review', target: card, text: 'hello from the machine' });
+  (deps.answer as jest.Mock).mockRejectedValueOnce(new VoiceError(MESSAGES.noLongerWaiting));
   flow.send();
   await flush();
-  expect(deps.toCard).toHaveBeenCalledWith('hello from the machine');
+  expect(flow.get()).toEqual({ kind: 'review', target: card, text: 'hello from the machine', error: MESSAGES.noLongerWaiting });
+  flow.send();
+  await flush();
+  expect(deps.answer).toHaveBeenLastCalledWith(card, 'hello from the machine');
   expect(posts).toEqual([]);
-  expect(deps.post).not.toHaveBeenCalled();
   expect(flow.get()).toEqual({ kind: 'idle', notice: null });
 });
 

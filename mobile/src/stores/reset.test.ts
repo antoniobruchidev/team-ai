@@ -37,7 +37,7 @@ it('stops every poller, empties every store and forgets the remembered keys', as
   useCounts.setState({ proposals: 3, tickets: 2, filesNew: true, seen: { 'a:files': 1 }, newest: { 'a:files': 2 } });
   useSuperStatus.setState({ running: true, state: 'starting', waiting: true, dogs: true, loaded: true });
   useUi.setState({ superOpen: true });
-  useWaits.setState({ slug: 'a', waits: [{ run_id: 'r', node_id: 'n' } as never], aside: true, draft: 'x' });
+  useWaits.setState({ slug: 'a', waits: [{ run_id: 'r', node_id: 'n' } as never], aside: true });
 
   await resetStores();
 
@@ -46,7 +46,7 @@ it('stops every poller, empties every store and forgets the remembered keys', as
   expect(useSuperStatus.getState()).toMatchObject({ running: false, state: 'stopped', waiting: false, dogs: false, loaded: false });
   expect(useOperatorStatus.getState()).toMatchObject({ slug: null, running: false });
   expect(useUi.getState().superOpen).toBe(false);
-  expect(useWaits.getState()).toMatchObject({ slug: null, waits: [], aside: false, draft: '' });
+  expect(useWaits.getState()).toMatchObject({ slug: null, waits: [], aside: false });
   expect(await SecureStore.getItemAsync('teamai.workflow')).toBeNull();
   expect(await SecureStore.getItemAsync('teamai.filesSeen')).toBeNull();
 

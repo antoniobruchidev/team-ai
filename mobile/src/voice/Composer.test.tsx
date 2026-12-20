@@ -2,7 +2,9 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { TextInput } from 'react-native';
 import { api } from '@/api';
 import { Composer } from './Composer';
-import type { Target } from './flow';
+import { useWaits } from '@/stores/waits';
+import { waitKey, type Wait } from '@/waits';
+import { MESSAGES, type Target } from './flow';
 import { voice } from './voice';
 
 // The message box with the real flow: only the recorder, the transcriber and the network are played.
@@ -66,10 +68,41 @@ it('a recording fills the box, which can be corrected or discarded', async () =>
   expect(mockApi).not.toHaveBeenCalled();
 });
 
-it('for a waiting card only the voice is taken', () => {
-  show({ kind: 'answer' });
-  expect(box().props.editable).toBe(false);
-  expect(button('Record')!.props.disabled).toBe(false);
+describe('for a waiting Human input', () => {
+  const wait = { run_id: 'r', node_id: 'n', name: 'Ask', type: 'human_input', prompt: '?', schema: { type: 'object' }, iteration: null, since: 1 } as unknown as Wait;
+  const ask: Target = { kind: 'answer', key: waitKey(wait), name: 'Ask', json: true };
+  beforeEach(() => useWaits.setState({ slug: 'a', waits: [wait], aside: false, sending: false, error: null }));
+  afterEach(() => useWaits.getState().reset());
+
+  it('the box answers the node: bad JSON stays with its reason, good JSON is sent', async () => {
+    show(ask);
+    expect(box().props.autoCorrect).toBe(false);
+    act(() => box().props.onChangeText('{"a":'));
+    await press('Send');
+    expect(mockApi).not.toHaveBeenCalled();
+    expect(voice.get()).toMatchObject({ kind: 'review', text: '{"a":', error: "That isn't valid JSON." });
+    act(() => box().props.onChangeText('{“a”:1}'));
+    await press('Send');
+    expect(mockApi).toHaveBeenCalledWith('/api/runs/r/input', { method: 'POST', json: { node_id: 'n', value: { a: 1 } } });
+    expect(box().props.value).toBe('');
+  });
+
+  it('a text for a node that no longer waits is kept and not sent to the next one', async () => {
+    show(ask);
+    act(() => box().props.onChangeText('{"a":1}'));
+    act(() => useWaits.setState({ waits: [{ ...wait, node_id: 'other' }] }));
+    await press('Send');
+    expect(mockApi).not.toHaveBeenCalled();
+    expect(voice.get()).toMatchObject({ kind: 'review', error: MESSAGES.noLongerWaiting });
+  });
+
+  it('a failed send says why and keeps the answer', async () => {
+    mockApi.mockRejectedValueOnce(new Error('broken'));
+    show(ask);
+    act(() => box().props.onChangeText('{"a":1}'));
+    await press('Send');
+    expect(voice.get()).toMatchObject({ kind: 'review', text: '{"a":1}', error: 'broken' });
+  });
 });
 
 it('with nowhere to send, nothing can be typed or recorded', () => {

@@ -41,7 +41,8 @@ describe('reviewTarget', () => {
 it('boxHint says where a message goes, or why none can', () => {
   expect(boxHint(op, false)).toBe('Message the Operator');
   expect(boxHint(sup, true)).toBe('Message Super');
-  expect(boxHint({ kind: 'answer' }, false)).toBe('Type in the card above, or record');
+  expect(boxHint({ kind: 'answer', key: 'k', name: 'Ask', json: false }, false)).toBe('Your answer');
+  expect(boxHint({ kind: 'answer', key: 'k', name: 'Ask', json: true }, false)).toBe('Your answer, as JSON: { }');
   expect(boxHint(null, true)).toBe('Super is not running');
   expect(boxHint(null, false)).toBe('Pick a workflow first');
 });

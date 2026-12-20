@@ -5,10 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OperatorPane } from '@/OperatorPane';
 import { SuperPane } from '@/SuperPane';
 import { useSuperStatus } from '@/stores/superStatus';
-import { cardKind } from '@/waits';
 import { current, useWaits } from '@/stores/waits';
 import { useUi } from '@/stores/ui';
-import { voiceTarget } from '@/superPane';
+import { answerTarget, voiceTarget } from '@/superPane';
 import { TopBar } from '@/TopBar';
 import { WaitCard } from '@/WaitCard';
 import { WaitStrip } from '@/WaitStrip';
@@ -20,11 +19,7 @@ export default function Index() {
   const slug = useWorkflows((s) => s.slug);
   const superOpen = useUi((s) => s.superOpen);
   const superRunning = useSuperStatus((s) => s.running);
-  const answering = useWaits((s) => {
-    const w = current(s);
-    const k = w && !s.aside ? cardKind(w) : null;
-    return k === 'text' || k === 'json';
-  });
+  const answering = answerTarget(useWaits(current), useWaits((s) => s.aside));
   const insets = useSafeAreaInsets();
   // The panes' terminals and the Operator's poll run only while this screen is shown. The message box
   // stays: a text waiting for Send survives a visit to another screen.

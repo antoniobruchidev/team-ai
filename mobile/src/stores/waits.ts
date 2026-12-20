@@ -23,15 +23,12 @@ interface WaitsState {
   notice: string | null;
   /** The last answer's failure (not "gone"): the card stays and shows it. */
   error: string | null;
-  /** The text typed for the current wait. */
-  draft: string;
   poll: () => Promise<void>;
-  /** Answers the current wait, only when its key is `key` (the wait the card showed). */
-  answer: (value: unknown, key: string) => Promise<void>;
+  /** Answers the current wait, only when its key is `key` (the wait the card showed): else 'other', and
+   * nothing is sent. 'error' leaves its reason in `error`. */
+  answer: (value: unknown, key: string) => Promise<'sent' | 'gone' | 'error' | 'other'>;
   setAside: (aside: boolean) => void;
   reveal: () => void;
-  setDraft: (text: string) => void;
-  appendDraft: (text: string) => void;
   reset: () => void;
 }
 
@@ -40,7 +37,7 @@ export function current(s: { waits: Wait[] }): Wait | null {
   return s.waits.find((w) => cardKind(w) !== null) ?? null;
 }
 
-const empty = { slug: null, waits: [], aside: false, sending: false, notice: null, error: null, draft: '' };
+const empty = { slug: null, waits: [], aside: false, sending: false, notice: null, error: null };
 
 /** Keys of the last poll's answer: a key not among them is a new wait and brings the card back up. */
 let lastKeys = new Set<string>();
@@ -55,11 +52,11 @@ const keyOf = (w: Wait | null) => (w ? waitKey(w) : null);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const useWaits = create<WaitsState>((set, get) => {
-  /** The waits shown from now on; the draft belongs to the current wait and goes when it changes. */
+  /** The waits shown from now on; an answer's failure goes with its wait. */
   const show = (waits: Wait[], extra: Partial<WaitsState> = {}) => {
     const before = keyOf(current(get()));
     const after = keyOf(current({ waits }));
-    set({ waits, ...(before !== after ? { draft: '', error: null } : {}), ...extra });
+    set({ waits, ...(before !== after ? { error: null } : {}), ...extra });
   };
 
   const switchTo = (slug: string | null) => {
@@ -109,7 +106,7 @@ export const useWaits = create<WaitsState>((set, get) => {
       const s = get();
       const w = current(s);
       // Another wait took the shown one's place (answered elsewhere): the new card stays, nothing is sent.
-      if (!w || s.sending || waitKey(w) !== key) return;
+      if (!w || s.sending || waitKey(w) !== key) return 'other';
       const slug = s.slug;
       const session = sameGeneration();
       set({ sending: true, error: null });
@@ -122,20 +119,25 @@ export const useWaits = create<WaitsState>((set, get) => {
         outcome = answerOutcome(e instanceof ApiError ? e.status : 0);
         if (outcome === 'error') reportFailure(e);
       }
-      if (!session()) return; // signed out meanwhile: the stores were emptied
-      if (get().slug !== slug) return set({ sending: false });
-      if (outcome === 'error') return set({ sending: false, error: message(failure) });
+      if (!session()) return outcome; // signed out meanwhile: the stores were emptied
+      if (get().slug !== slug) {
+        set({ sending: false, ...(outcome === 'error' ? { error: message(failure) } : {}) });
+        return outcome;
+      }
+      if (outcome === 'error') {
+        set({ sending: false, error: message(failure) });
+        return outcome;
+      }
       answered.add(key);
       show(
         get().waits.filter((x) => waitKey(x) !== key),
         { sending: false },
       );
       if (outcome === 'gone') note('Already answered');
+      return outcome;
     },
     setAside: (aside) => set({ aside }),
     reveal: () => set({ aside: false }),
-    setDraft: (draft) => set({ draft }),
-    appendDraft: (text) => set((s) => ({ draft: s.draft ? `${s.draft} ${text}` : text })),
     reset: () => {
       if (noticeTimer) clearTimeout(noticeTimer);
       noticeTimer = null;

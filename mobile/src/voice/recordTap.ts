@@ -16,6 +16,6 @@ export function reviewTarget(state: VoiceState): Target | null {
 /** The empty box's hint: where a message would go, or why none can. */
 export function boxHint(target: Target | null, superOpen: boolean): string {
   if (!target) return superOpen ? 'Super is not running' : 'Pick a workflow first';
-  if (target.kind === 'answer') return 'Type in the card above, or record';
+  if (target.kind === 'answer') return target.json ? 'Your answer, as JSON: { }' : 'Your answer';
   return target.kind === 'super' ? 'Message Super' : 'Message the Operator';
 }
