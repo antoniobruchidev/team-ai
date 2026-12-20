@@ -184,7 +184,10 @@ def entry_of(item: dict, *, running: bool) -> dict | None:
                      else {"kind": "owner", "text": text})
         elif type_ == "agentMessage":
             text = _str(item.get("text"))
-            found = {"kind": "say", "text": text if text.strip() else _questions(item.get("questions"))}
+            asked = item.get("questions")
+            found = {"kind": "say", "text": text if text.strip() else _questions(asked)}
+            if isinstance(asked, list) and len(asked) == 1:  # a tap answers one question, not several
+                found["ask"] = asked[0]
         elif type_ == "contextCompaction":  # as `fileChange`
             found = {"kind": "note", "text": "Conversation summarised"}
         else:

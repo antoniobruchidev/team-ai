@@ -1,8 +1,14 @@
 type StepState = 'running' | 'done' | 'failed' | 'refused';
 
+/** One question with its choices, which the agent asked in a message and doesn't wait on. */
+export interface Ask {
+  title: string;
+  options: string[];
+}
+
 /** One thing in the conversation, as TeamAI sends it in a list; `at` is seconds since 1970. */
 export type Entry =
-  | { id: string; kind: 'owner' | 'event' | 'say' | 'note'; at: number; text: string }
+  | { id: string; kind: 'owner' | 'event' | 'say' | 'note'; at: number; text: string; ask?: Ask }
   | { id: string; kind: 'question'; at: number; text: string; /** `''` while the question is open. */ answer: string }
   | { id: string; kind: 'step'; at: number; title: string; state: StepState };
 
@@ -28,6 +34,13 @@ const STATES: readonly unknown[] = ['running', 'done', 'failed', 'refused'] sati
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
+function readAsk(raw: unknown): Ask | null {
+  if (!isObject(raw) || typeof raw.title !== 'string' || raw.title === '' || !Array.isArray(raw.options)) return null;
+  const options: unknown[] = raw.options;
+  const fit = options.length > 0 && options.every((o) => typeof o === 'string' && o !== '');
+  return fit ? { title: raw.title, options: options as string[] } : null;
+}
+
 /** The entry with only its known fields, or null if it doesn't fit. */
 function readEntry(raw: unknown): Entry | null {
   if (!isObject(raw)) return null;
@@ -38,6 +51,8 @@ function readEntry(raw: unknown): Entry | null {
   }
   if (typeof text !== 'string') return null;
   if (kind === 'question') return typeof answer === 'string' ? { id, kind, at, text, answer } : null;
+  const ask = kind === 'say' ? readAsk(raw.ask) : null;
+  if (kind === 'say' && ask) return { id, kind, at, text, ask };
   return kind === 'owner' || kind === 'event' || kind === 'say' || kind === 'note' ? { id, kind, at, text } : null;
 }
 
@@ -118,6 +133,16 @@ export function applyFrame(talk: Talk, frame: unknown): Talk {
     return older(talk, readEntries(entries), more, trimmed);
   }
   return talk;
+}
+
+/** The newest question the owner can answer with a button: open until they write something. */
+export function openAsk(entries: Entry[]): (Ask & { id: string }) | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.kind === 'owner') return null;
+    if (entry.kind === 'say' && entry.ask) return { id: entry.id, ...entry.ask };
+  }
+  return null;
 }
 
 export type Row =

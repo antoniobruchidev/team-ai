@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:51f90252-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:ce42f7d3-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -474,11 +474,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
 - `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib, entries.py and wake.py only <!--hash:621591e1-->
-- `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:25f0c73f-->
-- `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:87fba923-->
+- `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:bf705302-->
+- `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:a1924019-->
 - `opencode.py` — OpenCode messages as transcript entries, and a session's list kept in step: whole history first, then changes and reverts <!--hash:8ea09078-->
 - `reply_check.py` — Checks that a Claude Code conversation holds the agent's reported reply; if not, marks it as unreadable (Operators and Super). <!--hash:014ec95f-->
-- `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames, and the feed an adapter fills one through <!--hash:7e90b893-->
+- `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames, and the feed an adapter fills one through <!--hash:69f76e54-->
 - `wake.py` — What TeamAI pushed to an agent as a transcript entry: the owner's Telegram words or one event line; shared by the readers <!--hash:50996c65-->
 
 ## backend/app/tv/
@@ -879,11 +879,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/transcript/
 
-- `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:ca16f52e-->
+- `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:a439ebb1-->
 - `test_transcript_claude.py` — Tests for the Claude Code session parser and follower, on made-up session lines <!--hash:73bbb507-->
-- `test_transcript_codex.py` — Tests for Codex items as entries and the list kept in step with a thread, on made-up items <!--hash:7777e040-->
+- `test_transcript_codex.py` — Tests for Codex items as entries and the list kept in step with a thread, on made-up items <!--hash:6c652d2b-->
 - `test_transcript_opencode.py` — Tests for OpenCode messages as entries and the list kept in step with a session, on made-up messages <!--hash:a21290f2-->
-- `test_transcript_store.py` — Tests for the transcript store <!--hash:af0cce53-->
+- `test_transcript_store.py` — Tests for the transcript store <!--hash:e27bdf71-->
 
 ## backend/tests/tv/
 
@@ -909,7 +909,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
-- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:18dcb032-->
+- `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:7a520fd5-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:70afa9b8-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
@@ -1014,7 +1014,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:f6fc0266-->
 - `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
-- `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:4496469e-->
+- `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
 
 ## docs/superpowers/spikes/
 
@@ -1374,12 +1374,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/src/
 
-- `Choices.tsx` — Buttons for each choice of an Operator's or Super's on-screen menu plus Esc, under the menu's question or a line saying where to read it; woken shortly after the menu appears, a tap posts the key once. <!--hash:bfdf3a70-->
+- `Choices.tsx` — A button per choice of an on-screen menu or of a question asked in a message, with the question above and Esc or Not now last. <!--hash:651f1d7a-->
 - `ConversationView.tsx` — The conversation as native text: an upside-down list of messages and step lines that loads older pages, follows the newest entry or keeps its place, and jumps to the latest. <!--hash:4dc96ca0-->
 - `Markdown.tsx` — Renders markdown blocks as selectable native text for agent-written text on several screens. <!--hash:22878c53-->
 - `OperatorPane.tsx` — The main screen's Operator pane: start button, or the running session's conversation and terminal. <!--hash:d6cf4c88-->
-- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, following the newest entry, and the fallbacks, state line, menu question and step details. <!--hash:7a23072a-->
-- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:783d9a45-->
+- `SessionView.test.tsx` — Tests that a switch remounts nothing, a lapse is told once, old rows don't redraw, following the newest entry, and the fallbacks, state line, menu question and step details. <!--hash:1a3453b0-->
+- `SessionView.tsx` — A running agent's session in either pane: the conversation layer over the always-mounted terminal, the switch between them, the agent's state line and the menu buttons. <!--hash:745d4702-->
 - `SuperPane.tsx` — The super-operator pane laid over the Operator pane: dogs switch, Start or Stop, unlock button, conversation and terminal. <!--hash:b7222a05-->
 - `TerminalView.tsx` — Live terminal component: owns the socket through terminalFeed, batches output into the locked-down xterm web view, reports screen rows and whether the feed is up. <!--hash:cf116ebe-->
 - `TopBar.tsx` — The app's top bar: workflow dropdown with a waiting-for-you mark per workflow, the Cast button (when the build has a receiver), Super, Proposals, Tickets, Files and Settings chips with badges, polled while shown, and the unreachable line. <!--hash:5d7b6a3e-->
@@ -1414,7 +1414,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `mono.test.ts` — Tests the monospace font choice on iPhone and on Android. <!--hash:291b9efe-->
 - `mono.ts` — The monospace font for code and commands: Menlo on iPhone, the system monospace on Android; kept out of the terminal page's theme. <!--hash:2972a167-->
 - `operatorPane.test.ts` — Tests the pane state, the answered-menu and unreachable hiding rules, menu comparison, the buttons' key, reconnect detection and where a menu key is posted. <!--hash:2a157837-->
-- `operatorPane.ts` — Pure decisions for the Operator and Super screens: pane state, which menu to offer (none while unreachable), menu signatures and the buttons' key, reconnect detection, where a menu key goes. <!--hash:4f3e0eaa-->
+- `operatorPane.ts` — Pure decisions for the Operator and Super screens: pane state, which menu to offer (none while unreachable), menu signatures and the buttons' key, reconnect detection, where a menu key goes. <!--hash:0382a42e-->
 - `panes.test.tsx` — Tests both panes with the real terminal view: menu buttons return only from a screen read after a dropped feed, a Stop and Start, or a lapse and unlock. <!--hash:7f510078-->
 - `polling.test.ts` — Tests the poller: first call, interval, background pause, resume and stop. <!--hash:3548222f-->
 - `polling.ts` — Starts a repeating poll that pauses while the app is in the background and fires once at once on return. <!--hash:987cd82f-->
@@ -1449,8 +1449,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `theme.ts` — Dark colour palette taken from the web app's CSS variables. <!--hash:511bec18-->
 - `tickets.test.ts` — Tests the app ticket decisions: open list order, buttons per state, title, note limits and error text. <!--hash:c0c9ad87-->
 - `tickets.ts` — Ticket shapes and pure decisions for the app: open tickets newest first, the buttons, titles, return note check, error text. <!--hash:e9612671-->
-- `transcript.test.ts` — Tests applying conversation frames (replace, update, older pages, odd input), the rows of steps and their line. <!--hash:3b63f832-->
-- `transcript.ts` — Pure conversation list for the phone: checks and applies start (joined to what is held), put and older frames, groups steps into rows and words their line. <!--hash:1dceb4bb-->
+- `transcript.test.ts` — Tests applying conversation frames (replace, update, older pages, odd input), the rows of steps and their line. <!--hash:10de0ff0-->
+- `transcript.ts` — Pure conversation list for the phone: checks and applies start (joined to what is held), put and older frames, groups steps into rows and words their line. <!--hash:b5b1ae44-->
 - `transcriptFeed.test.ts` — Tests the conversation feed with a fake socket: frames, sending, reconnects, final codes, background, close and an older TeamAI. <!--hash:c7ccbedb-->
 - `transcriptFeed.ts` — Conversation WebSocket on the terminal feed's reconnecting socket: parsed frames out, JSON requests in, code 0 when TeamAI lacks the path. <!--hash:edf76fde-->
 - `unlock.test.ts` — Tests for the shell unlock store: shared prompt, wrong password, cancel, lapse, lock, refusal sentences. <!--hash:1bbd34c7-->

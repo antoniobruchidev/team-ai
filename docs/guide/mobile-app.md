@@ -55,6 +55,8 @@ The pane opens on the conversation, as text that wraps to your phone whatever si
 
 When the session shows a numbered menu, such as a permission prompt, the pane shows one button per choice plus `Esc`, with the question above them. A long question scrolls, and so does a long list of choices, with `Esc` last. An arrow means there is more below. If the app can't read the question it says "Open the terminal to see the question". The buttons become pressable a moment after the menu appears, and a tap sends that key once. When the connection to the terminal drops, or you come back to the app, the buttons go until the terminal's screen has been read again.
 
+Codex asks differently: it writes the question as a message and doesn't wait for the answer. When such a message holds one question with choices, the conversation shows a button per choice too. A tap sends that choice as your message; `Not now` puts the buttons away. They also go as soon as you write something else.
+
 The app sends no other keys to the Operator. You talk to it by voice.
 
 ## Voice

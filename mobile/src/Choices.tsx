@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } fr
 import { api } from '@/api';
 import { reportFailure } from '@/authSignal';
 import type { MenuChoice } from '@/menu';
-import { keyRequest, MENU_SETTLE_MS, type MenuTarget } from '@/operatorPane';
+import { keyRequest, MENU_SETTLE_MS, textRequest, type MenuTarget } from '@/operatorPane';
 import { ARROW, leastHeight, moreBelow, overflows } from '@/sessionView';
 import { colors } from '@/theme';
 
@@ -12,19 +12,23 @@ import { colors } from '@/theme';
  * once (never again after a timeout); `onSent` runs when the server took it, so the pane can hide this menu until the screen
  * changes. Above them stands what the menu asks, or, when that could not be read (`question` null), where
  * to see it; nothing when `question` is left out. Mount it keyed by the menu and its question: the buttons
- * wake MENU_SETTLE_MS after a menu appears, so a tap meant for the menu before cannot land on this one. */
+ * wake MENU_SETTLE_MS after a menu appears, so a tap meant for the menu before cannot land on this one.
+ *  With `onDismiss` it is a question asked in a message, with no menu on the screen: a tap sends the choice
+ * itself as the owner's message, and `Not now` stands in for Esc. */
 export function Choices({
   target,
   choices,
   question,
   onTerminal,
   onSent,
+  onDismiss,
 }: {
   target: MenuTarget;
   choices: MenuChoice[];
   question?: string | null;
   onTerminal: () => void;
   onSent: () => void;
+  onDismiss?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,14 +40,14 @@ export function Choices({
     return () => clearTimeout(id);
   }, []);
 
-  const press = async (key: string) => {
+  const press = async (key: string, label: string) => {
     if (inFlight.current || !settled) return;
     inFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      const { path, unlock } = keyRequest(target);
-      await api(path, { method: 'POST', json: { key }, unlock });
+      const { path, unlock } = onDismiss ? textRequest(target) : keyRequest(target);
+      await api(path, { method: 'POST', json: onDismiss ? { text: label } : { key }, unlock });
       onSent();
     } catch (e) {
       reportFailure(e);
@@ -54,13 +58,13 @@ export function Choices({
     }
   };
 
-  const button = (key: string, label: string, text: string) => (
+  const button = (key: string, label: string, text: string, onPress: () => void = () => void press(key, label)) => (
     <Pressable
       key={key}
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={busy || !settled}
-      onPress={() => void press(key)}
+      onPress={onPress}
       style={[styles.button, (busy || !settled) && styles.busy]}
     >
       <Text style={styles.text}>{text}</Text>
@@ -82,7 +86,7 @@ export function Choices({
       <Scrolled least={BUTTONS_LEAST}>
         <View style={styles.buttons}>
           {choices.map((c) => button(c.key, c.label, `${c.key}  ${c.label}`))}
-          {button('esc', 'Esc', 'Esc')}
+          {onDismiss ? button('later', 'Not now', 'Not now', onDismiss) : button('esc', 'Esc', 'Esc')}
         </View>
       </Scrolled>
     </View>

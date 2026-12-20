@@ -1,4 +1,4 @@
-import { applyFrame, emptyTalk, rowsOf, stepsLine, troubleLine, type Entry, type Talk } from './transcript';
+import { applyFrame, emptyTalk, openAsk, rowsOf, stepsLine, troubleLine, type Entry, type Talk } from './transcript';
 
 const step = (id: string, title: string, state = 'done') => ({ id, kind: 'step', at: 1, title, state }) as Entry;
 const say = (id: string, text = id) => ({ id, kind: 'say', at: 1, text }) as Entry;
@@ -208,4 +208,29 @@ test('a long conversation takes a put and its rows in linear time', () => {
     return reads;
   };
   expect(work(8000)).toBeLessThan(work(2000) * 5);
+});
+
+
+describe('a question to answer', () => {
+  const ask = { title: 'Which colour?', options: ['Red', 'Blue'] };
+  const asking = { id: 'q', kind: 'say', at: 2, text: 'Which colour? Red or Blue', ask };
+  const talkOf = (...entries: object[]) =>
+    applyFrame(emptyTalk, { type: 'start', epoch: 1, available: true, entries, more: false, trimmed: false });
+
+  it('is offered until the owner writes something', () => {
+    expect(openAsk(talkOf(asking).entries)).toEqual({ id: 'q', ...ask });
+    expect(openAsk(talkOf(asking, say('waiting for your choice')).entries)?.id).toBe('q');
+    expect(openAsk(talkOf(asking, { id: 'o', kind: 'owner', at: 3, text: 'Red' }).entries)).toBeNull();
+    expect(openAsk(talkOf(say('a')).entries)).toBeNull();
+  });
+
+  it('the newest one counts', () => {
+    expect(openAsk(talkOf(asking, { ...asking, id: 'r' }).entries)?.id).toBe('r');
+  });
+
+  it('an odd one leaves the message as plain text', () => {
+    for (const odd of [null, 'x', { title: 'x' }, { title: 'x', options: [] }, { title: 'x', options: [1] }, { title: '', options: ['a'] }]) {
+      expect(talkOf({ ...asking, ask: odd }).entries).toEqual([{ id: 'q', kind: 'say', at: 2, text: asking.text }]);
+    }
+  });
 });

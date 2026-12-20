@@ -65,6 +65,7 @@ The backend turns every agent's records into the same list of entries, in order.
 - **Owner or event.** Text typed or dictated into the session is `owner`. *My call:* a message the owner sent through Telegram is `owner` too. Every other wake (run results, waits, tickets, guards, messages from Super) is an `event`.
 - **Left out:** thinking, system reminders, skill texts, hook output, and the summary Claude Code writes when it compacts. A compaction leaves a `note`, and what came before it stays readable.
 - **Answered questions stay readable.** *My call:* a question the agent asked stays in the conversation with the answer under it, not folded into a step. A permission the owner refused shows on its step as "refused", in red. One they allowed leaves no extra line; the step simply runs.
+- **A question Codex asks** (seen 2026-12-20) is a message with choices that its turn doesn't wait for, and no menu is on its screen. The owner expected buttons: the `say` entry carries `ask` (`{title, options}`, one question only), the phone shows a button per choice until the owner writes something, and a tap sends the choice as the owner's message.
 - **Going back in a conversation.** *My call:* when the owner rewinds a Claude Code session, the phone shows only the part the agent still has. The feed therefore needs a way to say "start over from here".
 - **A message sent while the agent is busy** is recorded by Claude Code first as queued and later as delivered. It must show once.
 

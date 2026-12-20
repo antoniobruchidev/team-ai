@@ -67,3 +67,15 @@ def test_lone_surrogates_become_encodable_text():
     {"id": "a", "kind": "step", "at": 1, "title": "t", "state": {}}])
 def test_odd_types_give_none_not_errors(raw):
     assert clean(raw) is None
+
+
+def test_an_ask_is_kept_whole_or_not_at_all():
+    base = {"id": "a", "kind": "say", "at": 1, "text": "t"}
+    ask = {"title": "Which?", "options": ["One", "Two"]}
+    assert clean({**base, "ask": {**ask, "more": 1}}) == {**base, "ask": ask}
+    for odd in (None, [], "x", {"title": "t"}, {"title": " ", "options": ["a"]}, {"title": "t", "options": "ab"},
+                {"title": "t", "options": []}, {"title": "t", "options": ["a", " "]}, {"title": "t", "options": ["a", "a"]},
+                {"title": "t" * 2001, "options": ["a"]}, {"title": "t", "options": ["a" * 501]},
+                {"title": "t", "options": [str(n) for n in range(21)]}):
+        assert clean({**base, "ask": odd}) == base
+    assert "ask" not in clean({**base, "kind": "owner", "ask": ask})

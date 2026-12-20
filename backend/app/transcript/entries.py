@@ -12,6 +12,7 @@ DETAIL_MAX = 4096
 TEXT_MAX = 100_000
 TITLE_MAX = 120
 ID_MAX = 128
+ASK_TITLE_MAX, ASK_OPTION_MAX, ASK_OPTIONS_MAX = 2000, 500, 20
 FRAME_ENTRIES_MAX = 2000  # entries in one transcript frame: the follower's limit, and the receiver's cut
 _CUT_NOTE = "\n… cut here; the terminal has the rest"
 
@@ -60,6 +61,19 @@ def _safe(text: str) -> str:
     return text.encode("utf-8", "replace").decode()
 
 
+def _ask(raw: object) -> dict | None:
+    """One question with its choices, whole, or None: the owner answers it with a button."""
+    title, options = (raw.get("title"), raw.get("options")) if isinstance(raw, dict) else (None, None)
+    if not isinstance(title, str) or not title.strip() or len(title) > ASK_TITLE_MAX:
+        return None
+    if not isinstance(options, list) or not 0 < len(options) <= ASK_OPTIONS_MAX:
+        return None
+    if not all(isinstance(o, str) and o.strip() and len(o) <= ASK_OPTION_MAX for o in options):
+        return None
+    kept = [_safe(o.strip()) for o in options]
+    return {"title": _safe(title.strip()), "options": kept} if len(set(kept)) == len(kept) else None
+
+
 def clean(raw: object) -> dict | None:
     """The checked entry with only its known fields, or None if it does not fit."""
     if not isinstance(raw, dict):
@@ -85,6 +99,8 @@ def clean(raw: object) -> dict | None:
     if not isinstance(text, str):
         return None
     out["text"] = _safe(text)[:TEXT_MAX]
+    if kind == "say" and (ask := _ask(raw.get("ask"))) is not None:
+        out["ask"] = ask
     if kind == "question":
         answer = raw.get("answer", "")
         if not isinstance(answer, str):

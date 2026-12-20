@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useStore } from 'zustand';
 import { Choices } from '@/Choices';
@@ -11,6 +11,7 @@ import { layerOf, NOT_YET_MS, stillSince } from '@/sessionView';
 import { stateLine } from '@/stateLine';
 import { useUi } from '@/stores/ui';
 import { TerminalView } from '@/TerminalView';
+import { openAsk } from '@/transcript';
 import { colors } from '@/theme';
 
 type Props = {
@@ -82,6 +83,11 @@ export function SessionView(props: Props) {
   const live = useStore(conversation.store, (c) => c.ended === null);
   const why = tooOldIn === session ? TOO_OLD : live ? UNREADABLE : UNAVAILABLE;
   const terminal = layer === 'terminal';
+  // A question in a message, not on the screen: gone once it is answered from here or put away.
+  const entries = useStore(conversation.store, (c) => c.talk.entries);
+  const [doneAsk, setDoneAsk] = useState('');
+  const asked = useMemo(() => openAsk(entries), [entries]);
+  const ask = layer === 'conversation' && ready === 'ready' && !offered && !unreachable && asked?.id !== doneAsk ? asked : null;
   const show = (next: typeof view) => useUi.getState().setView(target.kind, next);
 
   // When the terminal's feed came up; null while it is down.
@@ -141,6 +147,19 @@ export function SessionView(props: Props) {
               question={terminal && question === null ? undefined : question}
               onTerminal={() => show('terminal')}
               onSent={() => props.onAnswered(offered)}
+            />
+          </View>
+        )}
+        {ask && (
+          <View style={styles.choices}>
+            <Choices
+              key={ask.id}
+              target={target}
+              choices={ask.options.map((label, i) => ({ key: String(i + 1), label }))}
+              question={ask.title}
+              onTerminal={() => show('terminal')}
+              onSent={() => setDoneAsk(ask.id)}
+              onDismiss={() => setDoneAsk(ask.id)}
             />
           </View>
         )}

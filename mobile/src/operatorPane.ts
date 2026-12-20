@@ -44,6 +44,13 @@ export const reconnected = (wasUnreachable: boolean, unreachable: boolean): bool
 /** Whose menu a choice button answers. */
 export type MenuTarget = { kind: 'operator'; slug: string } | { kind: 'super' };
 
+/** Where the owner's text is posted. Typing into Super needs the unlock. */
+export function textRequest(target: MenuTarget): { path: string; unlock: boolean } {
+  return target.kind === 'super'
+    ? { path: '/api/super/text', unlock: true }
+    : { path: `/api/workflows/${encodeURIComponent(target.slug)}/operator/text`, unlock: false };
+}
+
 /** Where a menu key is posted. Super's terminal is watched unlocked, so its key carries the unlock. */
 export function keyRequest(target: MenuTarget): { path: string; unlock: boolean } {
   return target.kind === 'super'

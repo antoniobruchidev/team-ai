@@ -529,3 +529,18 @@ async def test_a_closed_feed_gets_nothing_more():
         kept.store.start("wf")  # a later session's list
         await send(completed(said("a", "late")))
         assert kept.shown() == []
+
+
+ASKED = {"title": "Which colour?", "options": ["Red", " Blue "]}
+
+
+def test_one_question_with_options_can_be_answered():
+    e = entry_of({**said("a", "Which colour? Red or Blue"), "questions": [ASKED]}, running=False)
+    assert e["kind"] == "say" and e["ask"] == {"title": "Which colour?", "options": ["Red", "Blue"]}
+
+
+@pytest.mark.parametrize("questions", [
+    None, [], ["Which?"], [ASKED, ASKED], [{"title": "Open?"}], [{"title": "", "options": ["a"]}],
+    [{"title": "t", "options": []}], [{"title": "t", "options": ["a", 5]}]])
+def test_any_other_question_is_only_text(questions):
+    assert "ask" not in entry_of({**said("a", "Words"), "questions": questions}, running=False)

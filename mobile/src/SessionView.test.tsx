@@ -1,5 +1,6 @@
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { FlatList, ScrollView, StyleSheet } from 'react-native';
+import { api } from './api';
 import { SessionView } from './SessionView';
 import { useUi, initialUi } from './stores/ui';
 import { connectTranscript } from './transcriptFeed';
@@ -25,6 +26,7 @@ jest.mock('./Markdown', () => ({
 }));
 jest.mock('@expo/vector-icons', () => ({ MaterialCommunityIcons: () => null }));
 jest.mock('./api', () => ({ api: jest.fn() }));
+jest.mock('./authSignal', () => ({ reportFailure: jest.fn() }));
 
 type Props = Parameters<typeof SessionView>[0];
 let feeds: { onFrame(f: unknown): void; onClosed(code: number): void; close: jest.Mock; send: jest.Mock }[];
@@ -347,4 +349,59 @@ it('the line about the conversation stands above the terminal, not over it', () 
   act(() => line.props.onLayout({ nativeEvent: { layout: { height: 31 } } }));
   const insets = renderer.root.findAll((n) => StyleSheet.flatten(n.props.style)?.top === 31);
   expect(insets.some((n) => n.findAll((m) => m.props.path === '/t').length > 0)).toBe(true);
+});
+
+
+describe('a question the agent does not wait on', () => {
+  const asking = (id = 'q') => ({ id, kind: 'say', at: 1, text: 'Red or Blue?', ask: { title: 'Which colour?', options: ['Red', 'Blue'] } });
+  const sent = api as jest.Mock;
+  const operator = { target: { kind: 'operator', slug: 'my flow' } as const };
+  const settle = () => act(() => jest.advanceTimersByTime(1000));
+  const tap = (label: string) => act(async () => button(label)!.props.onPress());
+  beforeEach(() => {
+    sent.mockReset().mockResolvedValue({});
+    update(operator);
+    frame(start([asking()]));
+    settle();
+  });
+
+  it('a tap sends the choice as the owner\'s message, once, and the buttons go', async () => {
+    expect(has('Which colour?')).toBe(true);
+    expect(button('Esc')).toBeUndefined();
+    await tap('Blue');
+    expect(sent.mock.calls).toEqual([['/api/workflows/my%20flow/operator/text', { method: 'POST', json: { text: 'Blue' }, unlock: false }]]);
+    expect(button('Blue')).toBeUndefined();
+  });
+
+  it('a failed send keeps the buttons and says why', async () => {
+    sent.mockRejectedValue(new Error('the operator is not running'));
+    await tap('Red');
+    expect(has('the operator is not running')).toBe(true);
+    expect(button('Red')).toBeDefined();
+  });
+
+  it('Not now puts this question away, not the next', async () => {
+    await tap('Not now');
+    expect(sent).not.toHaveBeenCalled();
+    expect(button('Red')).toBeUndefined();
+    frame({ type: 'put', epoch: 1, entries: [asking('r')] });
+    expect(button('Red')).toBeDefined();
+  });
+
+  it('an answer given elsewhere, the terminal and a menu on the screen each take the buttons away', () => {
+    update({ ...operator, offered: [{ key: '1', label: 'Yes' }] });
+    expect(button('Red')).toBeUndefined();
+    update(operator);
+    act(() => button('Terminal')!.props.onPress());
+    expect(button('Red')).toBeUndefined();
+    act(() => button('Conversation')!.props.onPress());
+    expect(button('Red')).toBeDefined();
+    frame({ type: 'put', epoch: 1, entries: [{ id: 'o', kind: 'owner', at: 2, text: 'Red' }] });
+    expect(button('Red')).toBeUndefined();
+  });
+
+  it('a lost conversation offers nothing', () => {
+    act(() => feeds[feeds.length - 1]!.onClosed(0));
+    expect(button('Red')).toBeUndefined();
+  });
 });

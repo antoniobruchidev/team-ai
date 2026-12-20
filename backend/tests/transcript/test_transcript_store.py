@@ -194,3 +194,9 @@ def test_a_step_says_when_its_details_were_dropped_for_memory():
     assert s.step("k", "a") == {"id": "a", "input": "", "output": "again"}
     s.put("k", [say(f"t{i}", "t" * 4000) for i in range(8)])
     assert s.step("k", "a") == {"id": "a", "input": "", "output": "", "dropped": True}  # the whole entry went
+
+
+def test_the_ceiling_counts_what_a_message_asks():
+    from app.transcript.store import _size
+    plain = {"id": "a", "kind": "say", "at": 1.0, "text": "t"}
+    assert _size({**plain, "ask": {"title": "x" * 1000, "options": ["y" * 400] * 3}}) > _size(plain) + 2200

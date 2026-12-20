@@ -17,7 +17,10 @@ ENTRY_COST = 400
 
 def _size(entry: dict) -> int:
     """The memory an entry takes, rounded up. `getsizeof`, as one wide character makes the whole text wide."""
-    return ENTRY_COST + sum(sys.getsizeof(v) for v in entry.values() if isinstance(v, str))
+    texts = [v for v in entry.values() if isinstance(v, str)]
+    if ask := entry.get("ask"):
+        texts += [ask["title"], *ask["options"]]
+    return ENTRY_COST + sum(map(sys.getsizeof, texts))
 
 
 class _List:
