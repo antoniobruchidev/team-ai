@@ -1,5 +1,5 @@
 import { ApiError, api, apiRaw, socketUrl, userAgent } from './api';
-import { useReach } from './reach';
+import { answerCount, useReach } from './reach';
 import { clearSession, saveSession } from './session';
 import { setUnlock } from './unlockToken';
 
@@ -221,6 +221,19 @@ describe('reach', () => {
     reply(500, { detail: 'boom' });
     await expect(api('/x')).rejects.toMatchObject({ status: 500 });
     expect(useReach.getState().unreachable).toBe(false);
+  });
+
+  it('counts the answers TeamAI itself gave: 2xx, not a refusal or a proxy\'s 502', async () => {
+    const before = answerCount();
+    reply(502, {});
+    await expect(api('/api/super')).rejects.toBeDefined();
+    reply(401, {});
+    await expect(apiRaw('/api/super')).rejects.toBeDefined();
+    expect(answerCount()).toBe(before);
+    reply(200, {});
+    await api('/api/super');
+    await apiRaw('/api/super');
+    expect(answerCount()).toBe(before + 2);
   });
 
   it('turns unreachable on a timeout, and a 200 clears it', async () => {

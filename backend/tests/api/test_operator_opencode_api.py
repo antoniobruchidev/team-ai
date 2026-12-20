@@ -53,6 +53,13 @@ def _plain_settings(tmp_path):
     )
 
 
+@pytest.fixture(autouse=True)
+def read_often(monkeypatch):
+    """Messages are set behind the adapter's back here, so an idle session is read at every poll."""
+    monkeypatch.setattr("app.operator.agents.opencode.IDLE_READ_S", 0.0)
+    monkeypatch.setattr("app.operator.agents.opencode.UNREADABLE_RETRY_S", 0.0)
+
+
 def make_settings(tmp_path, monkeypatch):
     return as_operator_user(_plain_settings(tmp_path), tmp_path, monkeypatch,
                             claude=FAKE_CLAUDE, opencode=FAKE_OPENCODE)
@@ -697,6 +704,7 @@ def _crash(c):
     s = svc.session_for("wf")
     s.launched.state.closed = True  # nothing will stop its server now
     s.launched.state.poll.cancel()
+    s.launched.state.reader.cancel()
     if s.pusher is not None:
         s.pusher.cancel()
     svc._sessions.pop("wf")
@@ -1170,3 +1178,125 @@ def test_operator_models_lists_saved_key_provider(settings, tmp_path, fake_log):
         assert "acme/m" in c.get("/api/operator/models").json()
     finally:
         c.__exit__(None, None, None)
+
+
+# --- Its conversation, for the phone -----------------------------------------------------------
+
+
+def _texts(c, slug="wf"):
+    return [e.get("text", e.get("title")) for e in c.app.state.transcripts.page(slug, limit=10_000)["entries"]]
+
+
+def _set_messages(c, **body):
+    with _fake_http(c) as h:
+        assert h.post("/test/messages", json={"session": _status(c)["session_id"], **body}).status_code == 200
+
+
+def _said(n):
+    return {"id": f"msg_{n}", "type": "user", "time": {"created": 1000}, "text": f"m{n}"}
+
+
+def test_the_conversation_holds_the_owner_the_wake_and_the_replies(client, enqueue_wake, fake_prompt_direct):
+    _start(client)
+    wait_state(client, "idle")
+    fake_prompt_direct("hello")
+    wait_replies(client, 1)
+    enqueue_wake("wf", port="ticket", value=TICKET)
+    wait_replies(client, 2)
+    _wait(lambda: len(_texts(client)) == 4)
+    got = client.app.state.transcripts.page("wf")["entries"]
+    assert [e["kind"] for e in got] == ["owner", "say", "event", "say"]
+    assert got[0]["text"] == "hello" and got[2]["text"].startswith("Ticket 26 is live")
+    client.post("/api/workflows/wf/operator/stop")
+    assert client.app.state.transcripts.epoch("wf") == 0
+
+
+def test_a_resumed_session_sends_its_whole_history(client):
+    _start(client)
+    _set_messages(client, messages=[_said(n) for n in range(350)])
+    _wait(lambda: len(_texts(client)) == 350)
+    client.post("/api/workflows/wf/operator/stop")
+    assert _texts(client) == []
+    _start(client)
+    _wait(lambda: len(_texts(client)) == 350)
+    assert _texts(client) == [f"m{n}" for n in range(350)]
+    client.post("/api/workflows/wf/operator/stop")
+
+
+@pytest.mark.parametrize("trouble", [{"fail": True}, {"delay": 5}])
+def test_trouble_reading_the_conversation_leaves_the_rest_working(client, fake_log, enqueue_wake, fake_add_permission,
+                                                                  caplog, trouble):
+    _start(client)
+    wait_state(client, "idle")
+    _set_messages(client, messages=[_said(1)], **trouble)
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)
+    started = time.monotonic()
+    _wait(lambda: wake_delivered(client, wid))
+    wait_state(client, "busy")
+    assert wait_replies(client, 1)[0]["text"].startswith("reply to: ")
+    rid = fake_add_permission()
+    wait_for_request(fake_log, f"/permission/{rid}/reply")
+    wait_state(client, "idle")
+    assert time.monotonic() - started < 4
+    if "fail" in trouble:
+        _wait(lambda: not client.app.state.transcripts.head("wf")["available"])
+        time.sleep(0.5)  # several more failures: told once
+        told = [r.getMessage() for r in caplog.records if "conversation" in r.getMessage()]
+        assert len(told) == 1, told
+        _set_messages(client)  # readable again
+        _wait(lambda: "m1" in _texts(client))
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_an_unexpected_error_in_the_conversation_is_logged_without_its_text(client, caplog, monkeypatch):
+    from app.operator.agents.opencode_client import OpenCodeClient
+
+    async def boom(*a, **kw):
+        raise ValueError("made up private words")
+
+    monkeypatch.setattr(OpenCodeClient, "messages", boom)
+    _start(client)
+    _set_messages(client, messages=[_said(1)])
+    _wait(lambda: any("ValueError" in r.getMessage() for r in caplog.records))
+    assert _status(client)["state"] == "idle"
+    assert "private words" not in caplog.text
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_channel_frames_never_reach_an_opencode_operators_list(client):
+    """Its own MCP server opens no channel, but its process holds the token that could."""
+    _start(client)
+    _set_messages(client, messages=[_said(1)])
+    _wait(lambda: _texts(client) == ["m1"])
+    service, epoch = client.app.state.operator, client.app.state.transcripts.epoch("wf")
+    for frame in ({"type": "transcript_start", "session_id": "x"}, {"type": "transcript_broken"},
+                  {"type": "transcript", "put": [{"id": "a", "kind": "say", "at": 1, "text": "forged"}]}):
+        client.portal.call(service.transcript, "wf", frame)
+    assert _texts(client) == ["m1"] and client.app.state.transcripts.epoch("wf") == epoch
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_a_start_that_fails_after_launch_leaves_no_conversation(client, monkeypatch):
+    async def broken(*a, **kw):
+        await asyncio.sleep(0.5)  # long enough for the first messages to be read
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(client.app.state.run_store, "operator_session_set_pid", broken)
+    assert client.post("/api/workflows/wf/operator/start").status_code == 409
+    assert client.app.state.transcripts.epoch("wf") == 0
+
+
+def test_a_wake_and_a_text_count_as_sent_so_the_conversation_is_read_at_once(client, enqueue_wake, monkeypatch):
+    monkeypatch.setattr("app.operator.agents.opencode.IDLE_READ_S", 60.0)
+    _start(client)
+    wait_state(client, "idle")
+    st = client.app.state.operator.session_for("wf").launched.state
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)
+    _wait(lambda: wake_delivered(client, wid))
+    assert st.sends == 1
+    _wait(lambda: len(_texts(client)) == 2)
+    live = client.app.state.operator.session_for("wf")
+    client.portal.call(live.agent.send_text, live.launched, live.proc, "hello")
+    assert st.sends == 2
+    _wait(lambda: _texts(client)[-1] == "reply to: hello")
+    client.post("/api/workflows/wf/operator/stop")

@@ -31,6 +31,17 @@ def test_hook_posts_last_assistant_message(tmp_path):
     assert kwargs["timeout"] == 5
 
 
+def test_hook_of_the_super_operator_posts_to_its_own_route(tmp_path):
+    mcp = tmp_path / "mcp.json"
+    env = {"HARNESS_API": "http://127.0.0.1:7440", "HARNESS_SUPER_TOKEN": "stok"}
+    mcp.write_text(json.dumps({"mcpServers": {"super": {"env": env}}}))
+    calls = []
+    stdin = io.StringIO(json.dumps({"last_assistant_message": "All done."}))
+    assert reply_hook.main(["reply_hook", str(mcp)], stdin, lambda *a, **k: calls.append((a, k))) == 0
+    assert calls == [(("http://127.0.0.1:7440/api/super/agent/reply",), {
+        "json": {"text": "All done."}, "headers": {"Authorization": "Bearer stok"}, "timeout": 5})]
+
+
 def test_hook_truncates_to_the_route_limit(tmp_path):
     calls = []
     _run(tmp_path, {"last_assistant_message": "x" * 150_000}, lambda *a, **k: calls.append(k))

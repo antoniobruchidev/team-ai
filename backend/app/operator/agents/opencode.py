@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.aio import end_tasks
 from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents.base import Launched, LaunchContext
@@ -24,6 +25,7 @@ from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.operator.proxy.grants import Grant
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
+from app.transcript.opencode import Conversation
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,9 @@ NO_PRICE = "add a price for this model in Settings → Models, or clear the cap.
 ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 as the Operator's OS user (see docs/guide/operator.md)"
 SKILLS_DIR = REPO / ".claude" / "skills"
+UNREADABLE_AFTER = 5  # failed reads in a row of a conversation whose server answers the rest
+UNREADABLE_RETRY_S = 30.0  # each retry reads the whole history
+IDLE_READ_S = 5.0  # between reads of an idle session's conversation, when the last found nothing new
 
 
 @dataclass
@@ -44,6 +49,8 @@ class _OcState:
     os_user: str | None
     on_server_gone: Any = None  # clears the server's record in the database once it has exited
     poll: asyncio.Task | None = None  # follows the session's status, replies and permission asks
+    reader: asyncio.Task | None = None  # reads its conversation, apart from `poll` so it can't hold that up
+    sends: int = 0  # wakes and texts the server accepted: the conversation is about to change
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the first poll
     last_reply: str | None = None  # the id of the last assistant message seen
@@ -213,7 +220,38 @@ class OpenCodeAgent:
             await st.client.aclose()
             raise
         st.poll = asyncio.create_task(self._poll(st, sid, ctx.slug, ctx.replies))
+        if ctx.transcript is not None:
+            st.reader = asyncio.create_task(self._read(st, sid, ctx.slug, ctx.transcript))
         return Launched(proc=pane, session_id=sid, files=[], state=st)
+
+    async def _read(self, st: _OcState, sid: str, slug: str, transcript) -> None:
+        """The session's conversation, into the phone's list: at every poll while something happens,
+        seldom while it is idle or can't be read. Only an error's kind is logged: its message may
+        quote the conversation."""
+        conversation, failed = Conversation(st.client, sid, transcript), 0
+        loop = asyncio.get_running_loop()
+        due, shown = 0.0, 0  # shown: the sends a later read has found a change after
+        while True:
+            stirring = st.status != "idle" or st.sends != shown
+            if not st.gone and (loop.time() >= due or (stirring and not conversation.unreadable)):
+                sends, idle, wait = st.sends, st.status == "idle", 0.0
+                try:
+                    if await conversation.poll(idle=idle):
+                        shown = sends
+                    elif idle:  # while busy, the end of the turn may come right after this read
+                        wait = IDLE_READ_S  # cut short by anything stirring
+                    failed = 0
+                except Exception as exc:  # noqa: BLE001 - tried again
+                    if st.status != "disconnected":  # else the server is away, not its conversation
+                        failed += 1
+                    if failed >= UNREADABLE_AFTER and not conversation.unreadable:
+                        log.warning("operator %s: OpenCode's conversation can't be read (%s, HTTP status %s); "
+                                    "shown as unavailable", slug, type(exc).__name__, getattr(exc, "status", None))
+                        conversation.broken()
+                    if conversation.unreadable:
+                        wait = UNREADABLE_RETRY_S
+                due = loop.time() + wait
+            await asyncio.sleep(self.settings.opencode_poll_s)
 
     async def _poll(self, st: _OcState, sid: str, slug: str, replies) -> None:
         while True:
@@ -310,6 +348,7 @@ class OpenCodeAgent:
                 log.info("OpenCode refused wake %s: %s", wake["id"], exc)
             return False
         st.pushed = True
+        st.sends += 1
         return True
 
     def state(self, launched: Launched) -> str | None:
@@ -321,6 +360,7 @@ class OpenCodeAgent:
         OpenCodeError propagates to the caller."""
         st: _OcState = launched.state
         await st.client.prompt(launched.session_id, text)
+        st.sends += 1
 
     def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]:
         """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""
@@ -333,9 +373,7 @@ class OpenCodeAgent:
         if not isinstance(st, _OcState) or st.closed:
             return
         st.closed = True
-        if st.poll is not None:
-            st.poll.cancel()
-            await asyncio.gather(st.poll, return_exceptions=True)
+        await end_tasks(st.poll, st.reader)
         try:
             await self._stop_server(st)
             await st.client.aclose()

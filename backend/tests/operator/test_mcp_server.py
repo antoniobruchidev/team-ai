@@ -1,7 +1,9 @@
 import asyncio
+import contextlib
 import inspect
 import json
 import os
+import threading
 
 import httpx
 import pytest
@@ -513,6 +515,153 @@ async def test_report_loop_survives_a_read_error(tmp_path, monkeypatch):
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
             await wakes.aclose()
+
+
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def _line(uuid, text):
+    """One line of Claude Code's session file: a typed message (made up)."""
+    return json.dumps({"type": "user", "uuid": uuid, "parentUuid": None, "isSidechain": False,
+                       "timestamp": "2027-01-15T08:00:00.000Z", "origin": {"kind": "human"},
+                       "message": {"role": "user", "content": text}}) + "\n"
+
+
+@contextlib.asynccontextmanager
+async def _conversation(tmp_path, first=None, **kw):
+    """A channel to a backend that sends wake 1, 2, ... on each connection: (the frames it got but the
+    reports, its sockets, the wakes that arrived, the session's file, the channel)."""
+    from websockets.asyncio.server import serve
+
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "10.json").write_text(json.dumps({"sessionId": SID, "status": "idle"}))
+    file = tmp_path / "projects" / "-made-up" / f"{SID}.jsonl"
+    file.parent.mkdir(parents=True)
+    file.write_text(_line("u1", "Hello") if first is None else first)
+    frames, sockets, wakes = asyncio.Queue(), [], asyncio.Queue()
+
+    async def handler(ws):
+        sockets.append(ws)
+        await ws.send(json.dumps({"type": "wake", "id": len(sockets), "content": "w", "meta": {}}))
+        async for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] != "session":
+                await frames.put(frame)
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        channel = WsChannel(f"ws://127.0.0.1:{port}/ws", "tok", claude_dir=tmp_path, start_pid=10,
+                            **{"retry_s": 0.01, "report_s": 0.02, **kw})
+        feed = channel()
+
+        async def drain():
+            async for wake in feed:
+                await wakes.put(wake)
+
+        pump = asyncio.create_task(drain())
+        try:
+            yield frames, sockets, wakes, file, channel
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+            await feed.aclose()
+
+
+async def _take(queue, timeout=5):
+    return await asyncio.wait_for(queue.get(), timeout)
+
+
+START = {"type": "transcript_start"}
+
+
+async def test_ws_channel_sends_the_conversation_and_what_is_added(tmp_path):
+    async with _conversation(tmp_path) as (frames, _, _, file, _):
+        assert await _take(frames) == START
+        assert [e["id"] for e in (await _take(frames))["put"]] == ["u1"]
+        with file.open("a") as f:
+            f.write(_line("u2", "And this").replace("null", '"u1"'))
+        added = await _take(frames, 1)
+        assert [e["text"] for e in added["put"]] == ["And this"] and added["drop_from"] is None
+
+
+async def test_ws_channel_sends_the_conversation_again_after_a_reconnect(tmp_path):
+    async with _conversation(tmp_path) as (frames, sockets, wakes, _, _):
+        assert [await _take(frames), [e["id"] for e in (await _take(frames))["put"]]] == [START, ["u1"]]
+        await sockets[0].close()
+        assert [await _take(frames), [e["id"] for e in (await _take(frames))["put"]]] == [START, ["u1"]]
+        assert [(await _take(wakes))["id"], (await _take(wakes))["id"]] == [1, 2]
+
+
+async def test_an_unreadable_conversation_does_not_stop_the_wakes(tmp_path, monkeypatch, caplog):
+    def fail(self, session_id):
+        raise RuntimeError("the words of a conversation")
+
+    monkeypatch.setattr("app.transcript.claude.Follower.read", fail)
+    async with _conversation(tmp_path) as (frames, sockets, wakes, _, _):
+        assert await _take(frames) == {"type": "transcript_broken"}
+        assert (await _take(wakes))["id"] == 1
+        await sockets[0].send(json.dumps({"type": "wake", "id": 7, "content": "w", "meta": {}}))
+        assert (await _take(wakes))["id"] == 7
+        assert len(sockets) == 1
+    assert "RuntimeError" in caplog.text and "the words" not in caplog.text
+
+
+async def test_a_missing_conversation_file_is_only_an_empty_list(tmp_path):
+    async with _conversation(tmp_path) as (frames, sockets, wakes, file, _):
+        await _take(frames), await _take(frames)
+        file.unlink()
+        await asyncio.sleep(0.7)
+        await sockets[0].send(json.dumps({"type": "wake", "id": 7, "content": "w", "meta": {}}))
+        assert [(await _take(wakes))["id"], (await _take(wakes))["id"]] == [1, 7]
+        assert frames.empty() and len(sockets) == 1
+
+
+async def test_one_read_at_a_time_and_a_slow_one_holds_up_no_wake(tmp_path, monkeypatch):
+    from app.transcript.claude import Follower
+
+    real, gate, running, most = Follower.read, threading.Event(), [], []
+
+    def slow(self, session_id):
+        running.append(1)
+        most.append(len(running))
+        try:
+            assert threading.current_thread() is not threading.main_thread()
+            gate.wait(5)
+            return real(self, session_id)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(Follower, "read", slow)
+    async with _conversation(tmp_path) as (frames, sockets, wakes, _, _):
+        try:
+            assert (await _take(wakes))["id"] == 1
+            async with asyncio.timeout(5):
+                while not running:
+                    await asyncio.sleep(0.01)
+            await sockets[0].close()  # the read goes on in its thread while the channel comes back
+            assert (await _take(wakes))["id"] == 2
+            await asyncio.sleep(0.1)
+            assert frames.empty()
+        finally:
+            gate.set()
+        assert await _take(frames) == START  # the new connection's own read, from the beginning
+        assert [e["id"] for e in (await _take(frames))["put"]] == ["u1"]
+        assert max(most) == 1
+
+
+async def test_an_ack_gets_between_the_frames_of_a_big_conversation(tmp_path):
+    lines = [json.loads(_line(f"u{n}", "x" * 90_000)) for n in range(60)]
+    for before, line in zip(lines, lines[1:]):
+        line["parentUuid"] = before["uuid"]
+    big = "".join(json.dumps(line) + "\n" for line in lines)
+    async with _conversation(tmp_path, big) as (frames, _, _, _, channel):
+        got = [await _take(frames)]
+        await channel.delivered(1)
+        while sum(len(f.get("put", ())) for f in got) < 60:
+            got.append(await _take(frames))
+        kinds = [f["type"] for f in got]
+        assert kinds.index("delivered") < len(kinds) - 1
+        assert [e["id"] for f in got for e in f.get("put", ())] == [f"u{n}" for n in range(60)]
 
 
 CASE = {"why": "w" * 200, "reach": "reads one public page", "effect": "read"}

@@ -4,6 +4,7 @@
 // Bundled by scripts/build-terminal-html.mjs into src/terminalHtml.ts.
 import { Terminal } from '@xterm/xterm';
 import type { FromPage, ToPage } from '../src/terminalBridge';
+import { createScreens, liveScreen, resetInOrder } from '../src/terminalRows';
 import { validSize } from '../src/terminalSize';
 import { colors } from '../src/theme';
 
@@ -79,30 +80,7 @@ function fitWidth(): void {
   host.style.top = `${Math.min(0, document.documentElement.clientHeight - host.offsetHeight)}px`;
 }
 
-let shown = '';
-let screenTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** The live screen, top to bottom, whatever the user has scrolled to; trailing spaces trimmed. */
-function liveRows(): string[] {
-  const buf = term.buffer.active;
-  const rows: string[] = [];
-  for (let i = buf.baseY; i < buf.baseY + term.rows; i++) {
-    rows.push(buf.getLine(i)?.translateToString(true) ?? '');
-  }
-  return rows;
-}
-
-function scheduleScreen(): void {
-  if (screenTimer !== null) return;
-  screenTimer = setTimeout(() => {
-    screenTimer = null;
-    const lines = liveRows();
-    const text = lines.join('\n');
-    if (text === shown) return;
-    shown = text;
-    post({ type: 'screen', lines });
-  }, SCREEN_EVERY_MS);
-}
+const screens = createScreens(() => liveScreen(term), (screen) => post({ type: 'screen', ...screen }), SCREEN_EVERY_MS);
 
 window.__teamaiTerminal = (msg: ToPage): void => {
   switch (msg.type) {
@@ -113,11 +91,10 @@ window.__teamaiTerminal = (msg: ToPage): void => {
       }
       break;
     case 'data':
-      term.write(decode(msg.data), scheduleScreen);
+      term.write(decode(msg.data), screens.changed);
       break;
     case 'reset':
-      term.reset();
-      scheduleScreen();
+      resetInOrder(term, () => screens.reset(msg.turn));
       break;
   }
 };

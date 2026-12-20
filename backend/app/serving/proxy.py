@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from app.aio import end_tasks
+
 log = logging.getLogger(__name__)
 
 
@@ -120,16 +122,15 @@ class ReachProxy:
         except Exception:
             pass
         finally:
-            for t in pipes:
-                t.cancel()
-            if pipes:
-                await asyncio.gather(*pipes, return_exceptions=True)
             for w in (writer, up_w):
                 if w is not None:
                     w.close()
                     self._writers.discard(w)
-            if me is not None:
-                self._tasks.discard(me)
+            try:
+                await end_tasks(*pipes)
+            finally:  # last, so a stop() meanwhile still waits for this connection
+                if me is not None:
+                    self._tasks.discard(me)
 
     @staticmethod
     async def _pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:

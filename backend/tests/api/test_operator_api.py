@@ -99,7 +99,7 @@ def test_status_when_never_started(client):
     assert _status(client) == {
         "agent": "claude_code", "model": "", "cap_usd": 5.0, "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
-        "os_user": None, "runs_as": "harness-operator", "has_menus": True,
+        "os_user": None, "runs_as": "harness-operator", "has_menus": True, "waiting": False,
     }
 
 
@@ -281,6 +281,14 @@ def test_terminal_ws_tells_a_new_viewer_the_size_before_the_scrollback(client):
     with client.websocket_connect("/ws/operator/flow/terminal") as ws:
         assert json.loads(_recv_frame(ws.receive_text)) == {"size": [91, 33]}
         assert b"argv:" in _recv_bytes(ws)
+        with client.websocket_connect("/ws/operator/flow/terminal") as other:
+            _recv_frame(other.receive_text)
+            _recv_bytes(other)
+            other.send_text(json.dumps({"resize": [70, 20]}))
+            other.send_bytes(b"again\n")
+            assert json.loads(_recv_frame(ws.receive_text)) == {"size": [70, 20]}  # before the output drawn for it
+            _recv_until(ws, b"echo:again")
+            _recv_until(other, b"echo:again")  # no size frame for the window that resized
     client.post("/api/workflows/flow/operator/stop")
 
 

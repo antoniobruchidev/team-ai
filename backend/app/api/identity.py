@@ -173,6 +173,15 @@ async def principal_ws(ws: WebSocket) -> Principal | None:
     return found
 
 
+async def owner_ws(ws: WebSocket) -> Principal | None:
+    """`principal_ws`, for a socket only the owner may open: anyone else is closed with 4403."""
+    who = await principal_ws(ws)
+    if who is not None and who.kind != "owner":
+        await ws.close(code=4403)
+        return None
+    return who
+
+
 CUTOFF_KEY = "harness.device_cutoff"
 
 

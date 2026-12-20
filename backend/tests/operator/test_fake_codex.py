@@ -113,10 +113,13 @@ async def test_turn_event_sequence(server):
            for e in rpc.events if e["params"].get("threadId") == tid or e["method"] != "account/updated"]
     seq = [s for s in seq if s[0] != "account/updated"]
     assert seq == [("thread/status/changed", "active"), ("turn/started", "inProgress"),
-                   ("item/completed", "commentary"), ("item/completed", "final_answer"),
+                   ("item/started", None), ("item/completed", None),  # the user's message
+                   ("item/started", "commentary"), ("item/completed", "commentary"),
+                   ("item/started", "final_answer"), ("item/completed", "final_answer"),
                    ("turn/completed", "completed"), ("thread/status/changed", "idle")]
-    texts = [e["params"]["item"]["text"] for e in rpc.events if e["method"] == "item/completed"]
-    assert texts == ["working: hi", "echo: hi"]
+    items = [e["params"]["item"] for e in rpc.events if e["method"] == "item/completed"]
+    assert items[0]["content"] == [{"type": "text", "text": "hi"}]
+    assert [i["text"] for i in items[1:]] == ["working: hi", "echo: hi"]
     lines = [json.loads(x) for x in log.read_text().splitlines()]
     assert "argv" in lines[0] and "turn/start" in [x.get("method") for x in lines]
 
@@ -182,7 +185,7 @@ async def test_usage_limit(tmp_path):
         done = await rpc.until("turn/completed")
         assert done["params"]["turn"]["status"] == "failed"
         assert done["params"]["turn"]["error"] == err["params"]["error"]
-        assert not [e for e in rpc.events if e["method"] == "item/completed"]
+        assert [e["params"]["item"]["type"] for e in rpc.events if e["method"] == "item/completed"] == ["userMessage"]
     finally:
         proc.kill()
         proc.wait()
@@ -197,8 +200,8 @@ async def test_tool_only_signed_out_and_side_thread(tmp_path):
         await rpc.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "a"}]})
         await rpc.until("turn/completed")
         items = [e["params"]["item"] for e in rpc.events if e["method"] == "item/completed"]
-        assert [i["type"] for i in items] == ["agentMessage", "commandExecution"]
-        assert items[0]["phase"] == "commentary"
+        assert [i["type"] for i in items] == ["userMessage", "agentMessage", "commandExecution"]
+        assert items[1]["phase"] == "commentary"
         others = {e["params"]["threadId"] for e in rpc.events if e["method"] == "thread/status/changed"} - {tid}
         assert len(others) == 1
     finally:
@@ -282,6 +285,26 @@ async def test_tool_only_is_a_count_and_stale_once_refuses_one_steer(tmp_path):
                        if e["method"] == "item/completed" and e["params"]["item"].get("phase") == "final_answer"]
             rpc.events.clear()
         assert finals == ["echo: b"]  # only the first turn was tool-only
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+async def test_a_resume_answers_the_turns_and_their_items(tmp_path):
+    proc, url, _ = start(tmp_path)
+    try:
+        rpc = await open_rpc(url)
+        tid = (await rpc.call("thread/start"))["result"]["thread"]["id"]
+        await rpc.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "a"}]})
+        told = [(await rpc.until("item/completed"))["params"]["item"] for _ in range(3)]
+        await rpc.until("turn/completed")
+        second = (await rpc.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "b"}]}))["result"]
+        await rpc.until("item/completed")
+        await rpc.call("turn/interrupt", {"threadId": tid, "turnId": second["turn"]["id"]})
+        await rpc.until("turn/completed", "interrupted")
+        turns = (await rpc.call("thread/resume", {"threadId": tid}))["result"]["thread"]["turns"]
+        assert [t["status"] for t in turns] == ["completed", "interrupted"]
+        assert turns[0]["items"] == told and turns[1]["items"][0]["type"] == "userMessage"
     finally:
         proc.kill()
         proc.wait()

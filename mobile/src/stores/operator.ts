@@ -13,6 +13,8 @@ interface OperatorAnswer {
   state: 'stopped' | 'starting' | 'idle' | 'busy' | 'disconnected';
   /** Present on current backends (the Operator's agent raises permission menus or not). */
   has_menus?: boolean;
+  /** A permission prompt or a question is up; an older backend does not say. */
+  waiting?: boolean;
 }
 
 /** The backend sends `has_menus`; an older one does not, and then only Claude Code has menus
@@ -25,6 +27,9 @@ interface OperatorState {
   /** The workflow this state belongs to; null while nobody follows. */
   slug: string | null;
   running: boolean;
+  state: OperatorAnswer['state'];
+  /** A permission prompt or a question is up, as far as TeamAI knows. */
+  waiting: boolean;
   agent: OperatorAnswer['agent'] | null;
   hasMenus: boolean;
   /** True once the first answer for this slug has arrived. */
@@ -34,8 +39,15 @@ interface OperatorState {
   stop: () => Promise<void>;
 }
 
-const idle = { running: false, agent: null, hasMenus: false, loaded: false, error: null } as const;
-const fromAnswer = (a: OperatorAnswer) => ({ running: a.state !== 'stopped', agent: a.agent, hasMenus: hasMenusFor(a), loaded: true });
+const idle = { running: false, state: 'stopped', waiting: false, agent: null, hasMenus: false, loaded: false, error: null } as const;
+const fromAnswer = (a: OperatorAnswer) => ({
+  running: a.state !== 'stopped',
+  state: a.state,
+  waiting: a.waiting === true,
+  agent: a.agent,
+  hasMenus: hasMenusFor(a),
+  loaded: true,
+});
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The start or stop in flight, if any: another tap meanwhile does nothing. Following ends forget it. */
@@ -139,13 +151,15 @@ export function selectLoaded(slug: string | null): boolean {
   return s.slug === slug && s.loaded;
 }
 
-/** The chosen workflow's Operator: `{ running, loaded, agent, hasMenus, error, start(), stop() }`. */
+/** The chosen workflow's Operator: `{ running, state, waiting, loaded, agent, hasMenus, error, start(), stop() }`. */
 export function useOperator(slug: string | null) {
   useEffect(() => (slug ? followOperator(slug) : undefined), [slug]);
   const s = useOperatorStatus();
   const mine = s.slug === slug;
   return {
     running: mine && s.running,
+    state: mine ? s.state : 'stopped',
+    waiting: mine && s.waiting,
     loaded: mine && s.loaded,
     agent: mine ? s.agent : null,
     hasMenus: mine && s.hasMenus,

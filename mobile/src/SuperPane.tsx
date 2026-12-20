@@ -1,19 +1,19 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { Choices } from '@/Choices';
-import { menuSig, reconnected } from '@/operatorPane';
+import { reconnected } from '@/operatorPane';
 import { useReach } from '@/reach';
+import { SessionView } from '@/SessionView';
 import { dogsLabel, dogsSwitch, errorLine, paneBody, staleLock, superView } from '@/superPane';
 import { useSuperStatus } from '@/stores/superStatus';
 import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
-import { TerminalView } from '@/TerminalView';
 import { useUnlock } from '@/unlock';
 import { useScreenMenu } from '@/useScreenMenu';
 
 /** The super-operator's pane: laid over the Operator's pane (which stays mounted underneath) while
- * the Super chip is on. Its terminal is read-only, with a button per choice of any menu on it. Mounted
- * only while open, so closing it closes the terminal's socket. */
+ * the Super chip is on. Its conversation and terminal are read-only, with a button per choice of any menu on the screen. Mounted
+ * only while open, so closing it closes both sockets. */
 export function SuperPane() {
   const open = useUi((s) => s.superOpen);
   if (!open) return null;
@@ -21,16 +21,16 @@ export function SuperPane() {
 }
 
 function Open() {
-  const { running, loaded, dogs, dogsBlocked, error, start, stop, setDogs } = useSuperStatus();
+  const { running, state, waiting, loaded, dogs, dogsBlocked, error, start, stop, setDogs } = useSuperStatus();
   const { held, ensure, lapsed } = useUnlock();
-  // A new number mounts a new terminal: its socket carries the unlock held now.
+  // A new number opens both sockets afresh, with the unlock held now.
   const [session, setSession] = useState(0);
   const [closed, setClosed] = useState<number | null>(null);
   const view = superView({ open: true, state: running ? 'running' : 'stopped', held });
   const sw = dogsSwitch({ dogs, dogsBlocked });
   const line = errorLine(error);
 
-  // The unlock came back another way (Start): the 4423 is stale, so a fresh terminal replaces the button.
+  // The unlock came back another way (Start): the 4423 is stale, so a fresh session replaces the button.
   useEffect(() => {
     if (!staleLock({ closed, held })) return;
     setClosed(null);
@@ -38,13 +38,12 @@ function Open() {
   }, [closed, held]);
   const body = paneBody({ view, loaded, closed });
 
-  // TeamAI answers again: the terminal's socket may be half-open, so a fresh one replaces it.
+  // TeamAI answers again: the sockets may be half-open, so fresh ones replace them.
   const unreachable = useReach((s) => s.unreachable);
-  const { offered, onScreen, reset, answer } = useScreenMenu({ hasMenus: true, running, unreachable });
+  const { offered, question, changedAt, onScreen, onUp, answer } = useScreenMenu({ hasMenus: true, running, unreachable });
   const wasUnreachable = useRef(unreachable);
   useEffect(() => {
     if (reconnected(wasUnreachable.current, unreachable)) {
-      reset();
       setSession((n) => n + 1);
     }
     wasUnreachable.current = unreachable;
@@ -82,6 +81,14 @@ function Open() {
             <Text style={[styles.buttonText, running && styles.stopText]}>{running ? 'Stop' : 'Start'}</Text>
           </Pressable>
         )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close the super-operator's pane"
+          onPress={() => useUi.getState().setSuperOpen(false)}
+          style={styles.close}
+        >
+          <MaterialCommunityIcons name="close" size={24} color={colors.text} />
+        </Pressable>
       </View>
       {!!sw.reason && <Text style={styles.note}>{sw.reason}</Text>}
       {!!line && <Text style={styles.error}>{line}</Text>}
@@ -99,11 +106,22 @@ function Open() {
             </Pressable>
           </View>
         ) : (
-          <>
-            <TerminalView key={session} path="/ws/super/terminal" unlock onScreen={onScreen} onClosed={onClosed} />
-            {/* Keyed by the menu: a new question gets fresh buttons, with no busy state or error line left over. */}
-            {offered && <Choices key={menuSig(offered)} target={{ kind: 'super' }} choices={offered} onSent={() => answer(offered)} />}
-          </>
+          <SessionView
+            target={{ kind: 'super' }}
+            session={session}
+            terminalPath="/ws/super/terminal"
+            transcriptPath="/ws/super/transcript"
+            unlock
+            state={state}
+            waiting={waiting}
+            offered={offered}
+            question={question}
+            changedAt={changedAt}
+            onScreen={onScreen}
+            onUp={onUp}
+            onAnswered={answer}
+            onClosed={onClosed}
+          />
         )}
       </View>
     </View>
@@ -140,6 +158,7 @@ const styles = StyleSheet.create({
   noteCenter: { color: colors.muted, fontSize: 15 },
   button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 8, backgroundColor: colors.accent },
   buttonText: { color: colors.bg, fontSize: 16, fontWeight: '600' },
+  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   stop: { backgroundColor: colors.panel2 },
   stopText: { color: colors.text },
 });

@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { setUnreachable } from './reach';
+import { noteAnswer, setUnreachable } from './reach';
 import { loadSession, cachedSession } from './session';
 import { getUnlock } from './unlockToken';
 
@@ -116,6 +116,7 @@ async function reached(url: string, init: RequestInit): Promise<Response> {
     throw e;
   }
   setUnreachable(false);
+  if (res.ok) noteAnswer();
   return res;
 }
 

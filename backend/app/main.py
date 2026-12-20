@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, tv, voice, waits, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, transcript, tv, voice, waits, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.folders import ServerFolders
@@ -85,6 +85,7 @@ from app.store.workflows import WorkflowStore
 from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
+from app.transcript.store import TranscriptStore
 from app.tv.camera import TvCasts
 from app.tv.cors import TvCors
 from app.tv.tokens import TvTokens
@@ -232,14 +233,19 @@ async def lifespan(app: FastAPI):
                                                   on=lambda: bool(app.state.settings.shell_handoff),
                                                   forbidden=(operator_root, settings.tokens_dir))
         app.state.telegram = TelegramService(settings, run_store)
-        app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
+        app.state.transcripts = TranscriptStore(Bus())  # the Operators' conversations, by workflow slug
+        app.state.super_transcript = TranscriptStore(Bus())  # apart, so no slug can be its key
+        app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram,
+                                         transcripts=app.state.transcripts)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
                                              wake=wake, replies=app.state.replies,
                                              proxy=(app.state.proxy_grants, app.state.proxy_server),
-                                             workflows=app.state.workflow_store, registry=app.state.registry)
+                                             workflows=app.state.workflow_store, registry=app.state.registry,
+                                             transcripts=app.state.transcripts)
         await app.state.operator.clear_leftovers()
         app.state.superop = SuperService(settings, app.state.tokens, run_store, Launcher(), app.state.operator,
-                                         wake, app.state.workflow_store)
+                                         wake, app.state.workflow_store,
+                                         transcripts=app.state.super_transcript)
         app.state.superop.clear_leftovers()
 
         async def super_command_ended(h: dict) -> None:
@@ -601,6 +607,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
+    app.include_router(transcript.ws_router)
     app.include_router(shell.ws_router)
     app.include_router(superop.agent_router)
     app.include_router(superop.ws_router)

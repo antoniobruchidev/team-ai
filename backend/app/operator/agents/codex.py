@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.aio import end_tasks
 from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents import server_proc
@@ -25,6 +26,7 @@ from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
 from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, pane_overrides, supported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
+from app.transcript.codex import Conversation
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +83,8 @@ class _CxState:
     thread_id: str = ""
     on_server_gone: Any = None  # clears the server's record in the database once it has exited
     events: asyncio.Task | None = None  # follows the server's notifications
+    conversation: Conversation | None = None  # the phone's list, filled apart from the rest by `reader`
+    reader: asyncio.Task | None = None
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the thread is open
     slug: str = ""
@@ -215,7 +219,7 @@ class CodexAgent:
                 raise RuntimeError(f"Codex account could not be read: {exc}") from exc
             if not (isinstance(account, dict) and account.get("account")):
                 raise RuntimeError(SIGN_IN)
-            st.thread_id = await self._thread(rpc, ctx, skills, workspace)
+            st.thread_id, turns = await self._thread(rpc, ctx, skills, workspace)
             st.status = "idle"  # a thread just opened has no turn running
             try:
                 pane = self.launcher.spawn(SpawnSpec(
@@ -230,6 +234,10 @@ class CodexAgent:
             if client is not None:
                 await client.aclose()
             raise
+        if ctx.transcript is not None:
+            st.conversation = Conversation(ctx.transcript, turns, lambda kind: log.warning(
+                "operator %s: a Codex item could not be shown in the conversation (%s)", ctx.slug, kind))
+            st.reader = asyncio.create_task(self._read(st.conversation, ctx.slug))
         st.events = asyncio.create_task(self._events(st, ctx.slug, ctx.replies))
         return Launched(proc=pane, session_id=st.thread_id, files=[], state=st)
 
@@ -263,8 +271,9 @@ class CodexAgent:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         return lines[-1][:300] if lines else "(no output)"
 
-    async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path, workspace: Path) -> str:
-        """The recorded thread when the server still knows it, else a new one."""
+    async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path, workspace: Path) -> tuple[str, Any]:
+        """The recorded thread when the server still knows it, else a new one; with its turns so
+        far, as the server answered them (unchecked)."""
         try:
             await rpc("skills/extraRoots/set", {"extraRoots": [str(skills)]})
         except CodexError as exc:
@@ -279,9 +288,10 @@ class CodexAgent:
             params["model"] = ctx.model
         if ctx.resume and self.valid_session_id(ctx.resume):
             try:
-                tid = _thread_id(await rpc("thread/resume", {"threadId": ctx.resume, **params}))
+                got = await rpc("thread/resume", {"threadId": ctx.resume, **params})
+                tid = _thread_id(got)
                 if tid is not None and self.valid_session_id(tid):
-                    return tid
+                    return tid, got["thread"].get("turns")
                 log.info("operator %s: Codex resumed no usable thread; starting a new one", ctx.slug)
             except CodexError as exc:
                 log.info("operator %s: Codex thread %s not resumed (%s); starting a new one",
@@ -299,7 +309,20 @@ class CodexAgent:
             await rpc("thread/name/set", {"threadId": tid, "name": f"harness {ctx.slug}"})
         except CodexError as exc:
             raise RuntimeError(f"Codex thread could not be saved: {exc}") from exc
-        return tid
+        return tid, []
+
+    @staticmethod
+    async def _read(conversation: Conversation, slug: str) -> None:
+        """The thread's conversation, into the phone's list. Only an error's kind is logged: its
+        message may quote the conversation."""
+        try:
+            await conversation.load()
+        except Exception as exc:  # noqa: BLE001 - shown as unavailable; the rest of the Operator goes on
+            log.warning("operator %s: Codex's conversation can't be read (%s); shown as unavailable until the "
+                        "next Start", slug, type(exc).__name__)
+            conversation.broken()
+            return
+        await conversation.follow()
 
     async def _events(self, st: _CxState, slug: str, replies) -> None:
         """The server's notifications for this thread: its status, its turns and their replies.
@@ -311,6 +334,8 @@ class CodexAgent:
                 if queue.empty() and client.closed.is_set():
                     st.status = "disconnected"
                     log.warning("operator %s: Codex server connection closed", slug)
+                    if st.conversation is not None:
+                        st.conversation.lost()
                     return
                 get = asyncio.create_task(queue.get())
                 await asyncio.wait({get, closed}, return_when=asyncio.FIRST_COMPLETED)
@@ -331,6 +356,8 @@ class CodexAgent:
         if not isinstance(params, dict) or params.get("threadId") != st.thread_id:
             return  # another thread's (a side thread, say), or no thread's: none of this one's state
         method = ev.get("method")
+        if st.conversation is not None:
+            st.conversation.event(method, params)
         if method == "thread/status/changed":
             status = params.get("status")
             st.thread_active = isinstance(status, dict) and status.get("type") == "active"
@@ -446,9 +473,7 @@ class CodexAgent:
         if not isinstance(st, _CxState) or st.closed:
             return
         st.closed = True
-        if st.events is not None:
-            st.events.cancel()
-            await asyncio.gather(st.events, return_exceptions=True)
+        await end_tasks(st.events, st.reader)
         try:
             await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone, "Codex")
         finally:

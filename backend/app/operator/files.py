@@ -126,6 +126,14 @@ async def sudo_kill(settings: Settings, os_user: str, pid: int, sig: str = "KILL
         log.warning("operator kill %s failed (%s): %s", pid, proc.returncode, err.decode(errors="replace").strip())
 
 
+def reply_hooks(python: Path, mcp_config: Path) -> dict:
+    """The settings' Stop hook: it reports each finished reply, with the backend URL and token from mcp.json.
+    -P keeps the session's cwd off sys.path: a cwd holding an `operator` package shadows the stdlib."""
+    command = (f"PYTHONPATH={shlex.quote(str(BACKEND))} {shlex.quote(str(python))} "
+               f"-P -m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
+    return {"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]}
+
+
 def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,
                    mcp_config: Path, python: Path, steps_dir: Path | None = None, web: bool = False,
                    files: bool = False, repos: Path | None = None,
@@ -144,10 +152,6 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
         # Bash cannot be denied per path, and monitor means observe and report;
         # Read, Grep and Glob stay.
         deny.append("Bash")
-    # The Stop hook reports each finished reply; it reads the backend URL and token from mcp.json.
-    # -P keeps the session's cwd off sys.path: a cwd holding an `operator` package shadows the stdlib.
-    hook = (f"PYTHONPATH={shlex.quote(str(BACKEND))} {shlex.quote(str(python))} "
-            f"-P -m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
     allow = list(_ALLOW)
     if web:
         allow += ["WebSearch", "WebFetch"]
@@ -165,7 +169,7 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
         permissions["additionalDirectories"] = [str(repos)]
     data = {
         "permissions": permissions,
-        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook, "timeout": 10}]}]},
+        "hooks": reply_hooks(python, mcp_config),
     }
     return _write_private(dir / f"settings-{mode}.json", data, perm)
 

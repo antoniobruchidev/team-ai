@@ -55,7 +55,7 @@ def _super(client) -> dict:
 
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
-        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0,
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0, "waiting": False,
         "dogs": False, "dogs_blocked": "Start the super-operator first.",
         "dogs_needs_start": True}
 
@@ -77,7 +77,10 @@ def test_start_runs_claude_as_the_backends_own_user(client, settings):
     # never the Operators' interpreter: it sits in their home, which the owner's user cannot enter
     assert mcp["command"] == sys.executable
     import httpx, websockets  # noqa: F401, E401 - what its server needs is in the backend's environment
-    deny = json.loads((settings.tokens_dir / "super" / "settings.json").read_text())["permissions"]["deny"]
+    written = json.loads((settings.tokens_dir / "super" / "settings.json").read_text())
+    hook = written["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert sys.executable in hook and hook.endswith(f"app.operator.reply_hook {settings.tokens_dir / 'super' / 'mcp.json'}")
+    deny = written["permissions"]["deny"]
     assert any(str(settings.tokens_dir.resolve()) in rule for rule in deny)
     from app.config import REPO
     superop = (REPO / "backend" / "app" / "superop").resolve()
@@ -1108,3 +1111,46 @@ def test_status_says_when_the_switch_only_needs_a_start(client, monkeypatch):
     monkeypatch.setattr(client.app.state.reviews, "can_turn_on", lambda: NO_CLAUDE)
     st = client.get("/api/super").json()
     assert st["dogs_blocked"] == NO_CLAUDE and st["dogs_needs_start"] is False
+
+
+# --- the check on its replies ---
+
+def _say(text):
+    return {"id": "a", "at": 1.0, "kind": "say", "text": text}
+
+
+def _reply(client, headers, text):
+    r = client.post("/api/super/agent/reply", headers=headers, json={"text": text})
+    assert r.status_code == 204, r.text
+
+
+def test_a_reply_missing_from_supers_conversation_marks_it_broken(client, caplog):
+    headers = _super(client)
+    store, check = client.app.state.super_transcript, client.app.state.superop.checker
+    assert check.wait_s == 5.0
+    check.wait_s = 0.1
+    client.portal.call(store.start, "super")
+    client.portal.call(store.put, "super", [_say("All done.")])
+    _reply(client, headers, "All  done.")
+    time.sleep(0.3)
+    assert store.head("super")["available"]
+    _reply(client, headers, "private words it never held")
+    _wait(lambda: not store.head("super")["available"])
+    assert "private words" not in caplog.text
+
+
+def test_a_reply_before_supers_conversation_begins_is_not_checked(client):
+    headers = _super(client)
+    store, check = client.app.state.super_transcript, client.app.state.superop.checker
+    check.wait_s = 0.1
+    _reply(client, headers, "The answer")
+    client.portal.call(store.start, "super")
+    time.sleep(0.3)
+    assert store.head("super")["available"]
+
+
+def test_only_super_posts_its_reply(client):
+    headers = _super(client)
+    assert client.post("/api/super/agent/reply", json={"text": "x"}).status_code == 401  # the owner's token
+    assert OperatorClient(client, "flow").post("/api/super/agent/reply", json={"text": "x"}).status_code == 401
+    assert client.post("/api/super/agent/reply", headers=headers, json={"text": "x" * 100_001}).status_code == 422

@@ -5,7 +5,7 @@ import { TERMINAL_HTML, TERMINAL_SOURCE_HASH } from './terminalHtml';
 
 const ROOT = join(__dirname, '..');
 // Same inputs, same order as scripts/build-terminal-html.mjs.
-const SOURCES = ['scripts/build-terminal-html.mjs', 'terminal-web/terminal.ts', 'src/theme.ts', 'src/terminalSize.ts'];
+const SOURCES = ['scripts/build-terminal-html.mjs', 'terminal-web/terminal.ts', 'src/theme.ts', 'src/terminalSize.ts', 'src/terminalRows.ts'];
 
 it('is generated from the current page sources and xterm (else run npm run build:terminal)', () => {
   const hash = createHash('sha256');

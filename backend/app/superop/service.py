@@ -25,6 +25,8 @@ from app.operator.agents import server_proc
 from app.operator.agents.claude_code import UMASK, _asks_channel_confirmation, paste_bytes
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
+from app.transcript.claude import Follower
+from app.transcript.reply_check import ReplyCheck
 from app.superop.key import KEY
 from app.store.runs import RunStore
 from app.tokens import TokenStore
@@ -35,6 +37,8 @@ SERVER_NAME = "super"  # its MCP server's name in mcp.json, its tools' prefix an
 SESSION_KEY = "super_session_id"
 SCROLLBACK_BYTES = 64 * 1024
 STOP_GRACE_S = 5.0
+FOLLOW_S = 0.5  # how often its conversation file is read
+ERROR_WAIT_S = 5.0  # how long it waits after an error
 SHORT_LIVED_S = 15.0  # a resumed session that ends sooner is not resumed again
 TEXT_MAX = 8000
 NO_CLAUDE = "claude was not found on TeamAI's PATH: set HARNESS_SUPER_CLAUDE in .env to its full path."
@@ -86,6 +90,7 @@ class _Session:
     reader: asyncio.Task | None = None
     channels: int = 0
     ended: bool = False  # on_stopped was awaited for it
+    follower: asyncio.Task | None = None  # reads its conversation file
 
 
 def frame(row: dict) -> dict:
@@ -110,7 +115,7 @@ def frame(row: dict) -> dict:
 
 class SuperService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
-                 operator, wake, workflows):
+                 operator, wake, workflows, transcripts=None):
         self.settings = settings
         self.tokens = tokens
         self.run_store = run_store
@@ -118,6 +123,8 @@ class SuperService:
         self.operator = operator  # OperatorService
         self.wake = wake  # WakeService
         self.workflows = workflows  # WorkflowStore
+        self.transcripts = transcripts  # TranscriptStore, keyed by KEY; None: the conversation is not kept
+        self.checker = ReplyCheck(transcripts) if transcripts is not None else None
         self.terminal_bus = Bus()
         self.inbox_bus = Bus()
         self._session: _Session | None = None
@@ -187,7 +194,8 @@ class SuperService:
         superop = (REPO / "backend" / "app" / "superop").resolve()
         perms = {"allow": [f"mcp__{SERVER_NAME}__*"],
                  "deny": [f"Read(/{tokens}/**)", f"Edit(/{tokens}/**)", f"Edit(/{superop}/**)", f"Write(/{superop}/**)"]}
-        sf = files.write_private_text(self.work / "settings.json", json.dumps({"permissions": perms}, indent=2))
+        sf = files.write_private_text(self.work / "settings.json", json.dumps(
+            {"permissions": perms, "hooks": files.reply_hooks(Path(py), mcp)}, indent=2))
         return mcp, sf
 
     async def start(self) -> dict:
@@ -214,6 +222,8 @@ class SuperService:
             s = _Session(proc=proc, started_at=time.time(), resumed=bool(resume), session_id=resume)
             self._session = s
             s.reader = asyncio.create_task(self._pump(s))
+            if self.transcripts is not None:
+                s.follower = asyncio.create_task(self._follow(s))
         return await self.status()
 
     async def _pump(self, s: _Session) -> None:
@@ -231,13 +241,61 @@ class SuperService:
         finally:
             try:
                 if self._session is s:
-                    self.clear_leftovers()
+                    self.clear_leftovers()  # the token goes first: nothing waits for it
+                await self._unfollow(s)  # and the follower is over before the rule below clears the id
                 if s.resumed and not s.stopping and time.time() - s.started_at < SHORT_LIVED_S:
                     await self.run_store.tg_state_set(SESSION_KEY, None)  # --resume found no conversation
             finally:
                 if not s.ended:
                     s.ended = True
                     await self._stopped()
+
+    async def _follow(self, s: _Session) -> None:
+        """Its conversation file into the store, while the session lives. One read at a time, in a
+        thread; nothing that goes wrong here reaches the session, and no text is ever logged.
+        After an error the follower starts over, so a start that was lost is sent again."""
+        follower = Follower(self.settings.claude_sessions_dir.parent)
+        logged: str | None = None  # the kind of error last logged; a success clears it
+        pause = FOLLOW_S
+        while True:
+            try:
+                await asyncio.sleep(pause)
+                if self._live() is not s or s.stopping:
+                    return
+                info = await asyncio.to_thread(self._session_file, s.proc.pid)
+                sid = await self._sync_session(s, info)
+                frames = await asyncio.to_thread(follower.read, sid) if sid else []
+                if self._live() is not s or s.stopping:
+                    return
+                for f in frames:
+                    self._transcript(f)
+                logged, pause = None, FOLLOW_S
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the conversation is a nicety, the session is not
+                follower.restart()
+                pause = ERROR_WAIT_S  # a lasting error must not re-read a big file twice a second
+                if type(exc).__name__ != logged:
+                    logged = type(exc).__name__
+                    log.warning("super-operator: following its conversation failed (%s)", logged)
+
+    def _transcript(self, frame: dict) -> None:
+        kind = frame.get("type")
+        if kind == "transcript_start":
+            self.transcripts.start(KEY)
+        elif kind == "transcript" and isinstance(frame.get("put"), list):
+            self.transcripts.put(KEY, frame["put"], frame.get("drop_from"))
+        elif kind == "transcript_broken":
+            self.transcripts.broken(KEY)
+
+    async def _unfollow(self, s: _Session) -> None:
+        """The follower ends with its session, and the conversation is forgotten."""
+        task, s.follower = s.follower, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if self.transcripts is not None and self._live() is None:
+            self.transcripts.forget(KEY)
 
     async def _stopped(self) -> None:
         try:
@@ -291,10 +349,20 @@ class SuperService:
             return None
         return data if isinstance(data, dict) else None
 
+    async def _sync_session(self, s: _Session, info: dict | None) -> str | None:
+        """The live session's id from its parsed session file, remembered when it changed."""
+        sid = info.get("sessionId") if info is not None else None
+        if not isinstance(sid, str) or not sid:
+            return None
+        if sid != s.session_id:
+            s.session_id = sid
+            await self.run_store.tg_state_set(SESSION_KEY, sid)
+        return sid
+
     async def status(self) -> dict:
         out = {"state": "stopped", "pid": None, "started_at": None, "channel": False,
                "session_id": await self.run_store.tg_state_get(SESSION_KEY),
-               "unread": len(await self.run_store.super_messages_open())}
+               "unread": len(await self.run_store.super_messages_open()), "waiting": False}
         s = self._live()
         if s is None:
             return out
@@ -303,10 +371,8 @@ class SuperService:
         if info is not None:
             if info.get("status") in ("idle", "busy"):
                 state = info["status"]
-            sid = info.get("sessionId")
-            if isinstance(sid, str) and sid and sid != s.session_id:
-                s.session_id = sid
-                await self.run_store.tg_state_set(SESSION_KEY, sid)
+            out["waiting"] = info.get("status") == "waiting"
+            await self._sync_session(s, info)
         out.update(state=state, pid=s.proc.pid, started_at=s.started_at, session_id=s.session_id,
                    channel=s.channels > 0)
         return out

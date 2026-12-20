@@ -9,8 +9,11 @@ reply), FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD (a side thread goes active with
 again after it, with a reply of its own), FAKE_CODEX_STALE_ONCE (the first steer waits for its turn
 to end and is then refused as stale), FAKE_CODEX_STARTED_DELAY_S (between a turn's active status and
 its turn/started), FAKE_CODEX_EXIT_AT_START, FAKE_CODEX_SERVER_REQUEST (an approval request to the client on each turn),
-FAKE_CODEX_STALL=<method> (that request is logged and never answered).
-Known thread ids are kept in a JSON file under CODEX_HOME (else $HOME/.codex).
+FAKE_CODEX_STALL=<method> (that request is logged and never answered), FAKE_CODEX_HISTORY=<file> (its
+JSON is what every thread/resume answers as `thread.turns`; null: the field is left out).
+Known thread ids, and their turns with the items of each, are kept in JSON files under CODEX_HOME (else
+$HOME/.codex). The items' field names are those a real resume answered
+(docs/superpowers/spikes/2026-12-19-transcripts.md).
 """
 
 import asyncio
@@ -20,6 +23,7 @@ import json
 import os
 import signal
 import sys
+import time
 import uuid
 from http import HTTPStatus
 from pathlib import Path
@@ -62,6 +66,28 @@ def remember_thread(tid: str) -> None:
     (home / "fake-threads.json").write_text(json.dumps(sorted(ids)))
 
 
+def kept_turns() -> dict[str, list]:
+    try:
+        return json.loads((codex_home() / "fake-turns.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_turn(turn: dict, status: str) -> None:
+    turns = kept_turns()
+    turns.setdefault(turn["thread"], []).append(
+        {"id": turn["id"], "status": status, "error": None, "items": turn["items"]})
+    codex_home().mkdir(parents=True, exist_ok=True)
+    (codex_home() / "fake-turns.json").write_text(json.dumps(turns))
+
+
+def resumed(tid: str) -> dict:
+    thread = {"id": tid, "status": {"type": "idle"}}
+    path = os.environ.get("FAKE_CODEX_HISTORY")
+    turns = json.loads(Path(path).read_text()) if path else kept_turns().get(tid, [])
+    return thread if turns is None else {**thread, "turns": turns}
+
+
 def text_of(inputs) -> str:
     return "".join(p.get("text", "") for p in inputs or [] if isinstance(p, dict) and p.get("type") == "text")
 
@@ -84,6 +110,18 @@ class Server:
             except Exception:
                 self.conns.discard(ws)
 
+    async def item(self, turn: dict, type_: str, *, start: dict | None = None, **fields) -> None:
+        """One item of a turn: told as it starts (with `start` over its fields), then whole."""
+        item = {"type": type_, "id": str(uuid.uuid4()), "startedAtMs": int(time.time() * 1000), **fields}
+        params = {"threadId": turn["thread"], "turnId": turn["id"]}
+        await self.notify("item/started", {**params, "item": {**item, **(start or {})}})
+        item["completedAtMs"] = int(time.time() * 1000)
+        turn["items"].append(item)
+        await self.notify("item/completed", {**params, "item": item})
+
+    def user_item(self, turn: dict, text: str):
+        return self.item(turn, "userMessage", clientId=None, content=[{"type": "text", "text": text}])
+
     def status(self, tid: str, kind: str):
         return self.notify("thread/status/changed", {"threadId": tid, "status": {"type": kind}})
 
@@ -102,24 +140,25 @@ class Server:
         if flag("FAKE_CODEX_SERVER_REQUEST"):
             await self.server_request(tid, turn_id)
         first = turn["texts"][0]
-        item = lambda it: self.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": it})  # noqa: E731
+        await self.user_item(turn, first)
         if not flag("FAKE_CODEX_LIMIT"):
-            await item({"type": "agentMessage", "id": uuid.uuid4().hex, "phase": "commentary",
-                        "text": f"working: {first}"})
+            await self.item(turn, "agentMessage", start={"text": ""}, phase="commentary", text=f"working: {first}")
         await asyncio.sleep(TURN_S)
         if flag("FAKE_CODEX_LIMIT"):
             await self.notify("error", {"threadId": tid, "turnId": turn_id, "willRetry": False,
                                         "error": LIMIT_ERROR})
             done = body("failed", LIMIT_ERROR)
         elif tool_only:
-            await item({"type": "commandExecution", "id": uuid.uuid4().hex, "command": "true",
-                        "exitCode": 0, "aggregatedOutput": ""})
+            await self.item(turn, "commandExecution", command="true", cwd="/", status="completed", exitCode=0,
+                            aggregatedOutput="",
+                            start={"status": "inProgress", "exitCode": None, "aggregatedOutput": None})
             done = body("completed")
         else:
-            await item({"type": "agentMessage", "id": uuid.uuid4().hex, "phase": "final_answer",
-                        "text": "echo: " + " | ".join(turn["texts"])})
+            await self.item(turn, "agentMessage", start={"text": ""}, phase="final_answer",
+                            text="echo: " + " | ".join(turn["texts"]))
             done = body("completed")
         self.turn = None
+        keep_turn(turn, done["status"])
         await self.notify("turn/completed", {"threadId": tid, "turn": done})
         await self.status(tid, "idle")
         if side:  # still working after the main thread is idle, and replying in its own turn
@@ -145,6 +184,7 @@ class Server:
 
     async def interrupted(self, turn: dict) -> None:
         tid = turn["thread"]
+        keep_turn(turn, "interrupted")
         done = {"id": turn["id"], "status": "interrupted", "error": None, "items": []}
         await self.notify("turn/completed", {"threadId": tid, "turn": done})
         await self.status(tid, "idle")
@@ -171,10 +211,11 @@ class Server:
             tid = p.get("threadId")
             if tid not in known_threads():
                 raise RpcError(-32600, f"no rollout found for thread id {tid}")
-            return {"thread": {"id": tid, "status": {"type": "idle"}}}
+            return {"thread": resumed(tid)}
         if method == "turn/start":
             remember_thread(p.get("threadId"))
-            turn = {"thread": p.get("threadId"), "id": str(uuid.uuid4()), "texts": [text_of(p.get("input"))]}
+            turn = {"thread": p.get("threadId"), "id": str(uuid.uuid4()), "texts": [text_of(p.get("input"))],
+                    "items": []}
             self.turn = turn
             turn["task"] = asyncio.create_task(self.run_turn(turn))
             return {"turn": {"id": turn["id"], "status": "inProgress", "error": None, "items": []}}
@@ -187,6 +228,7 @@ class Server:
             if not t or t["thread"] != p.get("threadId") or t["id"] != p.get("expectedTurnId"):
                 raise RpcError(-32600, "no active turn to steer")
             t["texts"].append(text_of(p.get("input")))
+            await self.user_item(t, t["texts"][-1])
             return {"turnId": t["id"]}
         if method == "turn/interrupt":
             t = self.turn

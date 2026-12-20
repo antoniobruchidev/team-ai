@@ -1,14 +1,14 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { blocksOf, type Block, type Span } from '@/markdown';
+import { blocks, blocksOf, type Block, type Span } from '@/markdown';
 import { MONO } from '@/mono';
 import { colors } from '@/theme';
 
-
 /** Text an agent wrote, as native text. It is untrusted: nothing here loads from the network or can
- * be tapped (see `blocks`); the text can be selected and copied. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <View style={styles.root}>{blocksOf(text).map((b, i) => renderBlock(b, i))}</View>;
+ * be tapped (see `blocks`); the text can be selected and copied. `whole`: however long it is. */
+export const Markdown = memo(function Markdown({ text, whole = false }: { text: string; whole?: boolean }) {
+  const drawn = useMemo(() => (whole ? blocks(text, Infinity) : blocksOf(text)), [text, whole]);
+  return <View style={styles.root}>{drawn.map((b, i) => renderBlock(b, i))}</View>;
 });
 
 function Spans({ spans, style }: { spans: Span[]; style?: object }) {

@@ -6,9 +6,11 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.aio import end_tasks
+from app.api.identity import Principal, owner_ws, principal_ws, require_owner, require_same_slug
 from app.operator.agents.opencode_config import ProviderKeyError
 from app.operator import wake_feed
+from app.operator.replies import REPLY_MAX
 from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
@@ -99,12 +101,14 @@ async def ack_escalations(slug: str, request: Request, p: Principal = Depends(re
 
 
 class ReplyRequest(BaseModel):
-    text: str = Field(max_length=100_000)
+    text: str = Field(max_length=REPLY_MAX)
 
 
 @router.post("/workflows/{slug}/operator/reply", status_code=204, dependencies=[Depends(require_operator_of_slug)])
 async def post_reply(slug: str, body: ReplyRequest, request: Request) -> Response:
-    await request.app.state.replies.add(slug, body.text)
+    session = request.app.state.operator.session_for(slug)
+    check = session is not None and session.agent.name == "claude_code"
+    await request.app.state.replies.add(slug, body.text, check=check)
     return Response(status_code=204)
 
 
@@ -147,7 +151,22 @@ async def set_agent(
     return await operator.status(slug)
 
 
-async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
+class ViewerSize:
+    """The terminal size one socket's viewer draws at. Output is drawn for the PTY's size, so a viewer
+    is told before output that follows a resize by another window. Its own resize is not sent back: an
+    echo could undo a newer one while its window is being dragged."""
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self.known: tuple[int, int] | None = None
+
+    async def tell(self, size) -> None:
+        if size and tuple(size) != self.known:
+            self.known = tuple(size)
+            await self.ws.send_text(json.dumps({"size": list(size)}))
+
+
+async def _client_to_pty(ws: WebSocket, service, slug: str, viewer: ViewerSize) -> None:
     """Binary frames are keystrokes; text frames `{"resize": [cols, rows]}`. Runs until disconnect."""
     while True:
         msg = await ws.receive()
@@ -162,6 +181,7 @@ async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
             try:
                 cols, rows = json.loads(msg["text"])["resize"]
                 proc.resize(int(cols), int(rows))
+                viewer.known = (int(cols), int(rows))
             except (ValueError, KeyError, TypeError):
                 continue
 
@@ -169,11 +189,7 @@ async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
 @ws_router.websocket("/ws/operator/{slug}/terminal")
 async def terminal(ws: WebSocket, slug: str) -> None:
     await ws.accept()
-    who = await principal_ws(ws)
-    if who is None:  # refused, and already closed
-        return
-    if who.kind != "owner":
-        await ws.close(code=4403)
+    if await owner_ws(ws) is None:  # refused, and already closed
         return
     service = ws.app.state.operator
     # Subscribe and snapshot in the same step, so no chunk is lost or doubled.
@@ -181,10 +197,10 @@ async def terminal(ws: WebSocket, slug: str) -> None:
     backlog = service.scrollback(slug)
     proc = service.process(slug)
     size = proc.size if proc else None
-    receiver = asyncio.create_task(_client_to_pty(ws, service, slug))
+    viewer = ViewerSize(ws)
+    receiver = asyncio.create_task(_client_to_pty(ws, service, slug, viewer))
     try:
-        if size:  # the scrollback was drawn for this size: the viewer replays it at that size first
-            await ws.send_text(json.dumps({"size": list(size)}))
+        await viewer.tell(size)  # the scrollback was drawn for this size: the viewer replays it at that size first
         await ws.send_bytes(backlog)
         while True:
             getter = asyncio.create_task(queue.get())
@@ -192,26 +208,35 @@ async def terminal(ws: WebSocket, slug: str) -> None:
             if not getter.done():  # client went away
                 getter.cancel()
                 return
+            if (proc := service.process(slug)) is not None:
+                await viewer.tell(proc.size)
             await ws.send_bytes(getter.result()["data"])
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(slug, queue)
+        await end_tasks(receiver)
 
 
-async def _channel_acks(ws: WebSocket, wake, service) -> None:
-    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, and the session report `{"type": "session", ...}`,
-    acting only on the bound workflow's wakes and runs. Runs until disconnect; malformed frames
-    and ids of another workflow are ignored."""
+CHANNEL_FRAME_MAX = 1_000_000  # characters; the MCP server keeps its frames under half of it
+_TRANSCRIPT_FRAMES = ("transcript_start", "transcript", "transcript_broken")
+
+
+async def _channel_acks(ws: WebSocket, wake, service, session) -> None:
+    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, the
+    session report `{"type": "session", ...}` and the conversation (`transcript*`), acting only on the bound
+    workflow's wakes, runs and conversation. Runs until disconnect; malformed or oversized frames and ids of
+    another workflow are ignored, and so is a conversation from any but the live session's newest channel."""
     slug = ws.path_params["slug"]
     while True:
         msg = await ws.receive()
         if msg["type"] == "websocket.disconnect":
             return
         try:
-            frame = json.loads(msg.get("text") or "")
+            text = msg.get("text") or ""
+            if len(text) > CHANNEL_FRAME_MAX:
+                continue
+            frame = json.loads(text)
             if frame["type"] == "delivered":
                 ok = await wake_feed.delivered(wake, ws.app.state.replies, slug, int(frame["id"]))
             elif frame["type"] == "seen_run":
@@ -219,9 +244,13 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
             elif frame["type"] == "session":
                 await service.report(slug, frame)
                 continue
+            elif frame["type"] in _TRANSCRIPT_FRAMES:
+                if service.feeds(slug, session, ws):
+                    service.transcript(slug, frame)
+                continue
             else:
                 continue
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             continue
         except Exception:
             log.exception("channel %s: handling an ack failed", slug)
@@ -242,8 +271,8 @@ async def channel(ws: WebSocket, slug: str) -> None:
         return
     wake = ws.app.state.wake
     queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
-    receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
-    session = ws.app.state.operator.channel_opened(slug)
+    session = ws.app.state.operator.channel_opened(slug, ws)
+    receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator, session))
     try:
         await wake_feed.send_backlog(wake, slug, queue, ws.send_json)
         while True:
@@ -256,7 +285,6 @@ async def channel(ws: WebSocket, slug: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         wake.bus.unsubscribe(wake_bus_key(slug), queue)
         ws.app.state.operator.channel_closed(session)
+        await end_tasks(receiver)

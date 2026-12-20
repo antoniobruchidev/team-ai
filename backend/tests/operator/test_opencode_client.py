@@ -179,3 +179,28 @@ async def test_reject_permission():
     assert (r.method, r.url.path) == ("POST", "/api/session/ses_x/permission/per_1/reply")
     assert body_of(r) == {"decision": "reject"}
     assert r.headers["authorization"] == AUTH
+
+
+async def test_messages_first_page_names_the_order():
+    c, seen = recording(200, {"data": [{"id": "msg_1"}], "cursor": {"previous": "p", "next": "n"}})
+    assert await c.messages("ses_x", order="asc") == ([{"id": "msg_1"}], "n")
+    assert (seen[0].method, seen[0].url.path) == ("GET", "/api/session/ses_x/message")
+    assert dict(seen[0].url.params) == {"order": "asc", "limit": "100"}
+
+
+async def test_messages_a_cursor_replaces_the_order():
+    c, seen = recording(200, {"data": [], "cursor": {"previous": None, "next": None}})
+    assert await c.messages("ses_x", order="desc", limit=20, cursor="n") == ([], None)
+    assert dict(seen[0].url.params) == {"cursor": "n", "limit": "20"}  # 2.3.0 refuses both together
+
+
+@pytest.mark.parametrize("body", [[], {}, {"data": None}, {"data": "secret words"}, {"data": {"items": 1}}])
+async def test_messages_of_an_odd_shape_raise_and_are_not_an_empty_session(body):
+    with pytest.raises(OpenCodeError) as got:
+        await client_returning(200, body).messages("ses_x", order="asc")
+    assert "secret" not in str(got.value)
+
+
+async def test_messages_odd_items_and_cursors_are_left_out():
+    body = {"data": ["x", None, {"id": "msg_1"}], "cursor": {"next": 5}}
+    assert await client_returning(200, body).messages("ses_x", order="asc") == ([{"id": "msg_1"}], None)

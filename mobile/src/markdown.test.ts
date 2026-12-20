@@ -139,6 +139,11 @@ describe('the input cap', () => {
     expect(out.length).toBeLessThan(20_100);
   });
 
+  it('leaves a longer text whole when asked to', () => {
+    const text = 'a'.repeat(50_000);
+    expect(blocks(text, Infinity)).toEqual([{ type: 'paragraph', spans: [{ text }] }]);
+  });
+
   it('does not keep a huge text in the memo', () => {
     const big = 'z'.repeat(1_000_000) + 'q';
     expect(blocksOf(big)).toBe(blocksOf('z'.repeat(1_000_000) + 'r'));

@@ -35,7 +35,7 @@ it('stops every poller, empties every store and forgets the remembered keys', as
   await SecureStore.setItemAsync('teamai.filesSeen', '{}');
   useWorkflows.setState({ list: [{ slug: 'a' } as never], slug: 'a' });
   useCounts.setState({ proposals: 3, tickets: 2, filesNew: true, seen: { 'a:files': 1 }, newest: { 'a:files': 2 } });
-  useSuperStatus.setState({ running: true, dogs: true, loaded: true });
+  useSuperStatus.setState({ running: true, state: 'starting', waiting: true, dogs: true, loaded: true });
   useUi.setState({ superOpen: true });
   useWaits.setState({ slug: 'a', waits: [{ run_id: 'r', node_id: 'n' } as never], aside: true, draft: 'x' });
 
@@ -43,7 +43,7 @@ it('stops every poller, empties every store and forgets the remembered keys', as
 
   expect(useWorkflows.getState()).toMatchObject({ list: [], slug: null });
   expect(useCounts.getState()).toMatchObject({ proposals: 0, tickets: 0, filesNew: false, seen: null, newest: {} });
-  expect(useSuperStatus.getState()).toMatchObject({ running: false, dogs: false, loaded: false });
+  expect(useSuperStatus.getState()).toMatchObject({ running: false, state: 'stopped', waiting: false, dogs: false, loaded: false });
   expect(useOperatorStatus.getState()).toMatchObject({ slug: null, running: false });
   expect(useUi.getState().superOpen).toBe(false);
   expect(useWaits.getState()).toMatchObject({ slug: null, waits: [], aside: false, draft: '' });

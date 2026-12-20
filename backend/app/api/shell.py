@@ -3,13 +3,16 @@ hands a command over; only the owner, on this machine or on an unlocked device, 
 cancels it or closes it."""
 
 import asyncio
+import contextlib
 import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.aio import end_tasks
+from app.api.identity import Principal, owner_ws, require_owner, require_same_slug
+from app.api.operator import ViewerSize
 from app.shell.handoffs import SHELL_OFF, UNKNOWN, HandoffRefused, ShellOff, UnknownHandoff, without_command
 from app.shell.lock import shell_allowed
 from app.superop.key import KEY
@@ -90,7 +93,7 @@ async def close_handoff(slug: str, id: str, request: Request, p: Principal = Dep
     return service.get(id)
 
 
-async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue) -> None:
+async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue, drawn: ViewerSize) -> None:
     """Binary frames are keystrokes; text frames `{"resize": [cols, rows]}`. Runs until disconnect.
     Each keystroke is activity on the unlock, and is refused once the unlock has ended."""
     lock = ws.app.state.shell_lock
@@ -108,6 +111,7 @@ async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue)
                 try:
                     cols, rows = json.loads(msg["text"])["resize"]
                     service.resize(id, int(cols), int(rows))
+                    drawn.known = (int(cols), int(rows))
                 except (ValueError, KeyError, TypeError):
                     continue
         except UnknownHandoff:  # dropped while attached: nothing more to send it
@@ -117,11 +121,8 @@ async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue)
 @ws_router.websocket("/ws/shell/{id}")
 async def terminal(ws: WebSocket, id: str) -> None:
     await ws.accept()
-    who = await principal_ws(ws)
+    who = await owner_ws(ws)
     if who is None:  # refused, and already closed
-        return
-    if who.kind != "owner":
-        await ws.close(code=4403)
         return
     if not shell_allowed(ws, who, ws.app.state.shell_lock):
         await ws.close(code=WS_LOCKED)
@@ -134,11 +135,11 @@ async def terminal(ws: WebSocket, id: str) -> None:
         return
     size = service.size(id)
     lock = ws.app.state.shell_lock
-    receiver = asyncio.create_task(_client_to_pty(ws, who, service, id, queue))
+    drawn = ViewerSize(ws)
+    receiver = asyncio.create_task(_client_to_pty(ws, who, service, id, queue, drawn))
     getter: asyncio.Task | None = None
     try:
-        if size:  # the scrollback was drawn for this size: the viewer replays it at that size first
-            await ws.send_text(json.dumps({"size": list(size)}))
+        await drawn.tell(size)  # the scrollback was drawn for this size: the viewer replays it at that size first
         await ws.send_bytes(backlog)
         service.arm(id, queue)  # its keys count from now
         while True:
@@ -153,13 +154,12 @@ async def terminal(ws: WebSocket, id: str) -> None:
                 await ws.close(code=WS_LOCKED)
                 return
             if getter.done():
+                with contextlib.suppress(UnknownHandoff):  # dropped meanwhile: its last output still goes out
+                    await drawn.tell(service.size(id))
                 await ws.send_bytes(getter.result()["data"])
                 getter = None
     except WebSocketDisconnect:
         pass
     finally:
-        if getter is not None:
-            getter.cancel()
-        receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
         service.detach(id, queue)
+        await end_tasks(getter, receiver)
