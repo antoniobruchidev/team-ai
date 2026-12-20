@@ -1,7 +1,7 @@
-"""Claude Code Stop hook: post the operator's final reply text to the backend.
+"""Claude Code Stop hook: post the final reply of an Operator or of the super-operator to the backend.
 
 Run as `python -m app.operator.reply_hook <mcp.json>` with the hook JSON on stdin. It reads the
-backend URL, token and slug from the harness server's env in mcp.json. It never fails the session:
+backend URL, token and slug from its server's env in mcp.json. It never fails the session:
 every error is one stderr line and the exit code is always 0.
 """
 
@@ -56,10 +56,15 @@ def main(argv, stdin, post) -> int:
         text = _reply_text(hook)
         if not text.strip():
             return 0
-        env = json.loads(Path(argv[1]).read_text())["mcpServers"]["harness"]["env"]
-        url = f"{env['HARNESS_API'].rstrip('/')}/api/workflows/{quote(env['HARNESS_SLUG'], safe='')}/operator/reply"
-        post(url, json={"text": text[:MAX_TEXT]},
-             headers={"Authorization": f"Bearer {env['HARNESS_OPERATOR_TOKEN']}"}, timeout=TIMEOUT)
+        servers = json.loads(Path(argv[1]).read_text())["mcpServers"]
+        if "super" in servers:
+            env = servers["super"]["env"]
+            path, token = "super/agent/reply", env["HARNESS_SUPER_TOKEN"]
+        else:
+            env = servers["harness"]["env"]
+            path, token = f"workflows/{quote(env['HARNESS_SLUG'], safe='')}/operator/reply", env["HARNESS_OPERATOR_TOKEN"]
+        post(f"{env['HARNESS_API'].rstrip('/')}/api/{path}", json={"text": text[:MAX_TEXT]},
+             headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
     except BaseException as exc:  # noqa: BLE001 - a hook must never break the session
         print(f"reply_hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     return 0

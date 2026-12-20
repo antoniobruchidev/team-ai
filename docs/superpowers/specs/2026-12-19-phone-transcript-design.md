@@ -101,7 +101,7 @@ The same rules as the terminal it replaces, checked by the same code:
 
 ### When Claude Code changes its file
 
-The format isn't documented and changes between versions. The parser skips kinds it doesn't know and never fails on one odd line. *My call:* when two finished turns in a row give no agent text and no step, or the reply TeamAI already receives at the end of a turn is missing from the entries, the session reports the conversation as unavailable and the pane falls back to the terminal.
+The format isn't documented and changes between versions. The parser skips kinds it doesn't know and never fails on one odd line. *My call:* when two finished turns in a row give no agent text and no step, or the reply TeamAI already receives at the end of a turn is missing from the entries, the session reports the conversation as unavailable and the pane falls back to the terminal. Super's replies are checked the same way: its Stop hook reports each one, and TeamAI only compares it (owner, 2026-12-20).
 
 ## Constraints
 

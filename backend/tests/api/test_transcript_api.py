@@ -464,8 +464,8 @@ def _available(client):
 
 
 def test_a_reply_missing_from_the_entries_marks_it_broken(client):
-    assert client.app.state.replies.check_s == 5.0
-    client.app.state.replies.check_s = 0.2
+    assert client.app.state.replies.checker.wait_s == 5.0
+    client.app.state.replies.checker.wait_s = 0.2
     _start(client)
     with _agent(client) as ws:
         _put(ws, say("a", "All  done:\n\nthe run passed."))
@@ -478,7 +478,7 @@ def test_a_reply_missing_from_the_entries_marks_it_broken(client):
 
 
 def test_a_reply_is_found_though_the_next_turn_has_begun(client):
-    client.app.state.replies.check_s = 0.3
+    client.app.state.replies.checker.wait_s = 0.3
     _start(client)
     with _agent(client) as ws:
         _reply(client, "The first answer")
@@ -488,7 +488,7 @@ def test_a_reply_is_found_though_the_next_turn_has_begun(client):
 
 
 def test_a_late_conversation_is_not_broken(client):
-    client.app.state.replies.check_s = 0.2
+    client.app.state.replies.checker.wait_s = 0.2
     _start(client)
     with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
         _reply(client, "The answer")  # no list yet: the first read is still under way
@@ -501,7 +501,7 @@ def test_a_late_conversation_is_not_broken(client):
 
 
 def test_only_claude_codes_replies_are_checked(client):
-    client.app.state.replies.check_s = 0.1
+    client.app.state.replies.checker.wait_s = 0.1
     _start(client)
     with _agent(client) as ws:
         _put(ws, say("a", "Other words"))

@@ -203,7 +203,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:28762524-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
 - `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:248a5cc9-->
-- `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:2a010170-->
+- `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:b9159bca-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:99f66515-->
@@ -322,12 +322,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the operator module; holds no code. <!--hash:e69de29b-->
 - `escalation.py` — Pages the owner over the harness Telegram bot on a growing schedule until they acknowledge or decide, persisted across restarts. <!--hash:90b66296-->
-- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:09ddbcc4-->
+- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:fd349712-->
 - `handed.py` — Per-workflow store of files the Operator hands the owner, kept as a capped set of readable copies. <!--hash:8b7a4ee7-->
 - `launcher.py` — Spawns the Operator's Claude process under a PTY as its own OS user through sudo, with I/O and signal handling. <!--hash:2daa9a82-->
 - `mcp_server.py` — Harness MCP server giving the Operator session its tools (including TV camera tools while casting) and wake channel over JSON-RPC. <!--hash:a6ac71f8-->
-- `replies.py` — Keeps each Operator turn's final reply and decides which replies notify the owner on the page and Telegram. <!--hash:cb2d053a-->
-- `reply_hook.py` — Claude Code Stop hook that posts the Operator's final reply text to the backend without ever failing the session. <!--hash:283b506e-->
+- `replies.py` — Keeps each Operator turn's final reply and decides which replies notify the owner on the page and Telegram. <!--hash:756660b9-->
+- `reply_hook.py` — Claude Code Stop hook that posts the final reply of an Operator or of Super to the backend without ever failing the session. <!--hash:b9c4f8e8-->
 - `routing.py` — Routes the owner's inbound Telegram messages to a workflow and wakes its Operator, replying when no target exists. <!--hash:51b97b9e-->
 - `service.py` — Starts, stops and reports the one resident Operator session per workflow, with terminal fan-out and leftover cleanup. <!--hash:0137babe-->
 - `telegram.py` — Transport client for the harness Telegram bot that pages the owner, handling pairing, polling and sends. <!--hash:b059d4a0-->
@@ -468,7 +468,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `reviewer.py` — Launches a fresh headless Claude Code session as the reviewer on the owner's subscription and reads its verdict. <!--hash:45614b57-->
 - `reviews.py` — The dogs-out switch: holds approval requests of edit workflows, applies the money rule and the reviewer's verdict. <!--hash:96a0be11-->
 - `scan.py` — Mechanical scan of requested code and text that flags shell, network, path, dynamic and environment use for the reviewer. <!--hash:53e46267-->
-- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:6b392b90-->
+- `service.py` — Runs the super-operator's Claude session as the owner's user, delivering Operator messages as framed channel wakes. <!--hash:5588f29b-->
 
 ## backend/app/transcript/
 
@@ -477,6 +477,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:60f94c57-->
 - `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:87fba923-->
 - `opencode.py` — OpenCode messages as transcript entries, and a session's list kept in step: whole history first, then changes and reverts <!--hash:8ea09078-->
+- `reply_check.py` — Checks that a Claude Code conversation holds the agent's reported reply; if not, marks it as unreadable (Operators and Super). <!--hash:014ec95f-->
 - `store.py` — In-memory per-session transcript lists with paging, size ceiling and Bus frames, and the feed an adapter fills one through <!--hash:7e90b893-->
 - `wake.py` — What TeamAI pushed to an agent as a transcript entry: the owner's Telegram words or one event line; shared by the readers <!--hash:50996c65-->
 
@@ -567,14 +568,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_shell_api.py` — Tests shell handoffs over HTTP and the socket: who may make, read, close and attach, and device locks. <!--hash:89e51516-->
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
-- `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:fddafbe0-->
+- `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:c44949c6-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
 - `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs, text and menu keys, the app's output-only terminal, a browser typing while unlocked, and its conversation feed behind the unlock. <!--hash:88e4c3da-->
 - `test_telegram_api.py` — Tests the Telegram settings API: saving and removing the bot token and refusing operator access. <!--hash:bc3ee4bd-->
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
-- `test_transcript_api.py` — Tests for the conversation feed: access, channel frames, paging, session end, the reply check and the waiting status <!--hash:3cff227f-->
+- `test_transcript_api.py` — Tests for the conversation feed: access, channel frames, paging, session end, the reply check and the waiting status <!--hash:1a64f79e-->
 - `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:4c86f867-->
 - `test_tv_camera_routes.py` — Tests for the Operator's TV camera routes and the camera message on the TV feed. <!--hash:f2426648-->
 - `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, the published TV page by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
@@ -751,7 +752,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_proxy_server.py` — Tests the Operator model proxy server: forwarding requests to upstream providers and streaming replies. <!--hash:0e97928e-->
 - `test_proxy_usage.py` — Tests token usage and cost parsing from proxied Anthropic and OpenAI replies and streams. <!--hash:5eb21ade-->
 - `test_replies.py` — Tests the reply service that sends Operator replies to Telegram and reports send failures. <!--hash:4fb8cddf-->
-- `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:f77b9b9b-->
+- `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:686378d5-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
 - `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, without changing the system. <!--hash:900e0cd8-->
 - `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:7609cbad-->

@@ -5,6 +5,7 @@ from collections import deque
 from typing import Any
 
 from app.operator.telegram import NotPaired, TelegramError
+from app.transcript.reply_check import ReplyCheck
 
 log = logging.getLogger(__name__)
 
@@ -17,16 +18,14 @@ class ReplyService:
     """The operator's final reply of each turn, tagged with what caused the turn. The ones that
     need the owner go to the page and buzz Telegram with a fixed line, never the reply text."""
 
-    def __init__(self, bus, telegram, *, keep: int = 20, clock=time.time, transcripts=None,
-                 check_s: float = 5.0):
+    def __init__(self, bus, telegram, *, keep: int = 20, clock=time.time, transcripts=None):
         self._bus, self._telegram, self._keep, self._clock = bus, telegram, keep, clock
         self._causes: dict[str, set[str]] = {}
         self._replies: dict[str, deque[dict]] = {}
         self._next_id = 1
         self._buzzes: set[asyncio.Task] = set()
-        self._transcripts = transcripts  # TranscriptStore, or None: replies are not checked against it
-        self.check_s = check_s
-        self._checks: dict[str, asyncio.Task] = {}  # one at a time per workflow
+        # `transcripts`: TranscriptStore, or None: replies are not checked against it
+        self.checker = ReplyCheck(transcripts) if transcripts is not None else None
 
     def note_cause(self, slug: str, cause: str) -> None:
         self._causes.setdefault(slug, set()).add(cause)
@@ -51,27 +50,9 @@ class ReplyService:
             task = asyncio.get_running_loop().create_task(self._buzz(slug))
             self._buzzes.add(task)
             task.add_done_callback(self._buzzes.discard)
-        if check and self._transcripts is not None and slug not in self._checks:
-            epoch = self._transcripts.epoch(slug)
-            if epoch and len(text) < REPLY_MAX:  # a list has started, and the reply is whole
-                task = asyncio.get_running_loop().create_task(self._check(slug, epoch, text))
-                self._checks[slug] = task
-                task.add_done_callback(lambda _: self._checks.pop(slug, None))
+        if check and self.checker is not None:
+            self.checker.look_for(slug, text)
         return row
-
-    async def _check(self, slug: str, epoch: int, text: str) -> None:
-        """A reply the conversation doesn't hold a moment later: its file is no longer read right.
-        Any recent `say` will do, not only the last: the next turn may have begun by now. A list
-        begun again meanwhile is not judged, since it may still be on its way."""
-        await asyncio.sleep(self.check_s)
-        head = self._transcripts.head(slug)
-        if head["epoch"] != epoch or not head["available"]:
-            return
-        reply = " ".join(text.split())
-        says = (" ".join(e["text"].split()) for e in head["entries"] if e["kind"] == "say")
-        if not any(say and say in reply for say in says):
-            log.warning("operator %s: a reply is missing from its conversation; shown as unavailable", slug)
-            self._transcripts.broken(slug)
 
     async def _buzz(self, slug: str) -> None:
         """Telegram is slow and may fail: never part of the reply itself."""

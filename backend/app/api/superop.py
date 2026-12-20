@@ -13,7 +13,7 @@ from app.aio import end_tasks
 from app.api import shell as shell_api
 from app.api.identity import Principal, from_this_machine, owner_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
-from app.api.operator import ViewerSize, _client_to_pty
+from app.api.operator import ReplyRequest, ViewerSize, _client_to_pty
 from app.api.shell import WS_LOCKED, HandoffBody, _of_slug, make_handoff
 from app.api.transcript import serve
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
@@ -239,6 +239,15 @@ async def agent_operators(request: Request) -> list[dict]:
 @agent_router.get("/api/super/agent/messages", dependencies=[Depends(require_super)])
 async def agent_messages(request: Request) -> list[dict]:
     return await request.app.state.run_store.super_messages_recent()
+
+
+@agent_router.post("/api/super/agent/reply", status_code=204, dependencies=[Depends(require_super)])
+async def agent_reply(body: ReplyRequest, request: Request) -> Response:
+    """The final reply of a turn, from its Stop hook: only looked for in its conversation, never kept."""
+    checker = request.app.state.superop.checker
+    if checker is not None:
+        checker.look_for(KEY, body.text)
+    return Response(status_code=204)
 
 
 @agent_router.get("/api/super/agent/workflows", dependencies=[Depends(require_super)])

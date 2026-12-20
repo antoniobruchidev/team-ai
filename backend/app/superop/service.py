@@ -26,6 +26,7 @@ from app.operator.agents.claude_code import UMASK, _asks_channel_confirmation, p
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
 from app.transcript.claude import Follower
+from app.transcript.reply_check import ReplyCheck
 from app.superop.key import KEY
 from app.store.runs import RunStore
 from app.tokens import TokenStore
@@ -123,6 +124,7 @@ class SuperService:
         self.wake = wake  # WakeService
         self.workflows = workflows  # WorkflowStore
         self.transcripts = transcripts  # TranscriptStore, keyed by KEY; None: the conversation is not kept
+        self.checker = ReplyCheck(transcripts) if transcripts is not None else None
         self.terminal_bus = Bus()
         self.inbox_bus = Bus()
         self._session: _Session | None = None
@@ -192,7 +194,8 @@ class SuperService:
         superop = (REPO / "backend" / "app" / "superop").resolve()
         perms = {"allow": [f"mcp__{SERVER_NAME}__*"],
                  "deny": [f"Read(/{tokens}/**)", f"Edit(/{tokens}/**)", f"Edit(/{superop}/**)", f"Write(/{superop}/**)"]}
-        sf = files.write_private_text(self.work / "settings.json", json.dumps({"permissions": perms}, indent=2))
+        sf = files.write_private_text(self.work / "settings.json", json.dumps(
+            {"permissions": perms, "hooks": files.reply_hooks(Path(py), mcp)}, indent=2))
         return mcp, sf
 
     async def start(self) -> dict:
