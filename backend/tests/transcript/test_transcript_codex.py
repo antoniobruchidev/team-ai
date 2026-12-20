@@ -544,3 +544,12 @@ def test_one_question_with_options_can_be_answered():
     [{"title": "t", "options": []}], [{"title": "t", "options": ["a", 5]}]])
 def test_any_other_question_is_only_text(questions):
     assert "ask" not in entry_of({**said("a", "Words"), "questions": questions}, running=False)
+
+
+async def test_a_question_to_answer_is_in_the_list_from_the_history_and_live():
+    asks = {**said("q1", "Red or Blue?"), "questions": [ASKED]}
+    async with following([turn("t1", user("u1", "Ask me"), asks)]) as (kept, send):
+        assert kept.available() and [e["id"] for e in kept.entries() if "ask" in e] == ["q1"]
+        await send(completed({**asks, "id": "q2"}))
+        await send(completed({**asks, "id": "q2"}))
+        assert [e["id"] for e in kept.entries() if "ask" in e] == ["q1", "q2"]

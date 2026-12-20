@@ -202,6 +202,11 @@ def _same(entry: dict) -> int:
     return hash((entry["kind"], entry.get("text"), entry.get("title"), entry.get("input")))
 
 
+def _print(entry: dict) -> int:
+    """Tells whether an entry changed. By its `repr`: `ask` is a dict, which has no hash."""
+    return hash(repr(entry))
+
+
 @dataclass
 class _Held:
     """What is remembered of an entry in the list."""
@@ -331,7 +336,7 @@ class Conversation:
         self._late.pop(held.id, None)
         held.put_at = now
         held.running = {**held.running, "output": cut(held.output)}
-        held.last = hash(tuple(held.running.values()))
+        held.last = _print(held.running)
         return held.running
 
     def _told(self, method: str, params: dict) -> list[dict]:
@@ -431,13 +436,13 @@ class Conversation:
         for held in ended:
             if held.running is not None:
                 entry = {**held.running, "state": "failed", "output": cut(held.output)}
-                held.running, held.last = None, hash(tuple(entry.values()))
+                held.running, held.last = None, _print(entry)
                 out.append(entry)
         return out
 
     @staticmethod
     def _changed(held: _Held, entry: dict) -> dict | None:
-        now = hash(tuple(entry.values()))
+        now = _print(entry)
         if now == held.last:
             return None
         held.last = now
