@@ -41,6 +41,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Operator's, Super's and a handed command's terminal no longer garbles its text on the phone or in a second window after another window changes its size.
 - On Android, the phone app's terminals no longer squeeze and cut off their letters when the terminal is wide.
 - The Operator and Super no longer stop at Claude Code's "Loading development channels" warning after Claude Code 2.1.352 changed its wording.
+- On an iPhone, a waiting node accepts JSON typed with the keyboard's curly quotes, and commands typed in a shell keep straight quotes and double dashes.
 
 ### Security
 

@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:eed375a1-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:81cbaf21-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -1366,7 +1366,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## mobile/app/shell/
 
-- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:98323fbe-->
+- `[id].tsx` — A handed shell command behind the unlock: command shown above its terminal, runs only from the one-shot Run button. <!--hash:18189611-->
 
 ## mobile/scripts/
 
@@ -1462,8 +1462,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `useScreenMenu.ts` — Hook that reads a numbered menu off a terminal's screen, only since its feed last came up: the choices to offer (an answered one is hidden briefly), what they ask, and when the screen last changed; for both panes. <!--hash:6a874ea5-->
 - `waitMedia.test.ts` — Tests the clip-to-URL rules: encoding, order, and each refused path or storage id. <!--hash:7be4ab11-->
 - `waitMedia.ts` — Turns a Display's clip into safe media URLs on the phone (same extension table and refusals as the desktop) and spots blob references. <!--hash:df74ab61-->
-- `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:e5a3ef1d-->
-- `waits.ts` — Types and pure helpers for nodes waiting for the owner: wait key, card kind, kind label, Picker choices, Display buttons, JSON check, strip text, answer outcome. <!--hash:1666c44d-->
+- `waits.test.ts` — Tests the waits helpers: card kinds, keys across iterations, JSON check, strip text, answer outcomes and choice details. <!--hash:89264f2b-->
+- `waits.ts` — Types and pure helpers for nodes waiting for the owner: wait key, card kind, kind label, Picker choices, Display buttons, JSON check, strip text, answer outcome. <!--hash:b9eff8f5-->
 - `webNavigation.test.ts` — Tests the web views refuse every URL but their inline page, and which reached URLs force a reset. <!--hash:a3d88384-->
 - `webNavigation.ts` — Web view navigation rules: only the inline page may load, and a view that reached any other URL is reset. <!--hash:279b380f-->
 

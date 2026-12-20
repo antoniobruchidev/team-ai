@@ -50,10 +50,24 @@ export function buttonsOf(w: Wait): string[] {
   return Array.isArray(e) ? e.map(String) : [];
 }
 
+const straightDoubles = (text: string): string => text.replace(/[“”„]/g, '"');
+
+/** Undoes the iPhone keyboard's smart punctuation, which a terminal would take literally. */
+export const straightText = (text: string): string => straightDoubles(text).replace(/[‘’]/g, "'").replace(/—/g, '--');
+
+/** JSON as typed; when that fails, with the iPhone keyboard's curly double quotes made straight. */
+function readJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return JSON.parse(straightDoubles(text));
+  }
+}
+
 export function parseJsonAnswer(text: string): { ok: true; value: unknown } | { ok: false; message: string } {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = readJson(text);
   } catch {
     return { ok: false, message: "That isn't valid JSON." };
   }

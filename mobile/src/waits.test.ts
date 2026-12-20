@@ -1,4 +1,4 @@
-import { answerOutcome, cardKind, detailsText, parseJsonAnswer, stripText, waitKey, type Wait } from './waits';
+import { answerOutcome, cardKind, detailsText, parseJsonAnswer, straightText, stripText, waitKey, type Wait } from './waits';
 
 const wait = (over: Partial<Wait> = {}): Wait => ({
   run_id: 'r1',
@@ -36,6 +36,20 @@ describe('cardKind', () => {
 it('waitKey differs across iterations of one node', () => {
   expect(waitKey(wait({ iteration: 1 }))).not.toBe(waitKey(wait({ iteration: 2 })));
   expect(waitKey(wait())).toBe('r1:n1:');
+});
+
+it('parseJsonAnswer reads the curly quotes the iPhone keyboard types', () => {
+  expect(parseJsonAnswer('{“a”:1}')).toEqual({ ok: true, value: { a: 1 } });
+  expect(parseJsonAnswer('{“a”: “it’s”}')).toEqual({ ok: true, value: { a: 'it’s' } });
+});
+
+it('parseJsonAnswer keeps curly quotes inside valid JSON', () => {
+  expect(parseJsonAnswer('{"a":"say “hi”"}')).toEqual({ ok: true, value: { a: 'say “hi”' } });
+});
+
+it('straightText undoes the iPhone keyboard smart punctuation', () => {
+  expect(straightText('git commit —amend -m “it’s ‘ok’”')).toBe('git commit --amend -m "it\'s \'ok\'"');
+  expect(straightText('ls -la')).toBe('ls -la');
 });
 
 it('parseJsonAnswer accepts JSON and refuses the rest', () => {
