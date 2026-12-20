@@ -26,6 +26,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The phone's Super pane shows a button per choice when the super-operator's session asks something, as the Operator pane does.
 - The phone app shows the Operator's and Super's conversation as text that fits the phone, with tool calls on one line. A button switches to the live terminal. Questions with choices get a button per choice, also when Codex asks them in a message.
 - The phone app has its own icon.
+- The phone app has a message box for the Operator and Super: type a message, or record it and correct the text before you send. If sending fails, the text stays in the box.
 
 ### Changed
 

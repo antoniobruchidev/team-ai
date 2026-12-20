@@ -8,11 +8,11 @@ import { createVoiceFlow, VoiceError, MESSAGES, type ClipRecorder, type VoiceSta
 import { removeClip } from './recorder';
 import { onMachine, onPhone } from './transcribe';
 
-// The app's one voice flow, shared by the record button and the review sheet, with its real side effects.
+// The app's one voice flow, used by the message box, with its real side effects.
 
 let bound: ClipRecorder | null = null;
 
-/** The record button lends the flow its screen's recorder while it is mounted. Returns the unbind. */
+/** The message box lends the flow its screen's recorder while it is mounted. Returns the unbind. */
 export function bindRecorder(r: ClipRecorder): () => void {
   bound = r;
   return () => {

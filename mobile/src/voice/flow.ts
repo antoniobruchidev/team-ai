@@ -1,5 +1,5 @@
-// The voice flow as a pure state machine: idle → recording → transcribing → review(text) → sending → idle,
-// with error(message). Every side effect is injected (recorder, recogniser, transcriber, sender, unlock,
+// The message flow as a pure state machine: idle → recording → transcribing → review(text) → sending → idle,
+// with error(message). Typing goes from idle straight to review, the one draft typed and heard text share. Every side effect is injected (recorder, recogniser, transcriber, sender, unlock,
 // clock), so nothing here imports React or Expo.
 
 export type Target = { kind: 'operator'; slug: string } | { kind: 'super' } | { kind: 'answer' };
@@ -10,7 +10,8 @@ export type VoiceState =
   | { kind: 'idle'; notice: string | null }
   | { kind: 'recording'; target: Target; startedAt: number }
   | { kind: 'transcribing'; target: Target }
-  | { kind: 'review'; target: Target; text: string }
+  /** The draft; `error` is why its last send failed. */
+  | { kind: 'review'; target: Target; text: string; error?: string }
   | { kind: 'sending'; target: Target; text: string }
   | { kind: 'error'; message: string };
 
@@ -103,13 +104,15 @@ export interface VoiceFlow {
   subscribe(fn: () => void): () => void;
   /** The record button: starts in idle or error (capturing `target`), stops while recording, else nothing. */
   tap(target: Target): void;
+  /** The text box changed. The first character captures `target`; an emptied box is idle again. */
+  edit(text: string, target: Target | null): void;
   send(): void;
   cancel(): void;
   /** The app or the screen was left: a recording in progress is stopped and thrown away. */
   leave(): void;
   /** Back to idle whatever is going on (sign-out); a send already in flight still lands on the server. */
   reset(): void;
-  /** A tap on the error line: it goes. Nothing in any other state. */
+  /** A tap on the error line: it goes (a draft stays). Nothing in any other state. */
   dismiss(): void;
 }
 
@@ -328,7 +331,9 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
 
   async function send(): Promise<void> {
     if (state.kind !== 'review') return;
-    const { target, text } = state;
+    const { target } = state;
+    const text = state.text.trim();
+    if (!text) return;
     const mine = generation;
     move({ kind: 'sending', target, text });
     try {
@@ -343,7 +348,9 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       }
     } catch (e) {
       deps.failed?.(e);
-      if (mine === generation) fail(voiceMessage(e, target.kind === 'answer' ? 'record' : target.kind));
+      // The text stays in the box: typing it again on a phone is work.
+      if (mine === generation)
+        move({ kind: 'review', target, text, error: voiceMessage(e, target.kind === 'answer' ? 'record' : target.kind) });
     }
   }
 
@@ -357,6 +364,16 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
       if (starting) return;
       if (state.kind === 'idle' || state.kind === 'error') void start(target);
       else if (state.kind === 'recording') void stop();
+    },
+    edit(text, target) {
+      if (starting) return;
+      if (state.kind === 'review') {
+        if (text) move({ kind: 'review', target: state.target, text });
+        else idle();
+      } else if ((state.kind === 'idle' || state.kind === 'error') && target && text) {
+        clearTimer();
+        move({ kind: 'review', target, text });
+      }
     },
     send: () => void send(),
     cancel() {
@@ -377,6 +394,7 @@ export function createVoiceFlow(deps: FlowDeps): VoiceFlow {
     },
     dismiss() {
       if (state.kind === 'error') idle();
+      else if (state.kind === 'review' && state.error) move({ kind: 'review', target: state.target, text: state.text });
     },
   };
 }

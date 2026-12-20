@@ -1,5 +1,5 @@
 import type { VoiceState } from './flow';
-import { pressRecord, reviewTarget } from './recordTap';
+import { boxHint, pressRecord, reviewTarget } from './recordTap';
 
 const sup = { kind: 'super' } as const;
 const op = { kind: 'operator', slug: 'a' } as const;
@@ -36,4 +36,12 @@ describe('reviewTarget', () => {
     expect(reviewTarget({ kind: 'recording', target: op, startedAt: 1 })).toBeNull();
     expect(reviewTarget({ kind: 'transcribing', target: op })).toBeNull();
   });
+});
+
+it('boxHint says where a message goes, or why none can', () => {
+  expect(boxHint(op, false)).toBe('Message the Operator');
+  expect(boxHint(sup, true)).toBe('Message Super');
+  expect(boxHint({ kind: 'answer' }, false)).toBe('Type in the card above, or record');
+  expect(boxHint(null, true)).toBe('Super is not running');
+  expect(boxHint(null, false)).toBe('Pick a workflow first');
 });

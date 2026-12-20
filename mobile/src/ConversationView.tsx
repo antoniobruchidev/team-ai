@@ -79,6 +79,7 @@ export const ConversationView = memo(function ConversationView({ conversation }:
         ref={list}
         data={rows}
         inverted
+        keyboardDismissMode="on-drag"
         keyExtractor={keyOf}
         renderItem={renderItem}
         ListFooterComponent={top}

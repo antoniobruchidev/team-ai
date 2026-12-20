@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { keyboardBehavior } from '@/keyboardBehavior';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Markdown } from '@/Markdown';
 import { WaitDisplay } from '@/WaitMedia';
 import { MONO } from '@/mono';
@@ -111,7 +110,7 @@ function Card({ wait }: { wait: Wait }) {
   }
 
   return (
-    <KeyboardAvoidingView style={styles.card} behavior={keyboardBehavior(Platform.OS)}>
+    <View style={styles.card}>
       <View style={styles.header}>
         <Text style={[styles.tag, { backgroundColor: label === 'Human input' ? colors.superAmber : colors.superGreen }]}>{label}</Text>
         <Text style={styles.name} numberOfLines={1}>
@@ -135,7 +134,7 @@ function Card({ wait }: { wait: Wait }) {
         </Text>
       )}
       {footer && <View style={styles.footer}>{footer}</View>}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
