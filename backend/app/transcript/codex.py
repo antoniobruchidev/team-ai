@@ -150,7 +150,8 @@ def _state(item: dict, running: bool) -> str:
 
 
 def _questions(value: object) -> str:
-    asked = [q if isinstance(q, str) else _str(_dict(q).get("question")) or _str(_dict(q).get("text"))
+    asked = [q if isinstance(q, str) else next(
+                 (t for k in ("title", "question", "text") if (t := _str(_dict(q).get(k))).strip()), "")
              for q in (value if isinstance(value, list) else [value])]
     return "\n".join(q for q in asked if q.strip())
 

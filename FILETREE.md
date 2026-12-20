@@ -474,7 +474,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package for the phone conversation transcript <!--hash:e69de29b-->
 - `claude.py` — Reads Claude Code's growing session file as transcript entries and channel frames; stdlib, entries.py and wake.py only <!--hash:621591e1-->
-- `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:60f94c57-->
+- `codex.py` — Codex items as transcript entries, and a thread's list kept in step: the history it was resumed with, then the live notifications <!--hash:25f0c73f-->
 - `entries.py` — Transcript entry shape: clean, cut, brief and step titles (stdlib only) <!--hash:87fba923-->
 - `opencode.py` — OpenCode messages as transcript entries, and a session's list kept in step: whole history first, then changes and reverts <!--hash:8ea09078-->
 - `reply_check.py` — Checks that a Claude Code conversation holds the agent's reported reply; if not, marks it as unreadable (Operators and Super). <!--hash:014ec95f-->
@@ -881,7 +881,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `test_entries.py` — Tests for transcript entry cleaning, cutting and titles <!--hash:ca16f52e-->
 - `test_transcript_claude.py` — Tests for the Claude Code session parser and follower, on made-up session lines <!--hash:73bbb507-->
-- `test_transcript_codex.py` — Tests for Codex items as entries and the list kept in step with a thread, on made-up items <!--hash:f13b8415-->
+- `test_transcript_codex.py` — Tests for Codex items as entries and the list kept in step with a thread, on made-up items <!--hash:7777e040-->
 - `test_transcript_opencode.py` — Tests for OpenCode messages as entries and the list kept in step with a session, on made-up messages <!--hash:a21290f2-->
 - `test_transcript_store.py` — Tests for the transcript store <!--hash:af0cce53-->
 
@@ -1019,7 +1019,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/superpowers/spikes/
 
 - `2026-11-16-codex-2b.md` — Spike record of running the Codex app server as the Operator user, covering setup, login and transport checks. <!--hash:a51be607-->
-- `2026-12-19-transcripts.md` — Spike: what Claude Code session files record per case, parentUuid chains, status file, menu screens <!--hash:3a14bff8-->
+- `2026-12-19-transcripts.md` — Spike: what Claude Code session files record per case, parentUuid chains, status file, menu screens <!--hash:068dc906-->
 
 ## frontend/
 

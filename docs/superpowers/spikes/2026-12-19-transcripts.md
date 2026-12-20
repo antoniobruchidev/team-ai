@@ -193,3 +193,6 @@ Under both, nothing else is drawn: the menu is the last thing on the screen (the
 
   Not recorded: the values' inner shapes, the fields of a turn, whether an item's `id` here equals its `id` in the live
   notifications, what a rollback or a compaction leaves in the history, and `fileChange` items (the thread had none).
+- Codex, a question with choices (read from the same thread on 2026-12-20): an `agentMessage` with `delivery` `async` and
+  `questions[{title, options[string]}]`; its `text` held the title and every option too. The turn does not wait for the
+  answer: it ended 3 s later. Nothing in the question's item, its turn or the thread has a field for the answer.

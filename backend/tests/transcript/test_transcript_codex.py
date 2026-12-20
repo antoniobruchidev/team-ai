@@ -183,6 +183,7 @@ def test_reasoning_and_sleep_stay_hidden_whatever_they_carry(type_):
 
 
 @pytest.mark.parametrize("questions,text", [
+    ([{"title": "Which colour?", "options": ["Red", "Blue"]}], "Which colour?"),  # as Codex 0.169.0 writes it
     (["Which one?", "And when?"], "Which one?\nAnd when?"),
     ([{"id": "q1", "question": "Which one?"}, {"text": "And when?"}, 5], "Which one?\nAnd when?")])
 def test_a_message_that_only_asks_shows_its_questions(questions, text):
