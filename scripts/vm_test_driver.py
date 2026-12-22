@@ -338,7 +338,7 @@ RULES""")
 
 # Runs in the machine. The names are for the conditions.
 WATCH = """\
-import json, os, signal, time
+import json, os, time
 from pathlib import Path
 
 ROOT = Path("/opt/teamai")
@@ -369,12 +369,9 @@ while not (CONDITION):
         raise SystemExit("it never came")
     time.sleep(0.0005)
 if HOLD:
-    for number, line in processes():
-        if "app.installer" in line or line.split(" ")[0] in ("sudo", "tar", "rm", "find", "cp", "mv", "userdel", "groupdel"):
-            try:
-                os.kill(number, signal.SIGSTOP)
-            except OSError:
-                pass
+    for session in Path("/sys/fs/cgroup/user.slice").glob("user-*.slice/session-*.scope"):
+        if session.parent.name != "user-0.slice":
+            (session / "cgroup.freeze").write_text("1")
 print("seen, with the phase", phase() or "(none)", "and in /opt/teamai", *sorted(os.listdir(ROOT)) if ROOT.exists() else "")
 """
 
@@ -650,6 +647,7 @@ def be_installed(m: Machine) -> None:
             raise RuntimeError(done.text[-3000:])
     if "yes" not in m.root(f"[ ! -e {HOME}/.config/seeded ] || echo yes"):
         make_belongings(m)
+    m.publish(installed_version(m))  # the same command goes on with this version, until a scenario says otherwise
 
 
 def make_belongings(m: Machine) -> None:
@@ -719,7 +717,9 @@ done""", timeout=300)
     digests = {name: digest for digest, name in (line.split("  ", 1) for line in (sums + more_sums).splitlines())}
     found = {}
     for line in (facts + more_facts).splitlines():
-        name, about = line.split("\t")
+        name, tab, about = line.partition("\t")
+        if not tab:  # the rest of a name with a line end in it
+            continue
         kind, mode, rest = about.split(" ", 2)
         found[name] = f"{kind} {int(mode, 8) & 0o777:o} {rest} {digests.get(name, '')}"
     return found
@@ -857,7 +857,7 @@ grep -i teamai /sys/kernel/security/apparmor/profiles
 ps -eo user:20,args | grep -E '/opt/teamai|^{OPERATOR}' | grep -v grep
 ss -ltnH 'sport = :7440'
 systemctl --user -M tester@ list-units --all --no-legend --plain 'teamai*' | grep -v '^teamai[a-z-]*[.]slice '
-find / -xdev \\( -nouser -o -nogroup \\) -not -path '/proc/*' -print 2>/dev/null | head""", check=False)
+find / -xdev \\( -nouser -o -nogroup \\) -not -path '/proc/*' -not -path '/var/lib/harness*.kept-*' -print 2>/dev/null | head""", check=False)
     m.check(f"no user, group, rule, profile, process, service or ownerless file is left {when}", not shown, shown)
 
 
@@ -928,12 +928,9 @@ def uninstall_all(m: Machine) -> None:
     m.root(f"rm -f {HOME}/.config/seeded")
 
 
-def operator(m: Machine) -> None:
-    """With the real Codex beside the stand-in, a crontab, and files of the kinds that an AI may leave."""
-    m.root("command -v crontab || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cron) >/dev/null 2>&1",
-           timeout=600)
+def install_both(m: Machine) -> None:
     give_stand_in(m)
-    both = [Answer(r"codex login --device-auth\n[\s\S]*Run it\? \[y/N\] ?$", "n", limit=1),  # it needs an account
+    both = [Answer(r"codex login --device-auth\nRun it\? \[y/N\] ?$", "n", limit=1),  # it needs an account
             Answer(r"What now\?[\s\S]*Choose \[\d+\]: ?$", "continue", limit=1),
             Answer(WITH_CLAUDE[3].question, "both", limit=1), *WITH_CLAUDE]
     done = m.terminal("operator-install", m.command, both)
@@ -941,16 +938,24 @@ def operator(m: Machine) -> None:
     m.check("the install with Claude and Codex ends well", done.code == 0, f"exit {done.code}")
     m.check("Codex's own sandbox works for the Operator", "Testing the sandbox that Codex" in done.text
             and "sandbox does not work" not in done.text)
-    make_belongings(m)
+
+
+def operator(m: Machine) -> None:
+    """With the real Codex beside the stand-in, a crontab, and files of the kinds that an AI may leave."""
+    m.root("command -v crontab || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cron) >/dev/null 2>&1",
+           timeout=600)
+    if not installed_version(m):
+        install_both(m)
+    be_installed(m)
     look_at_operator(m)
     m.root(f"""cat >/srv/odd.sh <<'SCRIPT'
 set -e
 cd /var/lib/harness/repos/demo
-mkfifo pipe; touch $'new\\nline' '-rf' ; cp /bin/true with-setuid; chmod 4755 with-setuid
+mkfifo pipe; touch -- $'new\\nline' '-rf'; cp /bin/true with-setuid; chmod 4755 with-setuid
 mkdir closed-folder; echo x >closed-folder/file; chmod 000 closed-folder/file closed-folder
 ln -s {HOME}/.config/harness/owner_token /var/lib/harness/operator/own/leads-out
 SCRIPT
-runuser -u {OPERATOR} -- bash /srv/odd.sh
+runuser -u {OPERATOR} -- bash /srv/odd.sh || exit 1
 install -o {OPERATOR} -g {OPERATOR} -m 600 /etc/hostname {HOME}/.local/share/teamai/own/of-the-operator""")
     before = belongings(m)
     work_as_operator(m)
@@ -973,6 +978,8 @@ install -o {OPERATOR} -g {OPERATOR} -m 600 /etc/hostname {HOME}/.local/share/tea
     m.fact("the repo with odd files, put back", shown)
     m.check("the repo is back, without what could give rights or lead out of the work folders",
             "f 755 harness-operator:harness-operator ./run" in shown and "f 600 harness-operator:harness-operator ./closed" in shown
+            and " 000 harness-operator:harness-operator ./closed-folder" not in shown and "./closed-folder/file" in shown
+            and "./-rf" in shown and "with-setuid" in shown
             and "by the Operator" in shown and " 4755 " not in shown and "leads-out" not in shown and "\np " not in shown,
             shown.replace("\n", "; "))
 
@@ -995,13 +1002,18 @@ def cut_upgrade(m: Machine) -> None:
     m.publish(NEWER)
     before, files = belongings(m), operator_files(m)
     m.remember("installed")
-    for phase in ("backup", "switch", "start", "healthy"):
+    for phase in ("backup", "switch", "renames", "start", "healthy"):
         when = f"after a power cut at {phase}"
         m.go_back("installed")
-        cut = m.terminal(f"cut-{phase}", m.command, UPGRADE, stop=m.cut_power_when(f"phase() == '{phase}'"))
+        cut = m.terminal(f"cut-{phase}", m.command, UPGRADE, stop=m.cut_power_when(
+            f"phase() == '{'switch' if phase == 'renames' else phase}'"))
         if not m.check(f"the power goes during the upgrade, at {phase}", cut.code == GONE, f"exit {cut.code}"):
             continue
         m.switch_on()
+        if phase == "renames":  # the moment between the two is too short to hit, so its state is made by hand
+            m.root("systemctl --user -M tester@ stop teamai; cd /opt/teamai && [ ! -e app.previous ] && mv app app.previous && sync")
+            m.cut_power()
+            m.switch_on()
         time.sleep(15)
         m.fact(f"what is there {when}", m.root("cat /opt/teamai/upgrade.json; ls -A /opt/teamai; "
                                                f"curl -sS -m 5 {SIGN_IN}healthz", check=False))
@@ -1071,9 +1083,13 @@ def cut_uninstall(m: Machine) -> None:
 
 def finish_uninstall(m: Machine, name: str, shown: str, when: str) -> None:
     done = m.terminal(f"{name}-finish", "teamai uninstall", KEEP)
-    if done.code == 127:  # the command is gone: then what the uninstaller printed before
+    if done.code == 127 or "TeamAI does not work" in done.text:
+        # The program is gone or in part. The command itself should end well while it is still there.
+        m.check(f"the `teamai` command that is still there finishes the uninstall {when}", done.code == 127,
+                f"exit {done.code}: {done.text.strip()[-300:]}")
         by_hand = re.search(r"finish with:\n\s*(sudo rm [^\n]+)", shown)
-        m.check(f"the command to finish by hand was shown {when}", bool(by_hand))
+        if not m.check(f"the command to finish by hand was shown {when}", bool(by_hand)):
+            return
         done = m.terminal(f"{name}-by-hand", by_hand[1], [])
     m.fact(f"finishing the uninstall {when}", done.text)
     m.check(f"the uninstall ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
@@ -1082,8 +1098,10 @@ def finish_uninstall(m: Machine, name: str, shown: str, when: str) -> None:
 
 # --- what an uninstall that was cut off leaves of the Operator (the table in the installer's task 12) ---
 
-USER_GONE = f"not listed('passwd', '{OPERATOR}')"
-GROUP_AND_HOME_GONE = f"{USER_GONE} and not listed('group', '{OPERATOR}') and not Path('/var/lib/{OPERATOR}').exists()"
+# Both files each, so that userdel and groupdel are done: cut inside them, a line in the second one stays.
+USER_GONE = f"not listed('passwd', '{OPERATOR}') and not listed('shadow', '{OPERATOR}')"
+GROUP_AND_HOME_GONE = (f"{USER_GONE} and not listed('group', '{OPERATOR}') and not listed('gshadow', '{OPERATOR}') "
+                       f"and not Path('/var/lib/{OPERATOR}').exists()")
 MENU_END = Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=2)
 SETUP = [Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subscription", limit=1), *WITH_CLAUDE]
 
@@ -1185,7 +1203,7 @@ def stop_apt(m: Machine) -> None:
     """Ctrl-C while apt works, which runs through sudo in a terminal of its own."""
     give_stand_in(m)
     m.remember("clean")
-    for place, condition in (("update", "running('apt-get update')"), ("packages", "running('/usr/bin/dpkg --')")):
+    for place, condition in (("update", "running('/usr/lib/apt/methods/http')"), ("packages", "running('dpkg --status-fd')")):
         when = f"after Ctrl-C in apt ({place})"
         m.go_back("clean")
         done = m.terminal(f"apt-{place}", m.command, WITH_CLAUDE, stop=m.when(condition, lambda type_: type_(b"\x03") and None))
@@ -1211,7 +1229,7 @@ install -o guest -g guest -m 600 {HOME}/.ssh/authorized_keys /home/guest/.ssh/; 
         m.fact(name, done.text)
         m.check(f"the install stops and shows what to do ({name})", done.code == 1 and wanted in done.text,
                 done.text.strip()[-400:])
-        changed = m.root("find / -xdev -newer /root/mark -not -path '/var/log/*' -not -path '/proc/*' -not -path '/run/*' "
+        changed = m.root("find / -xdev -newer /root/mark -not -path '/var/log/*' -not -path '/proc/*' -not -path '/run*' "
                          "-not -path '/sys/*' -not -path '/var/lib/systemd/*' -not -path '/var/cache/*' "
                          "-not -path '/tmp*' 2>/dev/null", check=False)
         m.check(f"nothing was changed ({name})", not changed, changed.replace("\n", "; "))
