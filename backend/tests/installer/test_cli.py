@@ -110,14 +110,6 @@ def test_a_teamai_set_up_by_hand_is_left_alone(paths, steps, command):
     assert [p.name for p in paths.config.iterdir()] == ["owner_token"]
 
 
-def test_a_new_version_waiting_in_app_next_is_not_reported_as_installed(paths, steps, monkeypatch):
-    monkeypatch.setattr(cli, "PROGRAM", paths.next)
-    ran = steps(("one", True))
-    installed(paths)
-    assert cli.main(["install"], FakeSystem(), paths) == 1
-    assert ran == []
-
-
 def test_the_whole_install(paths, teamai, system_root):
     """With the real steps. TeamAI may start only once the record says that it is the installer's."""
     paths.config.mkdir(parents=True)
@@ -237,6 +229,16 @@ def test_a_failure_in_setup_points_back_to_setup(paths, steps):
     assert "teamai setup" in system.output.getvalue() and CURL not in system.output.getvalue()
 
 
+def test_a_restart_that_was_put_off_is_done_at_the_end_of_setup(paths, steps, teamai):
+    installed(paths, restart_needed=True)
+    (paths.config / "owner_token").write_text(teamai.token)
+    paths.unit.write_text(service.unit_text(paths))
+    steps(("voice",))
+    system = ServiceSystem([""], running=True)
+    assert cli.main(["setup"], system, paths) == 0
+    assert system.calls[-1] == "systemctl --user start teamai" and not State.load(paths).restart_needed
+
+
 # --- status, open, uninstall ---
 
 def test_status_when_all_is_well(paths, teamai, locks):
@@ -311,6 +313,7 @@ def test_the_commands_are_listed(paths, argv, code):
     assert cli.main(argv, system, paths) == code
     for name in ("open", "setup", "status", "uninstall"):
         assert f"teamai {name}" in system.output.getvalue()
+    assert "recover" not in system.output.getvalue() and "finish-upgrade" not in system.output.getvalue()
 
 
 def test_another_installer_that_runs_stops_the_command(paths, steps, monkeypatch):

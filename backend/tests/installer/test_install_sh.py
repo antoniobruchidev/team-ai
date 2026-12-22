@@ -679,6 +679,17 @@ def test_unfinished_switch_is_put_right_first(tmp_path, machine, working):
     assert not any("sudo" in c or "import app.main" in c for c in r.calls[:recover])
 
 
+def test_an_upgrade_that_stopped_while_it_put_the_record_back(tmp_path, machine):
+    """The record is in a folder that `recover` replaces, so for a moment it is not there."""
+    machine.install(VERSION)
+    (machine.opt / "upgrade.json").write_text("{}")
+    shutil.rmtree(machine.config)
+    with open(machine.root / "etc/passwd", "a") as f:
+        f.write("harness-operator:x:990:990::/var/lib/harness-operator:/bin/bash\n")
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert any(c.startswith("recover in ") for c in r.calls), r
+
+
 def test_unfinished_switch_with_no_working_python(tmp_path, machine):
     machine.install(VERSION, broken=True)
     (machine.opt / "upgrade.json").write_text("{}")

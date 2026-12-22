@@ -45,7 +45,7 @@ class System:
 
     # --- commands ---
 
-    def run(self, argv: list[str], *, input: str | None = None, timeout: float = 60,
+    def run(self, argv: list[str], *, input: str | None = None, timeout: float | None = 60,
             env: dict[str, str] | None = None, cwd: str | None = None, private: bool = False) -> Result:
         """Runs a command and captures what it prints. Without `input` it reads nothing. What a private
         one prints stays out of the log, also when it fails."""
@@ -100,10 +100,11 @@ class System:
             raise Declined(self.mask("; ".join(shlex.join(command) for command in commands)))
         self._approved.update(tuple(command) for command in commands)
 
-    def run_approved(self, argv: list[str], *, cwd: str | None = None, private: bool = False) -> Result:
+    def run_approved(self, argv: list[str], *, timeout: float | None = 60, cwd: str | None = None,
+                     private: bool = False) -> Result:
         if tuple(argv) not in self._approved:
             raise RuntimeError(f"This command was not approved: {self.mask(shlex.join(argv))}")
-        result = self.run(argv, cwd=cwd, private=private)
+        result = self.run(argv, timeout=timeout, cwd=cwd, private=private)
         _stop_if_interrupted(result.code)
         return result
 

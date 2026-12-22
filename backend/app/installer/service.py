@@ -40,9 +40,9 @@ SANDBOXED = {"teamai-bwrap": "/usr/bin/bwrap", "teamai-pasta": "/usr/bin/pasta"}
 _TOKEN_FILES = ("owner_token", "remote_token", "super/token", "operators/*", "boxes/*/*")
 
 
-def installed_version(paths: Paths) -> str:
-    """The version of the program in paths.app."""
-    file = paths.app / "backend/pyproject.toml"
+def installed_version(paths: Paths, program: Path | None = None) -> str:
+    """The version of the program in paths.app, or in the folder `program`."""
+    file = (program or paths.app) / "backend/pyproject.toml"
     try:
         return tomllib.loads(file.read_text(encoding="utf-8"))["project"]["version"]
     except (OSError, ValueError, KeyError) as error:
@@ -201,14 +201,16 @@ class _Service:
     restarts: int
 
 
-def start(sys: System, paths: Paths) -> None:
+def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     """Returns once the service that this starts answers, also to the owner. The installer's record
-    must be saved before."""
+    must be saved before. With keep_unit a unit that is there stays: it is that of another version,
+    which this starts."""
     if port_is_taken(sys):
         if _service(sys).active not in ("inactive", "failed"):  # systemd would restart it for ever
             _stop_quietly(sys)
         raise StepFailed(PORT_TAKEN)
-    new_unit = _read(paths.unit) != unit_text(paths)
+    unit = _read(paths.unit)
+    new_unit = unit is None or unit != unit_text(paths) and not keep_unit
     restart = (new_unit or State.load(paths).version != installed_version(paths)
                or _sandbox_was_broken(sys, paths))
     _make_owner_token(paths)
@@ -286,15 +288,38 @@ def _stop_quietly(sys: System) -> None:
     sys.run(["systemctl", "--user", "stop", "teamai"])
 
 
-def restart_if_needed(sys: System, paths: Paths, state: State) -> None:
-    """Makes TeamAI read .env again. A step sets state.restart_needed and saves it before it changes
-    .env, so that this happens on the next run when something stops the step."""
+def restart_if_needed(sys: System, paths: Paths, state: State) -> bool:
+    """Makes TeamAI read .env again, and returns whether it has. A step sets state.restart_needed and
+    saves it before it changes .env, so that this happens on the next run when something stops the step,
+    or when the person puts it off because of live work."""
     if not state.restart_needed:
-        return
+        return True
+    if not agree_to_stop(sys, paths):
+        sys.say("TeamAI goes on with its old settings. To restart it with the new ones later, run: teamai setup")
+        return False
     stop(sys, paths)
     start(sys, paths)
     state.restart_needed = False
     state.save()
+    return True
+
+
+def agree_to_stop(sys: System, paths: Paths) -> bool:
+    """Whether TeamAI may be stopped. Asks only when that would end a run or an Operator."""
+    if not is_running(sys):
+        return True
+    try:
+        live = [str(flow["name"]) for flow in owner_api(paths, "GET", "/api/workflows")
+                if flow["run"] or flow["operator"]]
+    except (StepFailed, KeyError, TypeError):
+        sys.say("TeamAI has to stop for a moment. It did not say whether runs or Operators are at work, and they "
+                "would be stopped too.")
+        return sys.yes("Stop it now?", default=False)
+    if not live:
+        return True
+    sys.say("TeamAI has to stop for a moment, and these workflows have a run or an Operator at work, which will be "
+            "stopped:\n" + "\n".join(f"  {name}" for name in live))
+    return sys.yes("Stop them now?", default=False)
 
 
 def stop(sys: System, paths: Paths) -> None:

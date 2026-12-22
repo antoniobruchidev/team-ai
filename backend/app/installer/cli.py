@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import service, subscription, vpn
+from . import service, subscription, upgrade, vpn
 from .service import COMMAND
 from .state import Paths, State, env_get
 from .system import Declined, StepFailed, System, hold_lock
@@ -27,6 +27,7 @@ class Step:
     done: Callable[[Ctx], bool]  # from the computer's real state, not from the record alone
     run: Callable[[Ctx], None]
     needs_phone: bool = False
+    every_version: bool = False  # an upgrade runs it when the new version finds it not done
 
 
 @dataclass(frozen=True)
@@ -48,12 +49,13 @@ def _start(ctx: Ctx) -> None:
 
 
 STEPS: list[Step] = [
-    Step("data folder and settings", lambda c: service.files_ready(c.paths), lambda c: service.prepare_files(c.paths)),
+    Step("data folder and settings", lambda c: service.files_ready(c.paths), lambda c: service.prepare_files(c.paths),
+         every_version=True),
     Step("sandbox permissions and start at boot", lambda c: service.host_ready(),
-         lambda c: service.prepare_host(c.sys, c.paths, c.state)),
-    Step("TeamAI running", lambda c: service.is_current(c.sys, c.paths, c.state), _start),
+         lambda c: service.prepare_host(c.sys, c.paths, c.state), every_version=True),
+    Step("TeamAI running", lambda c: service.is_current(c.sys, c.paths, c.state), _start, every_version=True),
     Step("the teamai command", lambda c: service.command_ready(c.paths),
-         lambda c: service.install_command(c.sys, c.paths)),
+         lambda c: service.install_command(c.sys, c.paths), every_version=True),
     Step("subscription", subscription.done, subscription.run),
     Step("phone", vpn.done, vpn.run, needs_phone=True),
 ]
@@ -70,8 +72,11 @@ SETUP = {
 # --- the commands ---
 
 def _install(ctx: Ctx) -> int:
-    if PROGRAM == ctx.paths.next:
-        raise StepFailed("This version of the installer cannot upgrade a TeamAI yet.")
+    if PROGRAM.resolve() == ctx.paths.next.resolve():
+        if not ctx.paths.app.exists():
+            raise StepFailed(f"There is no TeamAI in {ctx.paths.app} to upgrade.")
+        upgrade.upgrade(ctx, service.installed_version(ctx.paths, ctx.paths.next))
+        return 0
     version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, False
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
     for step in STEPS:
@@ -99,6 +104,51 @@ def _run(ctx: Ctx, step: Step) -> None:
         ctx.state.save()  # also what a step did before it stopped
 
 
+def _recover(ctx: Ctx) -> int:
+    upgrade.recover(ctx)
+    return 0
+
+
+def _finish_upgrade(ctx: Ctx) -> int:
+    """The new version's part of an upgrade, once it has been healthy. It never goes back: what fails
+    here is told, and done again later."""
+    journal = upgrade.read_journal(ctx.paths)
+    if journal is None or journal.phase != upgrade.HEALTHY:
+        raise StepFailed("There is no upgrade to finish.")
+    # It has started since the last change of .env.
+    ctx.state.version, ctx.state.restart_needed = service.installed_version(ctx.paths), False
+    ctx.state.save()
+    for step in STEPS:
+        if step.every_version:
+            try:
+                if not step.done(ctx):
+                    _run(ctx, step)
+            except (StepFailed, Declined, OSError) as error:
+                ctx.sys.say(f"The new version stays, but this part is not done: {step.name}. {error}\n"
+                            f"To finish it, run: {COMMAND}")
+    _set_up_operator_again(ctx, journal)
+    upgrade.clean_up(ctx.sys, ctx.paths, journal)
+    ctx.sys.say(f"TeamAI was upgraded from {journal.old} to {journal.new}.")
+    return 0 if ctx.state.finished else _install(ctx)
+
+
+def _set_up_operator_again(ctx: Ctx, journal: upgrade.Journal) -> None:
+    state = ctx.state
+    if not state.agents or subscription.SKIPPED in state.skipped:
+        return
+    if not journal.operator_setup and not state.setup_pending:
+        return
+    ctx.sys.say("The new version sets up the Operator's user again.")
+    try:
+        subscription.operator_setup(ctx.sys, ctx.paths, state)
+        upgrade.operator_is_set_up(ctx.paths, journal)
+    except (StepFailed, Declined, OSError) as error:
+        state.skipped.append(subscription.SKIPPED)
+        state.save()
+        ctx.sys.say(f"The new version stays, but the Operator's user was not set up for it: {error}\n"
+                    "The Operator may not start until that is done. To do it, run: teamai setup")
+
+
 def _uses_phone(ctx: Ctx) -> bool:
     if not ctx.state.phone:
         ctx.state.phone = "yes" if ctx.sys.yes("Will you use TeamAI from a phone?", default=False) else "no"
@@ -113,10 +163,13 @@ def _setup(ctx: Ctx) -> int:
     if not steps:
         ctx.sys.say("There is nothing to set up in this version.")
         return 0
+    put_off = ctx.state.restart_needed
     while True:
         options = [(name, SETUP[name] + (" (skipped)" if name in ctx.state.skipped else "")) for name in steps]
         name = ctx.sys.choose("What do you want to set up?", [*options, ("nothing", "Nothing else")], "nothing")
         if name == "nothing":
+            if put_off:
+                service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
             return 0
         if steps[name].needs_phone:
             ctx.state.phone = "yes"
@@ -169,6 +222,8 @@ COMMANDS: dict[str, Command] = {
     "status": Command(_status, "shows the version, and whether TeamAI and its sandbox work", locks=False),
     "uninstall": Command(_uninstall, "removes TeamAI and keeps your data"),
     "install": Command(_install),
+    "recover": Command(_recover),
+    "finish-upgrade": Command(_finish_upgrade),
 }
 
 
@@ -182,8 +237,13 @@ def main(argv: list[str], sys: System | None = None, paths: Paths | None = None)
         command = COMMANDS[argv[0]]
         if command.locks:
             hold_lock(Path.home())
+        interrupted = paths.journal.exists()
+        if interrupted and command.locks and argv[0] not in ("recover", "finish-upgrade"):
+            raise StepFailed("An upgrade was interrupted, and has to be put right first."
+                             + ("" if argv[0] == "install" else f" To do it, run:\n  {COMMAND}"))
         state = State.load(paths)
-        if not state.path.exists() and (argv[0] != "install" or paths.config.exists()):
+        # `recover` may find the record's folder on its way back.
+        if not interrupted and not state.path.exists() and (argv[0] != "install" or paths.config.exists()):
             raise StepFailed("There is no TeamAI from this installer in your account. One that was set up by "
                              "hand is left alone.")
         return command.run(Ctx(sys, paths, state))
@@ -198,7 +258,7 @@ def main(argv: list[str], sys: System | None = None, paths: Paths | None = None)
 
 
 def _how_to_go_on(command: str) -> str:
-    again = {"install": COMMAND, "setup": "teamai setup"}.get(command)
+    again = {"install": COMMAND, "recover": COMMAND, "finish-upgrade": COMMAND, "setup": "teamai setup"}.get(command)
     return f"\nTo continue, run the same command again:\n  {again}" if again else ""
 
 

@@ -354,6 +354,53 @@ def test_stop(paths):
         service.stop(FakeSystem(results={"systemctl": Result(1, "", "busy")}), paths)
 
 
+# --- live work ---
+
+WORK = [{"slug": "a", "name": "Leaflets", "run": "running", "operator": True},
+        {"slug": "b", "name": "Quiet", "run": None, "operator": False}]
+
+
+@pytest.mark.parametrize("answer, restarted", [("", False), ("n", False), ("y", True)])
+def test_a_restart_names_live_work_and_asks(paths, teamai, answer, restarted):
+    with_token(paths, teamai)
+    paths.unit.write_text(service.unit_text(paths))
+    state = recorded(paths, version="0.4.0", restart_needed=True)
+    teamai.answers["/api/workflows"] = WORK
+    system = ServiceSystem([answer], running=True)
+    assert service.restart_if_needed(system, paths, state) is restarted
+    shown = system.output.getvalue()
+    assert "Leaflets" in shown and "Quiet" not in shown
+    assert State.load(paths).restart_needed is not restarted
+    assert ("systemctl --user stop teamai" in system.calls) is restarted
+    assert restarted or "teamai setup" in shown
+
+
+def test_nothing_live_asks_nothing(paths, teamai):
+    with_token(paths, teamai)
+    assert service.agree_to_stop(ServiceSystem([], running=True), paths)
+    teamai.answers["/api/workflows"] = WORK
+    assert service.agree_to_stop(ServiceSystem([]), paths)  # it is stopped
+
+
+@pytest.mark.parametrize("answer", [None, {"odd": 1}, ["odd"]])
+def test_a_teamai_that_does_not_tell_its_work_asks(paths, teamai, answer):
+    with_token(paths, teamai)
+    teamai.answers["/api/workflows"] = answer
+    assert not service.agree_to_stop(ServiceSystem([""], running=True), paths)
+    assert service.agree_to_stop(ServiceSystem(["y"], running=True), paths)
+
+
+def test_start_can_leave_the_unit_as_it_is(paths, teamai):
+    recorded(paths, version="0.4.0")
+    with_token(paths, teamai)
+    paths.unit.write_text("an older version's")
+    service.start(ServiceSystem(), paths, keep_unit=True)
+    assert paths.unit.read_text() == "an older version's"
+    paths.unit.unlink()
+    service.start(ServiceSystem(), paths, keep_unit=True)
+    assert paths.unit.read_text() == service.unit_text(paths)
+
+
 # --- the sandbox ---
 
 def test_a_working_sandbox_asks_nothing(paths, teamai):

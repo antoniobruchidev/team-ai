@@ -184,6 +184,8 @@ refuse_other_teamai() {
     die "/opt/teamai belongs to another user of this computer. $left"
   fi
   if [ -f "$config/.teamai-installer.json" ]; then return 0; fi
+  # An upgrade that stopped while it put the backup back may have left no record for a moment.
+  if [ -e "$OPT/upgrade.json" ]; then return 0; fi
   if [ -e "$config" ] || [ -L "$config" ]; then
     die "$config exists, but this installer did not make it: it belongs to a TeamAI set up by hand.
 The installer leaves that TeamAI and its keys alone. $left"

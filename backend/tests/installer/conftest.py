@@ -54,7 +54,7 @@ class TeamAI:
     def __init__(self):
         self.token = "owner-token-1"
         self.sandbox = {"available": True, "network": True, "reason": None, "network_reason": None}
-        self.answers: dict[str, object] = {}
+        self.answers: dict[str, object] = {"/api/workflows": []}
         self.requests: list[tuple] = []
 
 
