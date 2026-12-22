@@ -6,6 +6,7 @@ import os
 import platform
 import pwd
 import re
+import shlex
 import stat
 import tarfile
 import urllib.error
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from app.installer import service, subscription
+from app.installer import cli, service, subscription
 from app.installer.cli import SETUP, STEPS, Ctx
 from app.installer.state import State, env_get, env_set
 from app.installer.system import Declined, Result, StepFailed, System
@@ -163,7 +164,8 @@ def test_teamai_supports_the_codex_that_the_installer_downloads():
 
 def test_the_names_are_those_of_the_setup_script():
     script = (REPO / "scripts/setup-operator-user.sh").read_text()
-    for line in (f"OP_USER={subscription.USER}", f"OP_HOME={subscription.HOME}", f"REPOS={subscription.REPOS}"):
+    for line in (f"OP_USER={subscription.USER}", f"OP_HOME={subscription.HOME}", f"REPOS={subscription.REPOS}",
+                 f"OP_FILES={subscription.FILES}"):
         assert f"\n{line}\n" in script
 
 
@@ -275,7 +277,7 @@ def test_an_unknown_processor(tmp_path):
 # --- Codex ---
 
 def test_codex_alone(paths, connect, codex):
-    system = Computer(["codex", "y", "y", "y"])  # the setup, the sign-in, the check of its file
+    system = Computer(["codex", *["y"] * 4])  # look-ups, the setup, the sign-in, the check of its file
     state = connect(system)
     call = setup_call(system)
     assert call.startswith(f"sudo bash {paths.app}/scripts/setup-operator-user.sh --owner {ME} --repo {paths.app} "
@@ -295,7 +297,7 @@ def test_codex_alone(paths, connect, codex):
 
 
 def test_the_order(connect, codex, claude):
-    system = Computer(["both", "", "y", "y", "y", "y"])
+    system = Computer(["both", "", *["y"] * 5])
     connect(system)
     wanted = ["setup-operator-user.sh", "claude auth login", "codex login --device-auth", READABLE,
               "codex sandbox", "systemctl --user stop teamai", "systemctl --user start teamai"]
@@ -304,21 +306,21 @@ def test_the_order(connect, codex, claude):
 
 
 def test_commands_of_the_operator_run_where_it_can_be(connect, codex, claude):
-    system = Computer(["both", "", "y", "y", "y", "y"])
+    system = Computer(["both", "", *["y"] * 5])
     connect(system)
     folders = [folder for call, folder in zip(system.calls, system.folders) if call.startswith("sudo")]
     assert folders and set(folders) == {"/"}
 
 
 def test_codex_is_not_downloaded_again(paths, codex):
-    system = Computer(["y"])
+    system = Computer(["y", "y"])
     system.versions["codex"] = "codex-cli 0.169.1\n"
     subscription.operator_setup(system, paths, State(paths.config / "x", agents=["codex"]))
     assert codex == [] and "--codex" not in setup_call(system)
 
 
 def test_another_version_is_replaced(paths, codex):
-    system = Computer(["y"])
+    system = Computer(["y", "y"])
     system.versions["codex"] = "codex-cli 0.168.0\n"
     subscription.operator_setup(system, paths, State(paths.config / "x", agents=["claude", "codex"],
                                                      owner_reads_home=True))
@@ -327,7 +329,7 @@ def test_another_version_is_replaced(paths, codex):
 
 
 @pytest.mark.parametrize("answers, code, error", [
-    (["y"], 1, StepFailed), (["n"], 0, Declined), (["y"], 130, KeyboardInterrupt)])
+    (["y", "y"], 1, StepFailed), (["y", "n"], 0, Declined), (["y", "y"], 130, KeyboardInterrupt)])
 def test_the_download_goes_away_whatever_stops_the_setup(paths, codex, answers, code, error):
     class Stops(Computer):
         def attach(self, argv, *, cwd=None):
@@ -341,24 +343,24 @@ def test_the_download_goes_away_whatever_stops_the_setup(paths, codex, answers, 
 
 
 def test_the_sandbox_is_tested_with_the_permissions_of_monitor_mode(paths, connect, codex):
-    system = Computer(["codex", "y", "y", "y"])
+    system = Computer(["codex", *["y"] * 4])
     connect(system)
     call = next(call for call in system.calls if "codex sandbox" in call)
-    monitor = " ".join(overrides("monitor", paths.app, Path("p"), Path("b"), paths.operator_files,
-                                 paths.operator_files, True))
+    monitor = " ".join(overrides("monitor", paths.app, Path("p"), Path("b"), Path(subscription.FILES),
+                                 Path(subscription.FILES), True))
     asked = call.removeprefix(f"{LOOK}/codex sandbox ").removesuffix(" -- /usr/bin/true")
     assert asked in monitor and asked.count("-c ") == 3 and asked.endswith("deny\"}")
 
 
 def test_a_broken_sandbox_is_told_and_recorded(paths, connect, codex):
-    system = Computer(["codex", "y", "y", "y"], {f"{LOOK}/codex sandbox": Result(1, "", "x\nbwrap: no permissions\n")})
+    system = Computer(["codex", *["y"] * 4], {f"{LOOK}/codex sandbox": Result(1, "", "x\nbwrap: no permissions\n")})
     state = connect(system)
     shown = system.output.getvalue()
     assert "bwrap: no permissions" in shown and "not safe" in shown and "docs/guide/operator.md" in shown
     assert state.skipped == ["codex-sandbox"]
     assert "HARNESS_CODEX_SANDBOX_OK" not in (paths.app / ".env").read_text()
     assert subscription.done(Ctx(system, paths, state))
-    state = connect(Computer(["codex", "y", "y"], signed=["codex"]), skipped=["codex-sandbox"])
+    state = connect(Computer(["codex", "y", "y", "y"], signed=["codex"]), skipped=["codex-sandbox"])
     assert state.skipped == []  # it works now
 
 
@@ -367,7 +369,7 @@ def test_a_broken_sandbox_is_told_and_recorded(paths, connect, codex):
 @pytest.mark.parametrize("answer, reads", [("", True), ("n", False)])
 def test_claude_asks_whether_its_conversations_may_be_read(paths, connect, claude, answer, reads):
     env_set(paths.app / ".env", {DEFAULT: "codex"})
-    system = Computer(["claude", answer, "y", "y", "y"])
+    system = Computer(["claude", answer, *["y"] * 4])
     state = connect(system)
     shown = system.output.getvalue()
     assert "May the super-operator read the Operators' conversations, so it can supervise them?" in shown
@@ -392,7 +394,7 @@ def test_a_missing_claude_code_is_installed_after_a_yes(paths, connect, monkeypa
                 file.chmod(0o755)
             return super().attach(argv, cwd=cwd)
 
-    system = Installs(["claude", "y", "", "y", "y", "y"])
+    system = Installs(["claude", "y", "", *["y"] * 4])
     connect(system)
     assert opened == ["https://claude.ai/install.sh"] and opened[0] in system.output.getvalue()
     assert ran == [(b"#!/bin/bash\n", 0o700)]
@@ -410,19 +412,90 @@ def test_without_claude_code_the_step_stops(paths, connect, monkeypatch, answer)
     assert State.load(paths).agents == []
 
 
+# --- the look-ups as the Operator's user ---
+
+QUESTION = "sudo -n -u harness-operator"
+
+
+def test_one_question_before_the_first_look_up_covers_them_all(connect, codex, claude):
+    shown_at_first = []
+
+    class Watched(Computer):
+        def run(self, argv, **kwargs):
+            if argv[:2] == ["sudo", "-n"] and not shown_at_first:
+                shown_at_first.append(self.output.getvalue())
+            return super().run(argv, **kwargs)
+
+    system = Watched(["both", "", *["y"] * 5])
+    system.versions["codex"] = "codex-cli 0.168.0\n"
+    connect(system, agents=["codex"])
+    looked = {call for call in system.calls if call.startswith("sudo -n")}
+    assert len(looked) == 4 and any("codex sandbox" in call for call in looked)
+    approved = {" ".join(command) for command in subscription.LOOK_UPS}
+    assert looked <= approved
+    shown = shown_at_first[0]
+    for command in subscription.LOOK_UPS:
+        assert shlex.join(command) in shown
+    assert "not as root" in shown and shown.endswith("[y/N] ")
+    assert system.output.getvalue().count(shlex.join(subscription.LOOK_UPS[0])) == 1
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_without_a_yes_nothing_is_looked_up(paths, connect, claude, answer):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    system = Computer([answer], signed=["claude"])
+    with pytest.raises(Declined):
+        subscription.done(Ctx(system, paths, State.load(paths)))
+    assert system.calls == []
+
+
+@pytest.mark.parametrize("command, resume", [("install", "| bash"), ("setup", "teamai setup")])
+def test_a_no_stops_the_command_and_says_how_to_go_on(paths, connect, claude, monkeypatch, command, resume):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    monkeypatch.setattr(cli, "STEPS", [step for step in STEPS if step.name == "subscription"])
+    system = Computer([""] if command == "install" else ["subscription", "claude", "", "y", ""])
+    assert cli.main([command], system, paths) == 1
+    assert not any(call.startswith("sudo -n") for call in system.calls)
+    end = system.output.getvalue().splitlines()[-2:]
+    assert end[0] == "To continue, run the same command again:" and end[1].endswith(resume)
+
+
+@pytest.mark.parametrize("missing", ["agents", "settings", "check"])
+def test_a_step_known_to_be_unfinished_needs_no_look_up(paths, connect, claude, missing):
+    state = connect(Computer(["claude", "", *["y"] * 4]))
+    if missing == "agents":
+        state.agents = []
+    elif missing == "settings":
+        env_set(paths.app / ".env", {"HARNESS_OPERATOR_REPOS": None})
+    else:
+        state.skipped = ["login-check"]
+    system = Computer([], signed=["claude"])
+    assert not subscription.done(Ctx(system, paths, state))
+    assert system.calls == [] and system.output.getvalue() == ""
+
+
+@pytest.mark.parametrize("command", ["status", "open"])
+def test_status_and_open_look_nothing_up(paths, connect, claude, command):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    system = Computer([], signed=["claude"])
+    cli.main([command], system, paths)
+    assert QUESTION not in system.output.getvalue() + " ".join(system.calls)
+
+
 # --- signing in ---
 
 @pytest.mark.parametrize("out, code, expected", [
     ('{"loggedIn": true}', 0, True), ('{"loggedIn": false}', 1, False), ('{"loggedIn": "no"}', 0, False),
     ("", 1, False), ("[]", 0, False), ("nonsense", 0, False)])
 def test_claudes_status(out, code, expected):
-    system = FakeSystem(results={f"{LOOK}/claude auth status": Result(code, out, "")})
+    system = FakeSystem(["y"], {f"{LOOK}/claude auth status": Result(code, out, "")})
     assert subscription.signed_in(system, "claude") is expected
 
 
 @pytest.mark.parametrize("code", [0, 1])
 def test_codexs_status(code):
-    system = FakeSystem(results={f"{LOOK}/codex login status": Result(code, "", "")})
+    system = FakeSystem(["y"], {f"{LOOK}/codex login status": Result(code, "", "")})
     assert subscription.signed_in(system, "codex") is (code == 0)
 
 
@@ -434,14 +507,14 @@ def test_the_account_never_reaches_the_log(tmp_path, monkeypatch, agent):
     stand_in.write_text(f"#!/bin/sh\necho {MAIL}\necho {MAIL} >&2\nexit 1\n")
     stand_in.chmod(0o755)
     monkeypatch.setenv("PATH", str(stand_in.parent))
-    system = System(tmp_path / "log", stdin=io.StringIO(), stdout=io.StringIO())
+    system = System(tmp_path / "log", stdin=io.StringIO("y\n"), stdout=io.StringIO())
     assert not subscription.signed_in(system, agent)
     assert "exit 1" in system.log.read_text()
     assert MAIL not in system.log.read_text() + system.stdout.getvalue()
 
 
 def test_the_account_is_not_shown_in_the_whole_step(connect, claude, codex):
-    system = Computer(["both", "", "y", "y", "y", "y"])
+    system = Computer(["both", "", *["y"] * 5])
     connect(system)
     assert MAIL not in system.output.getvalue() + system.log.read_text()
     status = [call for call in system.calls if call.endswith("status")]
@@ -449,7 +522,7 @@ def test_the_account_is_not_shown_in_the_whole_step(connect, claude, codex):
 
 
 def test_not_signed_in_offers_again_then_goes_on(paths, connect, claude):
-    system = Computer(["claude", "", "y", "y", "again", "y", "continue"], signs_in=False)
+    system = Computer(["claude", "", "y", "y", "y", "again", "y", "continue"], signs_in=False)
     state = connect(system)
     assert system.calls.count(f"{AS_OPERATOR}/claude auth login") == 2
     assert state.skipped == ["subscription"] and state.agents == ["claude"]
@@ -458,18 +531,18 @@ def test_not_signed_in_offers_again_then_goes_on(paths, connect, claude):
 
 
 def test_a_refused_sign_in_command_offers_again(connect, claude):
-    system = Computer(["claude", "", "y", "n", ""])
+    system = Computer(["claude", "", "y", "y", "n", ""])
     assert connect(system).skipped == ["subscription"]
 
 
 def test_a_later_sign_in_clears_the_mark(connect, claude):
-    system = Computer(["claude", "", "y", "y", "y"])
+    system = Computer(["claude", "", *["y"] * 4])
     system.versions["claude"] = "2"
     assert connect(system, agents=["claude"], skipped=["subscription", "voice"]).skipped == ["voice"]
 
 
 def test_a_sign_in_that_exists_is_kept(connect, claude):
-    system = Computer(["claude", "", "y", "y"], signed=["claude"])
+    system = Computer(["claude", "", "y", "y", "y"], signed=["claude"])
     connect(system)
     assert not any("auth login" in call for call in system.calls)
 
@@ -477,7 +550,7 @@ def test_a_sign_in_that_exists_is_kept(connect, claude):
 # --- the sign-in files ---
 
 def test_a_readable_sign_in_is_closed_as_the_operator(connect, claude):
-    system = Computer(["claude", "", *["y"] * 5], open_logins=[CLAUDE_LOGIN])
+    system = Computer(["claude", "", *["y"] * 6], open_logins=[CLAUDE_LOGIN])
     assert connect(system).skipped == []
     assert f"sudo -u harness-operator -H chmod 600 {CLAUDE_LOGIN}" in system.calls
     checks = [call for call in system.calls if call.startswith(READABLE)]
@@ -485,14 +558,14 @@ def test_a_readable_sign_in_is_closed_as_the_operator(connect, claude):
 
 
 def test_a_sign_in_that_stays_readable_stops_the_step(paths, connect, claude):
-    system = Computer(["claude", "", *["y"] * 5], open_logins=[CLAUDE_LOGIN], closes=False)
+    system = Computer(["claude", "", *["y"] * 6], open_logins=[CLAUDE_LOGIN], closes=False)
     with pytest.raises(StepFailed, match="could not be closed"):
         connect(system)
     assert not subscription.done(Ctx(system, paths, State.load(paths)))
 
 
 def test_a_check_that_did_not_run_is_not_taken_for_closed(paths, connect, claude):
-    system = Computer(["claude", "", *["y"] * 3], {READABLE: Result(1, "", "sudo: no")})
+    system = Computer(["claude", "", *["y"] * 4], {READABLE: Result(1, "", "sudo: no")})
     with pytest.raises(StepFailed, match="could not be checked"):
         connect(system)
     assert not subscription.done(Ctx(system, paths, State.load(paths)))
@@ -524,7 +597,7 @@ def test_later_changes_nothing_but_the_record(paths, answer):
 
 
 def test_later_leaves_a_connected_one_as_it_is(paths, connect, claude):
-    connect(Computer(["claude", "", "y", "y", "y"]))
+    connect(Computer(["claude", "", *["y"] * 4]))
     state = connect(Computer(["later"], signed=["claude"]))
     assert state.agents == ["claude"] and state.skipped == []
 
@@ -535,9 +608,9 @@ def test_later_after_an_unfinished_try_is_remembered(connect):
 
 
 def test_adding_the_other_one_keeps_the_first(paths, connect, claude, codex):
-    connect(Computer(["codex", "y", "y", "y"]))
+    connect(Computer(["codex", *["y"] * 4]))
     assert env_get(paths.app / ".env", DEFAULT) == "codex"
-    system = Computer(["claude", "", "y", "y", "y"], signed=["codex"])
+    system = Computer(["claude", "", *["y"] * 4], signed=["codex"])
     system.versions["codex"] = "codex-cli 0.169.1\n"
     state = connect(system)
     assert state.agents == ["claude", "codex"]
@@ -547,23 +620,24 @@ def test_adding_the_other_one_keeps_the_first(paths, connect, claude, codex):
 
 
 def test_one_that_was_recorded_but_never_set_up_does_not_come_back(connect, claude):
-    system = Computer(["claude", "", "y", "y", "y"])
+    system = Computer(["claude", "", *["y"] * 4])
     assert connect(system, agents=["codex"]).agents == ["claude"]
 
 
 def test_a_second_time_asks_nothing_and_restarts_nothing(paths, connect, claude):
-    system = Computer(["claude", "", "y", "y", "y"])
+    system = Computer(["claude", "", *["y"] * 4])
     state = connect(system)
-    ctx = Ctx(FakeSystem(results={f"{LOOK}/claude auth status": Result(0, '{"loggedIn": true}', "")}), paths, state)
-    assert subscription.done(ctx) and ctx.sys.output.getvalue() == ""
-    again = Computer(["claude", "", "y", "y"], signed=["claude"])
+    calls, shown = len(system.calls), system.output.getvalue()
+    assert subscription.done(Ctx(system, paths, state)) and system.output.getvalue() == shown
+    assert system.calls[calls:] == [f"{LOOK}/claude auth status"]
+    again = Computer(["claude", "", "y", "y", "y"], signed=["claude"])
     connect(again)
     assert not any(call.startswith("systemctl") for call in again.calls)
 
 
 @pytest.mark.parametrize("change", ["signed out", "no settings", "never connected"])
 def test_not_done(paths, connect, claude, change):
-    system = Computer(["claude", "", "y", "y", "y"])
+    system = Computer(["claude", "", *["y"] * 4])
     state = connect(system)
     if change == "signed out":
         system.signed.clear()
@@ -580,7 +654,7 @@ def test_ctrl_c_at_the_sign_in_leaves_the_restart_and_the_check_for_the_next_run
             if argv[-1] == "login":
                 raise KeyboardInterrupt
             return super().attach(argv, cwd=cwd)
-    system = Stopped(["claude", "", "y", "y"])
+    system = Stopped(["claude", "", "y", "y", "y"])
     with pytest.raises(KeyboardInterrupt):
         connect(system)
     state = State.load(paths)

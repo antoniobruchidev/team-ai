@@ -1,9 +1,9 @@
 """Claude Code and Codex for TeamAI's Operator: getting them, setting up the Operator's own user with
 scripts/setup-operator-user.sh, and signing that user in.
 
-Commands that only look something up as the Operator's user run without a question: they change
-nothing, and the sudo rule the person allowed with the setup covers them. `sudo -n` makes sure of
-that: it never asks for a password. Everything else goes through System.sudo."""
+The commands that only look something up as the Operator's user, LOOK_UPS, are shown and allowed
+together, once, before the first of them runs. `sudo -n` keeps them from asking for a password.
+Every other sudo command asks for itself, through System.sudo."""
 import base64
 import hashlib
 import http.client
@@ -42,14 +42,17 @@ GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/operat
 # As scripts/setup-operator-user.sh has them.
 USER = "harness-operator"
 HOME = "/var/lib/harness-operator"
+FILES = "/var/lib/harness/operator"
 REPOS = "/var/lib/harness/repos"
 LOGINS = {"claude": f"{HOME}/.claude/.credentials.json", "codex": f"{HOME}/.codex/auth.json"}
 
 NAMES = {"claude": "Claude Code", "codex": "Codex"}
 _STATUS = {"claude": ["auth", "status"], "codex": ["login", "status"]}
 _SIGN_IN = {"claude": ["auth", "login"], "codex": ["login", "--device-auth"]}
-# The permissions an Operator gets in monitor mode (app.operator.agents.codex_config).
-_READ_ONLY = ["-c", 'default_permissions="harness"', "-c", 'permissions.harness.extends=":read-only"']
+_VERSION = ["--version"]
+# With the permissions an Operator gets in monitor mode (app.operator.agents.codex_config).
+_SANDBOX_TEST = ["sandbox", "-c", 'default_permissions="harness"', "-c", 'permissions.harness.extends=":read-only"',
+                 "-c", f'permissions.harness.filesystem={{"{FILES}"="deny"}}', "--", "/usr/bin/true"]
 # Prints the files it can read, then a word that says it got to the end.
 _READABLE = 'for file; do if [ -r "$file" ]; then echo "$file"; fi; done; echo checked'
 
@@ -60,16 +63,31 @@ _CHUNK = 1 << 20
 _PROGRESS = 20 << 20
 
 
+def _tool(agent: str) -> str:
+    return f"{HOME}/.local/bin/{agent}"
+
+
+def _look_up(agent: str, argv: list[str]) -> list[str]:
+    return ["sudo", "-n", "-u", USER, "-H", _tool(agent), *argv]
+
+
+LOOK_UPS = [_look_up(agent, argv) for agent in NAMES for argv in (_VERSION, _STATUS[agent])]
+LOOK_UPS.append(_look_up("codex", _SANDBOX_TEST))
+
+
 # --- the step ---
 
 def done(ctx: "Ctx") -> bool:
     state = ctx.state
-    if LOGIN_CHECK in state.skipped:
-        return False
-    if SKIPPED in state.skipped:
+    if SKIPPED in state.skipped and LOGIN_CHECK not in state.skipped:
         return True  # the person chose that; `teamai setup` offers it again
-    return (bool(state.agents) and _settings_ready(ctx.paths, state)
-            and all(signed_in(ctx.sys, agent) for agent in state.agents))
+    # Looking up a sign-in needs the person's yes, so what is known without it goes first.
+    return _is_set_up(ctx.paths, state) and all(signed_in(ctx.sys, agent) for agent in state.agents)
+
+
+def _is_set_up(paths: Paths, state: State) -> bool:
+    """As far as the record and .env say."""
+    return bool(state.agents) and LOGIN_CHECK not in state.skipped and _settings_ready(paths, state)
 
 
 def run(ctx: "Ctx") -> None:
@@ -80,7 +98,7 @@ def run(ctx: "Ctx") -> None:
         [("claude", "Claude (with Claude Code)"), ("codex", "ChatGPT (with Codex)"), ("both", "Both"),
          ("later", "Later")], "later")
     if choice == "later":
-        if not done(ctx):
+        if not _is_set_up(paths, state):
             _skip(state, SKIPPED)
             sys.say("The Operator cannot start until you connect one. To do it, run: teamai setup")
         return
@@ -100,7 +118,7 @@ def run(ctx: "Ctx") -> None:
     _write_settings(paths, state)
     _sign_in(sys, state)
     if "codex" in state.agents:
-        _test_codex_sandbox(sys, paths, state)
+        _test_codex_sandbox(sys, state)
     service.restart_if_needed(sys, paths, state)
 
 
@@ -242,7 +260,8 @@ def _plain(member: tarfile.TarInfo) -> tarfile.TarInfo:
 
 def operator_setup(sys: System, paths: Paths, state: State) -> None:
     """Makes or updates the Operator's user with what `state` says, and asks only for the sudo command.
-    Codex is downloaded when the Operator does not have this release's version."""
+    Codex is downloaded when the Operator does not have this release's version; finding that out asks
+    for the look-ups, unless they were allowed already."""
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
               "--repo", str(paths.app)]
     if "claude" not in state.agents:
@@ -289,21 +308,19 @@ def _write_settings(paths: Paths, state: State) -> None:
 
 # --- commands as the Operator's user ---
 
-def _tool(agent: str) -> str:
-    return f"{HOME}/.local/bin/{agent}"
-
-
 def _look(sys: System, agent: str, argv: list[str], *, private: bool = False) -> Result:
-    return sys.run(["sudo", "-n", "-u", USER, "-H", _tool(agent), *argv], cwd=_ANYWHERE, private=private)
+    sys.approve("The installer has to check whether the Operator's Claude or Codex is installed, signed in and safely "
+                f"sandboxed. These commands only read, as the Operator's user, {USER}, not as root:", LOOK_UPS)
+    return sys.run_approved(_look_up(agent, argv), cwd=_ANYWHERE, private=private)
 
 
 def _is_installed(sys: System, agent: str) -> bool:
-    return _look(sys, agent, ["--version"]).code == 0
+    return _look(sys, agent, _VERSION).code == 0
 
 
 def _codex_version(sys: System) -> str:
     """The version the Operator has, or nothing."""
-    shown = _look(sys, "codex", ["--version"])
+    shown = _look(sys, "codex", _VERSION)
     found = re.search(r"\d+\.\d+\.\d+\S*", shown.out)
     return found[0] if found and shown.code == 0 else ""
 
@@ -382,10 +399,9 @@ def _readable(sys: System, files: list[str]) -> list[str]:
 
 # --- Codex's sandbox ---
 
-def _test_codex_sandbox(sys: System, paths: Paths, state: State) -> None:
+def _test_codex_sandbox(sys: System, state: State) -> None:
     sys.say("Testing the sandbox that Codex runs its commands in.")
-    closed = f'permissions.harness.filesystem={{"{paths.operator_files}"="deny"}}'
-    tested = _look(sys, "codex", ["sandbox", *_READ_ONLY, "-c", closed, "--", "/usr/bin/true"])
+    tested = _look(sys, "codex", _SANDBOX_TEST)
     _unskip(state, SANDBOX)
     if tested.code == 0:
         return

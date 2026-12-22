@@ -41,6 +41,7 @@ class System:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
         self._hidden: set[str] = set()
+        self._approved: set[tuple[str, ...]] = set()
 
     # --- commands ---
 
@@ -84,6 +85,25 @@ class System:
         if attach:
             return Result(self.attach(command, cwd=cwd), "", "")
         result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
+        _stop_if_interrupted(result.code)
+        return result
+
+    def approve(self, why: str, commands: list[list[str]]) -> None:
+        """Shows why and every one of the commands, and asks once for all. The yes holds for these exact
+        commands as long as this program runs: run_approved then runs them without a question."""
+        if all(tuple(command) in self._approved for command in commands):
+            return
+        self.say(why)
+        for command in commands:
+            self.say(f"    {shlex.join(command)}")
+        if not self.yes("Allow these commands?", default=False):
+            raise Declined(self.mask("; ".join(shlex.join(command) for command in commands)))
+        self._approved.update(tuple(command) for command in commands)
+
+    def run_approved(self, argv: list[str], *, cwd: str | None = None, private: bool = False) -> Result:
+        if tuple(argv) not in self._approved:
+            raise RuntimeError(f"This command was not approved: {self.mask(shlex.join(argv))}")
+        result = self.run(argv, cwd=cwd, private=private)
         _stop_if_interrupted(result.code)
         return result
 

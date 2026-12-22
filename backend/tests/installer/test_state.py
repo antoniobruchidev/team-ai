@@ -71,8 +71,8 @@ def test_keys_of_a_newer_version_are_kept(tmp_path):
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"\xff", b'{"agents": "claude"}', b'{"serve_port": "443"}',
-                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"restart_needed": 0}', b'{"skipped": [1]}',
-                                     b'{"phone": "maybe"}'])
+                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"restart_needed": 0}',
+                                     b'{"skipped": [1]}', b'{"phone": "maybe"}'])
 def test_an_unreadable_record_is_named(tmp_path, content):
     paths = made_paths(tmp_path)
     paths.config.mkdir(parents=True)

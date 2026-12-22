@@ -63,6 +63,40 @@ def test_sudo_cannot_send_input_to_an_attached_command():
         FakeSystem(["y"]).sudo("why", ["x"], attach=True, input="text")
 
 
+LOOK_UPS = [["sudo", "-n", "x", "a b"], ["sudo", "-n", "y"]]
+
+
+def test_one_question_shows_and_covers_several_commands():
+    system = FakeSystem(["y"])
+    system.approve("To look.", LOOK_UPS)
+    shown = system.output.getvalue()
+    assert shown.index("To look.") < shown.index("sudo -n x 'a b'") < shown.index("sudo -n y") < shown.index("[y/N]")
+    assert system.calls == []
+    system.approve("To look.", LOOK_UPS)  # it is remembered: there is no other answer to read
+    for command in LOOK_UPS:
+        assert system.run_approved(command).code == 0
+    assert system.calls == ["sudo -n x a b", "sudo -n y"] and system.output.getvalue() == shown
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_a_no_approves_nothing(answer):
+    system = FakeSystem([answer])
+    with pytest.raises(Declined):
+        system.approve("To look.", LOOK_UPS)
+    with pytest.raises(RuntimeError):
+        system.run_approved(LOOK_UPS[0])
+    assert system.calls == []
+
+
+def test_only_the_exact_command_is_approved():
+    system = FakeSystem(["y"])
+    system.approve("To look.", LOOK_UPS)
+    for command in (["sudo", "-n", "x"], ["sudo", "-n", "x", "a", "b"], ["sudo", "-n", "y", "z"]):
+        with pytest.raises(RuntimeError, match="not approved"):
+            system.run_approved(command)
+    assert system.calls == []
+
+
 def test_a_hidden_value_on_a_sudo_command_stays_out_of_the_log_and_the_error():
     system = FakeSystem(["y", "n"])
     system.hide("tok'en one")
