@@ -755,7 +755,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_replies.py` — Tests the reply service that sends Operator replies to Telegram and reports send failures. <!--hash:4fb8cddf-->
 - `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:686378d5-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
-- `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, without changing the system. <!--hash:900e0cd8-->
+- `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, without changing the system. <!--hash:c6afb6a5-->
 - `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:7609cbad-->
 - `test_step_mcp.py` — Tests that the agent-step MCP tools map to the right step API routes and refuse unsafe run ids. <!--hash:8923ac95-->
 - `test_step_wakes.py` — Tests that a waiting agent step wakes the Operator until it is answered or its run ends. <!--hash:7a28d684-->
@@ -1526,7 +1526,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `cloud-setup.sh` — Idempotent dependency installer for cloud sessions, setting up the backend virtualenv and frontend packages in the checkout. <!--hash:3dccb57f-->
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
-- `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:edbf9eac-->
+- `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:bc77406a-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `spike-codex-history.py` — Owner-run spike: counts item types of a Codex thread history; prints no text <!--hash:3560fa49-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->

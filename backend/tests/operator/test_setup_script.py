@@ -371,3 +371,121 @@ def test_the_operators_home_is_closed_to_the_owner_unless_the_flag_is_given():
 
 def test_the_flag_is_accepted_and_changes_no_sudo_rule():
     assert print_sudoers("--owner-reads-home") == print_sudoers()
+
+
+def test_codex_only_rule_has_no_claude(tmp_path):
+    out = print_sudoers("--no-claude", "--codex", str(fake_codex_npm(tmp_path)), root=tmp_path / "root")
+    first = out.splitlines()[0]
+    assert ".local/bin/claude" not in first
+    assert first.endswith("NOPASSWD: /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex")
+
+
+def test_no_claude_and_no_codex_is_refused(tmp_path):
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--no-claude"], capture_output=True, text=True,
+                       timeout=30, env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 2 and "--codex" in r.stderr
+
+
+def installed_copy(root: Path, name: str) -> None:
+    copy = root / "var/lib/harness-operator/.local/bin" / name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text("")
+
+
+def test_no_claude_keeps_the_rule_of_an_earlier_copy(tmp_path):
+    installed_copy(tmp_path, "claude")
+    out = print_sudoers("--no-claude", root=tmp_path)
+    assert out.splitlines()[0].endswith("NOPASSWD: /var/lib/harness-operator/.local/bin/claude, /usr/bin/kill")
+
+
+def run_tool_check(tmp_path: Path, *, owner_has_claude: bool = False, copies: tuple[str, ...] = (),
+                   no_claude: int = 0, codex_src: str = "") -> subprocess.CompletedProcess:
+    """Step 1b alone: which tools this run has, decided before anything is changed."""
+    owner_home = tmp_path / "owner"
+    (owner_home / ".local/bin").mkdir(parents=True, exist_ok=True)
+    if owner_has_claude:
+        (owner_home / ".local/bin/claude").write_text("")
+        (owner_home / ".local/bin/claude").chmod(0o755)
+    for name in copies:
+        installed_copy(tmp_path / "root", name)
+    script = tmp_path / "step1b.sh"
+    script.write_text("set -euo pipefail\n" + _block("has_claude_copy() {", "\n# Podman's rule")
+                      + "\n" + _block("# 1b.", "# 2.") + 'echo "NO_CLAUDE=$NO_CLAUDE"\n')
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                          env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path / "root"),
+                               "OP_HOME": "/var/lib/harness-operator", "OWNER_HOME": str(owner_home),
+                               "NO_CLAUDE": str(no_claude), "CODEX_SRC": codex_src})
+
+
+def test_an_owner_with_claude_code_gets_it_copied_as_before(tmp_path):
+    r = run_tool_check(tmp_path, owner_has_claude=True)
+    assert r.returncode == 0 and r.stdout == "NO_CLAUDE=0\n" and r.stderr == ""
+
+
+@pytest.mark.parametrize("have", [{"codex_src": "/x/codex"}, {"copies": ("codex",)}, {"copies": ("claude",)}])
+def test_without_claude_code_the_run_goes_on_and_says_so_in_one_line(tmp_path, have):
+    r = run_tool_check(tmp_path, **have)
+    assert r.returncode == 0, r.stderr
+    note, state = r.stdout.splitlines()
+    assert "no Claude Code at" in note and state == "NO_CLAUDE=1"
+
+
+def test_without_either_tool_the_run_is_refused(tmp_path):
+    r = run_tool_check(tmp_path)
+    assert r.returncode == 1 and "no Claude Code at" in r.stderr and "--codex" in r.stderr
+    r = run_tool_check(tmp_path, owner_has_claude=True, no_claude=1)
+    assert r.returncode == 2 and "--codex" in r.stderr
+
+
+def test_the_tools_are_checked_before_anything_is_changed():
+    text = SCRIPT.read_text()
+    assert text.index("# 1b.") < text.index('useradd --system --home-dir "$OP_HOME"')
+
+
+@pytest.mark.parametrize("no_claude", [0, 1])
+def test_claude_code_is_copied_only_when_wanted(tmp_path, no_claude):
+    # Step 3 with `install`, `ln` and `chown` replaced by functions that only log.
+    (tmp_path / "claude").write_text("")
+    (tmp_path / "claude").chmod(0o755)
+    script = tmp_path / "step3.sh"
+    script.write_text('set -euo pipefail\n'
+                      'install() { echo "install $*"; }\nln() { echo "ln $*"; }\nchown() { echo "chown $*"; }\n'
+                      + _block("# 3. A copy", "# 3b."))
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    (tmp_path / ".local/bin/claude").symlink_to(tmp_path / "claude")
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "OP_HOME": "/op", "OP_USER": "harness-operator",
+                            "OWNER_HOME": str(tmp_path), "NO_CLAUDE": str(no_claude)})
+    assert r.returncode == 0, r.stderr
+    assert "/op/.local/bin" in r.stdout  # OpenCode and Codex are copied there too
+    assert ("claude" in r.stdout) is (no_claude == 0)
+
+
+def run_closing_text(tmp_path: Path, claude: bool, codex: bool) -> str:
+    script = tmp_path / "step10.sh"
+    script.write_text(f"set -euo pipefail\nwith_claude() {{ {str(claude).lower()}; }}\n"
+                      f"with_codex() {{ {str(codex).lower()}; }}\n" + SCRIPT.read_text()[SCRIPT.read_text().index("# 10."):])
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "WITH_PODMAN": "0", "REPO": "/repo", "OP_USER": "op",
+                            "OP_HOME": "/op", "OP_FILES": "/files", "REPOS": "/repos", "OWNER": "someone"})
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("claude,codex", [(True, True), (True, False), (False, True)])
+def test_the_closing_text_has_sign_in_lines_only_for_what_is_installed(tmp_path, claude, codex):
+    out = run_closing_text(tmp_path, claude, codex)
+    assert ("sudo -iu op /op/.local/bin/claude\nthen /login\n\n" in out) is claude
+    assert ("sudo -iu op /op/.local/bin/codex login --device-auth\n\n" in out) is codex
+    assert "HARNESS_OPERATOR_REPOS=/repos\n\n" in out and "\n\nThen restart the backend.\n" in out
+
+
+def test_codex_login_stays_closed_when_the_home_is_open():
+    text = SCRIPT.read_text()
+    step2 = _block("# 2.", "# 3. A copy")
+    for login in ("$OP_HOME/.claude/.credentials.json", "$OP_HOME/.codex/auth.json"):
+        assert f'chmod g-rwx "{login}"' in step2
+    checks = _block("# 8.", "# 9.")
+    assert 'for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do' in checks
+    assert 'if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then' in checks
+    assert text.index('test -r "$LOGIN"') < text.index("# 9.")

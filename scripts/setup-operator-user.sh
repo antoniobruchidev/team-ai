@@ -3,9 +3,12 @@
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #
-#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman]
-#   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH]   (no root, no changes)
+#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--no-claude]
+#   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH] [--no-claude]   (no root, no changes)
 #
+# The Operator needs Claude Code or Codex. Claude Code is copied from the owner's ~/.local/bin/claude.
+# --no-claude skips that copy (one an earlier run made stays, with its rule). With --codex, an owner
+# without Claude Code needs no flag: the run says so and goes on.
 # --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
 # as the operator, and keeps OpenCode's own variables through sudo for it (no provider key: it
 # reaches its provider through the key proxy, with a proxy token in its config). A re-run without
@@ -35,13 +38,14 @@ OWNER="${SUDO_USER:-}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENCODE_SRC=""
 CODEX_SRC=""
+NO_CLAUDE=0
 PRINT_SUDOERS=0
 WITH_PODMAN=0
 OWNER_READS_HOME=0
 PODMAN_WRAPPER=/usr/local/libexec/teamai-podman
 
 usage() {
-  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--owner-reads-home] | --print-sudoers" >&2; exit 2
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--owner-reads-home] [--no-claude] | --print-sudoers" >&2; exit 2
 }
 
 while [ $# -gt 0 ]; do
@@ -54,11 +58,21 @@ while [ $# -gt 0 ]; do
     --opencode) OPENCODE_SRC="$2"; shift 2 ;;
     --codex) CODEX_SRC="$2"; shift 2 ;;
     --podman) WITH_PODMAN=1; shift ;;
+    --no-claude) NO_CLAUDE=1; shift ;;
     --owner-reads-home) OWNER_READS_HOME=1; shift ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
     *) usage ;;
   esac
 done
+
+# Claude Code is in the rule when this run copies it, or when an earlier run did.
+has_claude_copy() {
+  [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/claude" ]
+}
+
+with_claude() {
+  [ "$NO_CLAUDE" -eq 0 ] || has_claude_copy
+}
 
 # OpenCode's rule is written when --opencode is given, or when an earlier run installed it: a
 # re-run without the flag (after a Claude Code update, say) must not drop it.
@@ -69,6 +83,13 @@ with_opencode() {
 # Codex's rule follows the same logic as OpenCode's.
 with_codex() {
   [ -n "$CODEX_SRC" ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/codex" ]
+}
+
+# --no-claude with no Claude Code copy and no Codex leaves the Operator nothing to run.
+require_a_tool() {
+  if ! with_claude && ! with_codex; then
+    echo "--no-claude leaves the Operator nothing to run: pass --codex PATH" >&2; exit 2
+  fi
 }
 
 # Podman's rule follows the same logic.
@@ -120,8 +141,9 @@ resolve_codex_vendor() {
 # own variables and its four XDG homes are kept; no provider key is, since OpenCode gets only its
 # proxy token (in its config).
 sudoers_text() {
-  local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill"
+  local upload_pack cmds="/usr/bin/kill"
   upload_pack="$(command -v git-upload-pack || echo /usr/bin/git-upload-pack)"
+  if with_claude; then cmds="$OP_HOME/.local/bin/claude, $cmds"; fi
   if with_opencode; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
@@ -138,6 +160,7 @@ sudoers_text() {
 if [ "$PRINT_SUDOERS" -eq 1 ]; then
   OWNER="${OWNER:-owner}"
   if [ -n "$CODEX_SRC" ]; then resolve_codex_vendor "$CODEX_SRC" >/dev/null || exit 1; fi
+  require_a_tool
   sudoers_text
   exit 0
 fi
@@ -150,6 +173,18 @@ if [ -z "$OWNER" ] || ! id "$OWNER" >/dev/null 2>&1; then
   echo "no owner: pass --owner USER" >&2; exit 1
 fi
 OWNER_HOME="$(getent passwd "$OWNER" | cut -d: -f6)"
+
+# 1b. Which tools there are, before anything is changed. Without Claude Code, Codex (given or
+#     installed) or a copy an earlier run made must do.
+OWNER_CLAUDE="$OWNER_HOME/.local/bin/claude"
+if [ "$NO_CLAUDE" -eq 0 ] && [ ! -x "$OWNER_CLAUDE" ]; then
+  if ! with_codex && ! has_claude_copy; then
+    echo "no Claude Code at $OWNER_CLAUDE (to set up Codex alone, pass --codex PATH)" >&2; exit 1
+  fi
+  echo "note: no Claude Code at $OWNER_CLAUDE: going on without copying it"
+  NO_CLAUDE=1
+fi
+require_a_tool
 
 # 2. The system user, with a private home (its Claude Code login and transcripts live there).
 #    700, not 750: the owner joins its group (step 6) and must still not read the home. The
@@ -169,16 +204,22 @@ if [ "$OWNER_READS_HOME" -eq 1 ] && [ -d "$OP_HOME/.claude/projects" ]; then
   chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
   chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
 fi
+if [ "$OWNER_READS_HOME" -eq 1 ]; then
+  chmod g-rwx "$OP_HOME/.codex/auth.json" 2>/dev/null || true
+fi
 
-# 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it).
-SRC="$(readlink -f "$OWNER_HOME/.local/bin/claude")"
-[ -x "$SRC" ] || { echo "no Claude Code at $OWNER_HOME/.local/bin/claude" >&2; exit 1; }
-VERSIONS="$OP_HOME/.local/share/claude/versions"
-install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local" "$OP_HOME/.local/bin" \
-  "$OP_HOME/.local/share" "$OP_HOME/.local/share/claude" "$VERSIONS"
-install -o "$OP_USER" -g "$OP_USER" -m 755 "$SRC" "$VERSIONS/$(basename "$SRC")"
-ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
-chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
+# 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it). The
+#    folder it goes in is made either way: OpenCode and Codex are copied there too.
+install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local" "$OP_HOME/.local/bin"
+if [ "$NO_CLAUDE" -eq 0 ]; then
+  SRC="$(readlink -f "$OWNER_HOME/.local/bin/claude")"
+  [ -x "$SRC" ] || { echo "no Claude Code at $OWNER_HOME/.local/bin/claude" >&2; exit 1; }
+  VERSIONS="$OP_HOME/.local/share/claude/versions"
+  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/share" "$OP_HOME/.local/share/claude" "$VERSIONS"
+  install -o "$OP_USER" -g "$OP_USER" -m 755 "$SRC" "$VERSIONS/$(basename "$SRC")"
+  ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
+  chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
+fi
 
 # 3b. Optional: a copy of OpenCode, next to the Claude Code one.
 if [ -n "$OPENCODE_SRC" ]; then
@@ -303,6 +344,11 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then
   if ! sudo -u "$OWNER" -g "$OP_USER" test -r "$OP_HOME"; then
     echo "$OWNER cannot read $OP_HOME" >&2; exit 1
   fi
+  for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do
+    if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then
+      echo "$OWNER can read $LOGIN" >&2; exit 1
+    fi
+  done
 elif sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then
   echo "$OWNER can enter $OP_HOME" >&2; exit 1
 fi
@@ -342,15 +388,25 @@ HARNESS_OPERATOR_DIR=$OP_FILES
 HARNESS_OPERATOR_PYTHON=$OP_HOME/mcp-venv/bin/python
 HARNESS_OPERATOR_REPOS=$REPOS
 
+DONE
+if with_claude; then
+  cat <<DONE
 Log the operator in to Claude Code once:
 
 sudo -iu $OP_USER $OP_HOME/.local/bin/claude
 then /login
 
+DONE
+fi
+if with_codex; then
+  cat <<DONE
 To use Codex (if installed with --codex), sign the operator in once, by device code:
 
 sudo -iu $OP_USER $OP_HOME/.local/bin/codex login --device-auth
 
+DONE
+fi
+cat <<DONE
 Then restart the backend.
 
 You ($OWNER) are now in the $OP_USER group: log out and back in, or run
