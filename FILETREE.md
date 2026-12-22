@@ -273,11 +273,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
-- `cli.py` — The teamai command (install, setup, open, status, uninstall) and the installer's steps in their order. <!--hash:c0f58358-->
+- `cli.py` — The teamai command (install, setup, open, status, uninstall) and the installer's steps in their order. <!--hash:527795ea-->
 - `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:d71a6ec4-->
 - `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:51b76409-->
-- `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:9268589f-->
+- `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:58936790-->
 - `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:3a93102c-->
+- `vpn.py` — The installer's phone step: gets and signs in Tailscale, serves TeamAI inside the tailnet (never Funnel) and writes its address. <!--hash:578ac17a-->
 
 ## backend/app/library/
 
@@ -674,14 +675,15 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/installer/
 
 - `__init__.py` — Empty package marker for the installer tests. <!--hash:e69de29b-->
-- `conftest.py` — Fixtures that keep the installer's tests off this computer: a made-up system, program folder and local TeamAI. <!--hash:62c06238-->
+- `conftest.py` — Fixtures that keep the installer's tests off this computer: a made-up system, program folder and local TeamAI. <!--hash:13f4a74b-->
 - `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list, and made-up paths. <!--hash:4fac12dd-->
-- `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:e4c35bc7-->
+- `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:21b36abd-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:d1376ffb-->
 - `test_service.py` — Tests the unit, private files, sandbox permissions, start and stop, health, owner API and the teamai command file. <!--hash:e43b8ab1-->
 - `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:fe075abe-->
 - `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:1c007560-->
 - `test_system.py` — Tests sudo consent, the questions, running commands, the masked log and the one-installer-at-a-time lock. <!--hash:b058ec7e-->
+- `test_vpn.py` — Tests the phone step on a made-up Tailscale: which port, asking first, Funnel, giving up and the address check. <!--hash:05b6b666-->
 
 ## backend/tests/library/
 

@@ -157,12 +157,18 @@ def _get_claude(sys: System, paths: Paths) -> None:
     if not sys.yes("Download and run it?", default=False):
         raise StepFailed("Claude cannot be connected without Claude Code. You can install it yourself, or choose "
                          "something else.")
-    with _download_folder(paths) as folder:
-        script = folder / "install-claude.sh"
-        _download(sys, CLAUDE_INSTALLER, script)
-        sys.attach(["bash", str(script)])
+    run_installer(sys, paths, CLAUDE_INSTALLER, "bash", "install-claude.sh")
     if not os.access(claude, os.X_OK):
         raise StepFailed(f"Claude Code's installer did not put it at {claude}. What it said is above.")
+
+
+def run_installer(sys: System, paths: Paths, address: str, shell: str, name: str) -> None:
+    """Downloads an official installer's script and runs it as the person, with the terminal. The caller
+    has named it and asked, and checks afterwards that it installed what it should."""
+    with _download_folder(paths) as folder:
+        script = folder / name
+        _download(sys, address, script)
+        sys.attach([shell, str(script)])
 
 
 def fetch_codex(sys: System, dest: Path, arch: str) -> Path:

@@ -133,7 +133,7 @@ def test_the_whole_install(paths, teamai, system_root):
                 paths.command.write_text(service.command_text(paths))
             return super().run(argv, **kwargs)
 
-    system = Computer([*["y"] * 3, "later"])
+    system = Computer([*["y"] * 3, "later", ""])  # the last: no phone
     assert cli.main(["install"], system, paths) == 0, system.output.getvalue()
     assert record_at_start == [""]
     state = State.load(paths)

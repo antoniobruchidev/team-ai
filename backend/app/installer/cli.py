@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import service, subscription
+from . import service, subscription, vpn
 from .service import COMMAND
 from .state import Paths, State, env_get
 from .system import Declined, StepFailed, System, hold_lock
@@ -55,6 +55,7 @@ STEPS: list[Step] = [
     Step("the teamai command", lambda c: service.command_ready(c.paths),
          lambda c: service.install_command(c.sys, c.paths)),
     Step("subscription", subscription.done, subscription.run),
+    Step("phone", vpn.done, vpn.run, needs_phone=True),
 ]
 
 # The names of the steps that `teamai setup` offers, once they are in STEPS.
