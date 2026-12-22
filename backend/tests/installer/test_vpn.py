@@ -417,7 +417,7 @@ def test_done(ctx, healthy):
     again = Ctx(Tailnet(config=web()), c.paths, c.state)
     assert vpn.done(again)
     c.state.skipped = ["phone"]
-    assert not vpn.done(again)
+    assert vpn.done(Ctx(Tailnet(installed=False), c.paths, c.state))  # given up
     c.state.skipped, c.state.phone = [], "no"
     assert not vpn.done(again)
     c.state.phone = "yes"
@@ -429,3 +429,19 @@ def test_the_step_is_registered_after_the_subscription():
     names = [step.name for step in cli.STEPS]
     assert names.index("phone") == names.index("subscription") + 1
     assert next(step for step in cli.STEPS if step.name == "phone").needs_phone
+
+
+def test_a_phone_that_was_given_up_is_not_asked_about_again(ctx, monkeypatch):
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name == "phone"])
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    c = ctx(Tailnet([""], installed=False))
+    assert cli.main(["install"], c.sys, c.paths) == 0
+    assert State.load(c.paths).skipped == ["phone"]
+    state = State.load(c.paths)
+    state.finished = False  # as when a later step stopped
+    state.save()
+    resumed = Tailnet([], installed=False)
+    assert cli.main(["install"], resumed, c.paths) == 0
+    assert "Already done" not in resumed.output.getvalue() and "Left for later: phone" in resumed.output.getvalue()
+    again = Tailnet([], installed=False)
+    assert cli.main(["install"], again, c.paths) == 0 and again.calls == []

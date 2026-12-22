@@ -89,7 +89,7 @@ def _install(ctx: Ctx) -> int:
         if step.needs_phone and not _uses_phone(ctx):
             continue
         if step.needs_phone and step.name != "phone" and vpn.SKIPPED in ctx.state.skipped:
-            if not left_out:
+            if not left_out and not was_finished:
                 ctx.sys.say("Voice, the terminal password and pairing are left out, because this computer cannot be "
                             "reached from a phone yet.")
             left_out = True
@@ -98,7 +98,8 @@ def _install(ctx: Ctx) -> int:
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
         if step.done(ctx):
             if not was_finished:
-                ctx.sys.say(f"Already done: {step.name}.")
+                state = "Left for later" if step.name in ctx.state.skipped else "Already done"
+                ctx.sys.say(f"{state}: {step.name}.")
             continue
         _run(ctx, step)
         ran = True

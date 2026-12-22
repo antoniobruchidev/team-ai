@@ -26,6 +26,7 @@ SITE = "https://antoniobruchi.dev"
 PASSWORD, PAIRING, NOT_WANTED = "password", "pairing", "no-phone"  # the first two are in state.skipped
 HANDOFF = "HARNESS_SHELL_HANDOFF"
 CODE_S, POLL_S = 600.0, 2.0  # a pair code lasts 10 minutes
+SILENCE_S = 30.0  # how long TeamAI may not answer while a phone is waited for
 READ_S = 20.0  # for a browser to start and read the file
 PHONE_NAME = "My phone"
 NAME_MAX = 60  # TeamAI cuts a longer one
@@ -79,7 +80,7 @@ def password(ctx: "Ctx") -> None:
 # --- pairing ---
 
 def pairing_done(ctx: "Ctx") -> bool:
-    if PAIRING in ctx.state.skipped:
+    if PAIRING in ctx.state.skipped or ctx.state.paired:
         return True
     try:
         return any(device["status"] == "allowed" for device in _devices(ctx.paths).values())
@@ -106,14 +107,17 @@ def pair(ctx: "Ctx") -> None:
             f"ways to use TeamAI on it:\n  Android: get the app from the TeamAI page at {SITE}\n"
             "  iPhone: contact Antonio for an invitation to the app (TestFlight)\n"
             "  Without an app: the phone's browser")
-    try:
-        paired = sys.yes("Pair a phone now?", default=False) and _pair(sys, paths, address)
-    except StepFailed as problem:
-        sys.say(f"The phone was not paired: {problem}")
-        paired = False
-    if paired:
-        _unskip(ctx, PAIRING)
-        return
+    if sys.yes("Pair a phone now?", default=False):
+        try:
+            device = _pair(sys, paths, address)
+        except StepFailed as problem:
+            sys.say(f"The phone was not paired: {problem}")
+            device = None
+        if device:
+            ctx.state.paired = True
+            _unskip(ctx, PAIRING)
+            _name(sys, paths, device)
+            return
     _leave_pairing(ctx)
     sys.say("To pair a phone later, run: teamai setup")
 
@@ -123,10 +127,13 @@ def _leave_pairing(ctx: "Ctx") -> None:
         _skip(ctx, PAIRING)
 
 
-def _pair(sys: System, paths: Paths, address: str) -> bool:
-    """False when the person gives up."""
+def _pair(sys: System, paths: Paths, address: str) -> str | None:
+    """The id of the paired phone, or None when the person gives up."""
+    # Once, before the first code: a phone that came too late for it is there, waiting, when the next is made.
+    known = _devices(paths)
+    before = {key for key, device in known.items() if device["status"] == "allowed"}
+    told = set(known)  # those that are no news
     while True:
-        before = set(_devices(paths))
         made = service.owner_api(paths, "POST", "/api/devices/pair-code", {"base": address, "typed": True})
         link = made["url"]
         for secret in (link, made["code"], link.partition("token=")[2].partition("&")[0]):
@@ -137,30 +144,37 @@ def _pair(sys: System, paths: Paths, address: str) -> bool:
                 "once, for 10 minutes, and lets the phone in: keep it to yourself.\nWaiting for the phone. To stop "
                 "waiting, press Ctrl-C.")
         try:
-            device = _wait_for_phone(sys, paths, before)
+            device = _wait_for_phone(sys, paths, before, told)
             problem = "The code has expired: 10 minutes have passed."
         except KeyboardInterrupt:
             device, problem = None, "\nNo longer waiting."
         if device:
-            _name(sys, paths, device)
-            return True
+            return device
         sys.say(problem)
         if sys.choose("What now?", [("new", "Show a new code"), ("stop", "Go on without the phone")],
                       "stop") == "stop":
-            return False
+            return None
 
 
-def _wait_for_phone(sys: System, paths: Paths, before: set[str]) -> str | None:
-    """The id of a device that was not there before and is allowed, or None when the code has expired."""
-    end = time.monotonic() + CODE_S
-    told = False
+def _wait_for_phone(sys: System, paths: Paths, before: set[str], told: set[str]) -> str | None:
+    """The id of a device that is allowed and is not in `before`, or None when the code has expired. A new
+    one that is not allowed is explained once, and added to `told`."""
+    answered = time.monotonic()
+    end = answered + CODE_S
     while True:
-        new = {key: device["status"] for key, device in _devices(paths).items() if key not in before}
-        allowed = next((key for key, status in new.items() if status == "allowed"), None)
+        try:
+            devices = _devices(paths)
+            answered = time.monotonic()
+        except StepFailed:
+            if time.monotonic() - answered >= SILENCE_S:
+                raise
+            devices = {}
+        allowed = next((key for key, device in devices.items()
+                        if device["status"] == "allowed" and key not in before), None)
         if allowed:
             return allowed
-        if new and not told:
-            told = True
+        if set(devices) - told - before:
+            told |= set(devices)
             sys.say("A new device has reached TeamAI, but it is not allowed in: it did not use this code, or the code "
                     "was used already. If it is your phone, open TeamAI on this computer and press Allow in "
                     "Settings, under Devices.")
@@ -216,10 +230,19 @@ def open_signed_in(ctx: "Ctx") -> None:
     if made.code or not link:
         raise StepFailed("The sign-in link could not be made. To see why, look at: journalctl --user -u teamai")
     sys.hide(link)
-    if (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and _open_browser(sys, link):
+    desktop = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if desktop and _open_browser(sys, link):
         return
     sys.say("Open this link in a browser on this computer. It signs you in, so keep it to yourself:")
     sys.show(link)
+    if not desktop:
+        address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
+        if address and vpn.SKIPPED not in ctx.state.skipped:
+            sys.say(f"If you are connected to it over SSH, your own computer can use {address} once it is in the same "
+                    "Tailscale network. For a link that signs it in, run `teamai setup` and choose: Pair a phone")
+        else:
+            sys.say(f"If you are connected to it over SSH, run this on your own computer, leave it open, and open the "
+                    f"link there: ssh -L {service.PORT}:127.0.0.1:{service.PORT} <this computer>")
 
 
 def _check_running(sys: System) -> None:
@@ -239,7 +262,7 @@ def _open_browser(sys: System, link: str) -> bool:
         with tempfile.TemporaryDirectory(prefix=_FOLDER, dir=Path.home()) as folder:
             file = Path(folder) / "open.html"
             write_private(file, page)
-            sys.say("Opening TeamAI in your browser.")
+            sys.say(f"Opening TeamAI in your browser, and waiting {READ_S:.0f} seconds until it has read the link.")
             began = time.monotonic()
             if sys.launch(["xdg-open", str(file)], READ_S):
                 return False
@@ -299,4 +322,11 @@ def finish(ctx: "Ctx") -> None:
                  + (": only then does your account belong to the Operator's group." if state.agents else
                     ", so that all the new permissions apply."))
     sys.say("\n" + "\n".join(lines) + "\n")
-    open_signed_in(ctx)
+    state.finished = True  # all is set up: what the browser does changes nothing
+    state.save()
+    try:
+        open_signed_in(ctx)
+    except KeyboardInterrupt:
+        sys.say("\nNo longer waiting for the browser.")
+    except StepFailed as problem:
+        sys.say(str(problem))

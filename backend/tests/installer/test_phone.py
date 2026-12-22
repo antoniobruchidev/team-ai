@@ -1,8 +1,10 @@
 """The terminal password, pairing a phone, the browser and the summary. TeamAI is a made-up one."""
+import io
 import re
 from pathlib import Path
 
 import pytest
+import segno
 
 from app.installer import cli, phone
 from app.installer.cli import Ctx
@@ -126,8 +128,9 @@ def asked(teamai, path):
     return [body for method, at, _, body in teamai.requests if (method, at) == ("POST", path)]
 
 
-def test_pairing_waits_for_a_device_that_was_not_there(ctx, teamai, devices):
-    devices += [[device("old")], [device("old")], [device("old"), device("new")]]
+def test_pairing_waits_for_a_device_that_was_not_allowed_before(ctx, teamai, devices):
+    before = [device("old"), device("asleep", "pending")]
+    devices[:] = [before, before, before, [*before, device("new")]]
     c = ctx(Computer(["y", "Anna's phone"]))
     phone.pair(c)
     assert asked(teamai, "/api/devices/pair-code") == [{"base": ADDRESS, "typed": True}]
@@ -136,6 +139,37 @@ def test_pairing_waits_for_a_device_that_was_not_there(ctx, teamai, devices):
     log = c.sys.log.read_text()
     assert not any(secret in log for secret in (SECRET, CODE, *BLOCKS))
     assert State.load(c.paths).skipped == [] and phone.pairing_done(c)
+    assert "not allowed in" not in shown(c)  # the one that waited already is not news
+
+
+def test_the_phone_that_came_too_late_is_paired_by_the_new_code(ctx, teamai, devices, monkeypatch):
+    monkeypatch.setattr(phone, "CODE_S", 0.05)
+    codes = []
+    answer = teamai.answers["/api/devices/pair-code"]
+    teamai.answers["/api/devices/pair-code"] = lambda body: codes.append(1) or answer
+
+    def listed(body):  # late for the first code; the second one allows the same id
+        return [device("new", "allowed" if len(codes) > 1 else "pending")] if codes else []
+    teamai.answers["/api/devices"] = listed
+    c = ctx(Computer(["y", "new", ""]))
+    phone.pair(c)
+    assert asked(teamai, "/api/devices/new/rename") == [{"name": "My phone"}] and len(codes) == 2
+    assert shown(c).count("not allowed in") == 1
+
+
+def test_a_short_silence_does_not_end_the_waiting(ctx, teamai, devices):
+    devices += [None, None, [device("new")]]
+    c = ctx(Computer(["y", ""]))
+    phone.pair(c)
+    assert asked(teamai, "/api/devices/new/rename") == [{"name": "My phone"}]
+
+
+def test_a_long_silence_ends_the_waiting(ctx, teamai, devices, monkeypatch):
+    monkeypatch.setattr(phone, "SILENCE_S", 0.03)
+    devices += [None]
+    c = ctx(Computer(["y"]))
+    phone.pair(c)
+    assert State.load(c.paths).skipped == ["pairing"] and "was not paired" in shown(c)
 
 
 def test_the_suggested_name(ctx, teamai, devices):
@@ -152,8 +186,9 @@ def test_the_qr_code_needs_a_wide_terminal(ctx, devices, monkeypatch, columns, d
     phone.pair(c)
     assert ("█" in shown(c)) == drawn and PAIR in shown(c) and "█" not in c.sys.log.read_text()
     if drawn:
-        rows = re.findall(r"\x1b\[97;40m(.*?)\x1b\[0m", shown(c))
-        assert len({len(row) for row in rows}) == 1 and rows[0].strip("█") == ""
+        expected = io.StringIO()
+        segno.make(PAIR, error="l", micro=False).terminal(expected, compact=True)
+        assert re.findall(r"\x1b\[97;40m(.*?)\x1b\[0m", shown(c)) == expected.getvalue().splitlines()
 
 
 def test_a_code_that_expired(ctx, teamai, devices, monkeypatch):
@@ -174,8 +209,9 @@ def test_ctrl_c_ends_the_waiting_only(ctx, teamai, devices, monkeypatch):
 
 
 def test_a_device_that_is_not_allowed(ctx, teamai, devices):
-    waiting = [device("old"), device("new", "pending")]
-    devices += [waiting, waiting, [device("old"), device("new")]]
+    old = device("old", "denied")
+    waiting = [old, device("new", "pending")]
+    devices += [waiting, waiting, [old, device("new")]]
     c = ctx(Computer(["y", ""]))
     phone.pair(c)
     assert shown(c).count("Settings") == 1 and "Allow" in shown(c)
@@ -221,6 +257,7 @@ def test_the_browser_gets_a_private_file(ctx, monkeypatch, variable, tmp_path):
     phone.open_signed_in(c)
     (file, text, mode, folder_mode), = c.sys.opened
     assert (mode, folder_mode) == (0o600, 0o700)
+    assert "waiting" in shown(c).lower()
     assert LINK in text and "no-referrer" in text and 'http-equiv="refresh"' in text
     assert file.parent.parent == tmp_path / "home" and not file.parent.name.startswith(".")
     assert not file.parent.exists()
@@ -228,9 +265,11 @@ def test_the_browser_gets_a_private_file(ctx, monkeypatch, variable, tmp_path):
     assert LINK not in shown(c) and "owner-token-1" not in c.sys.log.read_text()
 
 
-def test_without_a_desktop_the_link_is_shown(ctx):
-    c = ctx(Computer())
+@pytest.mark.parametrize("recorded, tunnel", [({}, False), ({"skipped": ["phone"]}, True)])
+def test_without_a_desktop_the_link_is_shown(ctx, recorded, tunnel):
+    c = ctx(Computer(), **recorded)
     phone.open_signed_in(c)
+    assert ("ssh -L 7440:127.0.0.1:7440" in shown(c)) == tunnel and (ADDRESS in shown(c)) != tunnel
     assert c.sys.opened == [] and LINK in shown(c) and "owner-token-1" not in c.sys.log.read_text()
 
 
@@ -296,11 +335,44 @@ def test_the_summary_without_a_phone(ctx, recorded):
     assert "TeamAI on a phone" in shown(c).split("Not set up", 1)[1]
 
 
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), StepFailed("no link")])
+def test_the_install_is_finished_before_the_browser_opens(ctx, paths, phone_steps, monkeypatch, failure):
+    recorded = []
+
+    def stop(c):
+        recorded.append(State.load(paths).finished)
+        raise failure
+    monkeypatch.setattr(phone, "open_signed_in", stop)
+    c = ctx(Computer([]), phone="no")
+    assert cli.main(["install"], c.sys, paths) == 0
+    assert recorded == [True] and "run the same command again:\n" not in shown(c).split("Restart the computer")[1]
+    assert "teamai open" in shown(c)
+
+
 def test_no_success_is_claimed_when_teamai_does_not_run(ctx):
     c = ctx(Computer(running=False))
     with pytest.raises(StepFailed):
         phone.finish(c)
     assert "installed" not in shown(c)
+
+
+# --- the record ---
+
+def test_a_later_success_clears_what_was_skipped(ctx, teamai, devices):
+    devices += [[device("new")]]
+    c = ctx(Computer(["y", "y", ""]), skipped=["password", "pairing", "sandbox"])
+    phone.password(c)
+    assert State.load(c.paths).skipped == ["pairing", "sandbox"]
+    c.state.restart_needed = False
+    phone.pair(c)
+    assert State.load(c.paths).skipped == ["sandbox"]
+
+
+def test_the_restart_is_recorded_before_the_setting_is_written(ctx, monkeypatch):
+    c, recorded = ctx(Computer(["y"])), []
+    monkeypatch.setattr(phone, "env_set", lambda *_: recorded.append(State.load(c.paths).restart_needed))
+    phone.password(c)
+    assert recorded == [True]
 
 
 # --- in the installer ---
@@ -324,6 +396,32 @@ def test_one_restart_after_the_password_and_before_pairing(ctx, paths, teamai, d
     assert cli.main(["install"], again, paths) == 0 and again.calls == []
 
 
+def test_a_paired_phone_that_was_removed_is_not_asked_for_again(ctx, paths, teamai, devices, phone_steps):
+    devices[:] = [[], [device("new")]]
+    c = ctx(Computer(["", "", "y", ""]))  # no voice, no password, a phone
+    devices.insert(0, [])
+    assert cli.main(["install"], c.sys, paths) == 0
+    assert asked(teamai, "/api/devices/new/rename")
+    devices[:] = [[]]
+    again = Computer([])
+    assert cli.main(["install"], again, paths) == 0 and again.calls == []
+    assert "Pair a phone now?" not in again.output.getvalue()
+
+
+def test_a_step_that_was_interrupted_runs_again(ctx, paths, teamai, devices, phone_steps, monkeypatch):
+    devices[:] = [[]]
+    c = ctx(Computer(["", "y"]))
+
+    def stop(argv, **kwargs):
+        raise KeyboardInterrupt
+    c.sys.attach = stop
+    assert cli.main(["install"], c.sys, paths) == 130
+    again = Computer(["", ""])  # no password, no pairing
+    assert cli.main(["install"], again, paths) == 0
+    assert "Set the terminal password now?" in again.output.getvalue()
+    assert "talk to the Operator by voice?" not in again.output.getvalue()
+
+
 def test_a_restart_that_was_put_off_skips_pairing(ctx, paths, teamai, devices, phone_steps):
     teamai.answers["/api/workflows"] = [{"name": "Night run", "run": "x", "operator": None}]
     c = ctx(Computer(["", "y", "n"]))
@@ -336,6 +434,9 @@ def test_without_phone_access_the_phone_steps_are_left_out(ctx, paths, teamai, d
     c = ctx(Computer([]), skipped=["phone"])
     assert cli.main(["install"], c.sys, paths) == 0
     assert shown(c).count("left out") == 1 and State.load(paths).finished
+    again = Computer([])
+    assert cli.main(["install"], again, paths) == 0
+    assert again.calls == [] and "left out" not in again.output.getvalue()
     assert teamai.requests and asked(teamai, "/api/devices/pair-code") == []
 
 

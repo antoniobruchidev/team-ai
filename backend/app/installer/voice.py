@@ -57,9 +57,13 @@ class _Problem(Exception):
 # --- the step ---
 
 def done(ctx: "Ctx") -> bool:
-    if SKIPPED in ctx.state.skipped:
-        return True  # `teamai setup` offers it again
-    return _configured(ctx.paths) and (ctx.state.voice != "local" or _health(_here())[0] is not None)
+    """Set up or declined: only `teamai setup` changes that. A service that is gone is told, not asked about."""
+    address = env_get(ctx.paths.app / ".env", URL)
+    if not address:
+        return SKIPPED in ctx.state.skipped
+    if _health(address)[0] is None:
+        ctx.sys.say(f"The voice service at {address} does not answer now, so voice does not work until it does.")
+    return True
 
 
 def _configured(paths: Paths) -> bool:
@@ -74,14 +78,19 @@ def run(ctx: "Ctx") -> None:
         if not sys.yes("Do you want to talk to the Operator by voice?", default=False) or not _set_up(ctx):
             _leave(ctx)
     except (_Problem, StepFailed, Declined, OSError) as problem:
-        _skip(ctx)
         reason = f"this was not allowed to run: {problem}" if isinstance(problem, Declined) else problem
+        if _configured(ctx.paths):
+            _unskip(ctx)
+            sys.say(f"Voice was not changed: {reason}\nThe earlier setting stays.")
+            return
+        _skip(ctx)
         sys.say(f"Voice is not set up: {reason}\nThe installer goes on without it. To try again later, run: "
                 f"teamai setup\n{WITHOUT}")
 
 
 def _leave(ctx: "Ctx") -> None:
     if _configured(ctx.paths):
+        _unskip(ctx)
         ctx.sys.say("Voice stays as it was.")
         return
     _skip(ctx)
@@ -91,6 +100,11 @@ def _leave(ctx: "Ctx") -> None:
 def _skip(ctx: "Ctx") -> None:
     if SKIPPED not in ctx.state.skipped:
         ctx.state.skipped.append(SKIPPED)
+    ctx.state.save()
+
+
+def _unskip(ctx: "Ctx") -> None:
+    ctx.state.skipped = [item for item in ctx.state.skipped if item != SKIPPED]
     ctx.state.save()
 
 
@@ -125,8 +139,7 @@ def _set_up(ctx: "Ctx") -> bool:
         _check_boot(sys)
     _save(ctx, address, token, slow)
     ctx.state.voice = "remote" if choice == "other" else "local"
-    ctx.state.skipped = [item for item in ctx.state.skipped if item != SKIPPED]
-    ctx.state.save()
+    _unskip(ctx)
     sys.say(f"Voice works: the test recording became text in {seconds:.0f} seconds.")
     if seconds * CLIPS_IN_LONGEST > min(service_limit, SLOW_LIMIT_S if slow else TEAMAI_LIMIT_S):
         sys.say("That is slow for this service's time limit, so long recordings may fail: the phone records up to 5 "
@@ -185,7 +198,8 @@ def _install(sys: System, paths: Paths) -> None:
     if _find("transcribe"):
         sys.say("transcribe is on this computer already, but does not answer. This installs it again and keeps its "
                 "settings.")
-    if (service.SYSTEM_ROOT / "dev/kfd").exists():
+    amd = (service.SYSTEM_ROOT / "dev/kfd").exists()
+    if amd:
         sys.say("This computer has AMD graphics. To use them, transcribe needs a file that you download by hand: the "
                 f"ROCm build of CTranslate2, from {AMD_BUILDS}\n"
                 "The easy choice is to go without: when it asks for the device, type: cpu\n"
@@ -204,8 +218,10 @@ def _install(sys: System, paths: Paths) -> None:
     program = _find("transcribe")
     if not program:
         raise _Problem("uv did not put transcribe in ~/.local/bin. What it said is above.")
-    sys.say("Now transcribe asks for the device, your language and the model, downloads the model and tests it. "
-            "Enter takes what it suggests. It then runs in the background.")
+    sys.say("Now transcribe asks for the device, your language and the model, downloads the model and tests it. It "
+            "then runs in the background.\n"
+            + ("Do not press Enter for the device: type cpu at the first question, unless you downloaded the file for "
+               "AMD graphics." if amd else "Enter takes what it suggests."))
     if sys.attach([program, "setup", "--service"], env=path):
         raise _Problem("transcribe's own setup did not finish. The reason is above.")
 

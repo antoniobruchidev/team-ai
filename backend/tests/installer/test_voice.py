@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from app.installer import subscription, voice
+from app.installer import cli, subscription, voice
 from app.installer.cli import Ctx
 from app.installer.state import State, env_get, env_set
 from app.installer.system import Result
@@ -106,6 +106,13 @@ class Computer(FakeSystem):
         super().__init__(answers, results)
         self.home, self.server, self.settings, self.tokens = home, server, settings, set(tokens)
         self.paths_given = []
+        self.secrets = []
+
+    def ask(self, question, *, secret=False):
+        answer = super().ask(question, secret=secret)
+        if secret:
+            self.secrets.append(answer)
+        return answer
 
     def run(self, argv, *, env=None, **kwargs):
         done = super().run(argv, env=env, **kwargs)
@@ -180,6 +187,34 @@ def test_a_running_service_is_offered_first(ctx, home, server):
     assert kind.startswith("multipart/form-data") and voice.CLIP.read_bytes() in body and b'name="file"' in body
 
 
+def test_a_running_service_that_still_loads_is_waited_for(ctx, home, server):
+    program(home, "transcribe")
+    configure(home, server.port)
+    loading = {"ok": True, "model": SMALL, "loaded": False}
+    server.health = [loading, loading, loading, {"ok": True, "model": SMALL, "loaded": True}]
+    c = ctx(Computer(["y", ""], home, server))
+    voice.run(c)
+    assert len(server.health) == 1 and "Waiting until the service" in shown(c)
+    assert State.load(c.paths).voice == "local"
+
+
+def test_a_later_success_clears_what_was_skipped(ctx, home, server):
+    program(home, "transcribe")
+    configure(home, server.port)
+    c = ctx(Computer(["y", ""], home, server), skipped=["voice", "sandbox"])
+    voice.run(c)
+    assert State.load(c.paths).skipped == ["sandbox"]
+
+
+def test_the_restart_is_recorded_before_the_settings_are_written(ctx, home, server, monkeypatch):
+    program(home, "transcribe")
+    configure(home, server.port)
+    c, recorded = ctx(Computer(["y", ""], home, server)), []
+    monkeypatch.setattr(voice, "env_set", lambda *_: recorded.append(State.load(c.paths).restart_needed))
+    voice.run(c)
+    assert recorded == [True]
+
+
 def test_an_earlier_token_is_revoked_first(ctx, home, server):
     program(home, "transcribe")
     configure(home, server.port)
@@ -205,6 +240,7 @@ def test_a_service_whose_program_is_elsewhere(ctx, home, server):
     c = ctx(Computer(["y", "", "wrong-token", "again", OLD], home, server))
     voice.run(c)
     assert setting(c, voice.TOKEN) == OLD and "transcribe token add teamai" in shown(c)
+    assert c.sys.secrets == ["wrong-token", OLD]
     assert "refuses this token" in shown(c)
     assert not {"wrong-token", OLD} & set(re.findall(r"[\w-]+", c.sys.log.read_text()))
 
@@ -234,7 +270,7 @@ def test_another_computers_service(ctx, home, server):
     voice.run(c)
     assert setting(c, voice.URL) == server.address and setting(c, voice.TOKEN) == OLD
     assert setting(c, voice.TIMEOUT) is None and State.load(c.paths).voice == "remote"
-    assert not any("transcribe" in call for call in c.sys.calls)
+    assert not any("transcribe" in call for call in c.sys.calls) and c.sys.secrets == [OLD]
     assert OLD not in c.sys.log.read_text() and OLD not in shown(c)
 
 
@@ -330,6 +366,22 @@ def test_amd_graphics(ctx, home, server, system_root):
     assert failed(c) and not any("tool install" in call for call in c.sys.calls)
 
 
+@pytest.mark.parametrize("amd", [True, False])
+def test_the_last_words_before_transcribes_questions(ctx, home, server, system_root, amd):
+    """Its own suggestion for AMD graphics leads to a question that takes nothing but a file."""
+    (system_root / "dev").mkdir()
+    if amd:
+        (system_root / "dev/kfd").touch()
+    program(home, "uv")
+    c = ctx(Computer(["y", "", "y"], home, server))
+    before = []
+    attach = c.sys.attach
+    c.sys.attach = lambda argv, **kwargs: before.append(shown(c)) or attach(argv, **kwargs)
+    voice.run(c)
+    last = before[-1].strip().splitlines()[-1]
+    assert ("type cpu at the first question" in last) == amd and ("Enter takes what it suggests" in last) != amd
+
+
 @pytest.mark.parametrize("answers, results, reason", [
     (["y", "", "y", "n"], {}, "uv was not installed"),
     (["y", "", "y", "y"], {"sh install-uv.sh": Result(1, "", "")}, "uv's installer"),
@@ -422,9 +474,27 @@ def test_declining_a_change_keeps_what_works(ctx, home, server):
     assert State.load(c.paths).skipped == [] and voice.done(c)
 
 
-def test_a_local_service_that_is_gone_is_not_done(ctx, home, server):
-    c = ctx(Computer([], home, server), voice="local")
+@pytest.mark.parametrize("answers", [["y", "", ""], ["y", "later"], [""]])
+def test_a_failed_change_keeps_what_works(ctx, home, server, answers):
+    server.clip = (500, {})
+    program(home, "transcribe")
+    configure(home, server.port)
+    c = ctx(Computer(answers, home, server), voice="local", skipped=["voice", "sandbox"])
+    env_set(c.paths.app / ".env", {voice.URL: server.address, voice.TOKEN: OLD})
+    voice.run(c)
+    assert State.load(c.paths).skipped == ["sandbox"] and setting(c, voice.TOKEN) == OLD
+    assert "stay" in shown(c) and voice.WITHOUT not in shown(c)
+    assert ("error 500" in shown(c)) == (len(answers) == 3)
+
+
+@pytest.mark.parametrize("kind", ["local", "remote"])
+def test_a_configured_service_that_is_gone_is_told_and_not_asked_about(ctx, home, server, monkeypatch, kind):
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name == "voice"])
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    c = ctx(Computer([], home, server), voice=kind)
     env_set(c.paths.app / ".env", {voice.URL: server.address})
-    assert not voice.done(c)
-    c.state.voice = "remote"
-    assert voice.done(c)
+    assert cli.main(["install"], c.sys, c.paths) == 0 and "does not answer" not in shown(c)
+    env_set(c.paths.app / ".env", {voice.URL: "http://127.0.0.1:1"})
+    again = Computer([], home, server)
+    assert cli.main(["install"], again, c.paths) == 0
+    assert again.output.getvalue().count("does not answer") == 1 and again.calls == []

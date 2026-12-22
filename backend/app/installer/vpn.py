@@ -39,8 +39,10 @@ class _GiveUp(Exception):
 
 def done(ctx: "Ctx") -> bool:
     state = ctx.state
+    if SKIPPED in state.skipped:
+        return True  # given up; `teamai setup` offers it again
     address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
-    if state.phone != "yes" or SKIPPED in state.skipped or not address or state.serve_port is None:
+    if state.phone != "yes" or not address or state.serve_port is None:
         return False
     if ctx.sys.run(["tailscale", "version"]).code == NOT_STARTED:
         return False
