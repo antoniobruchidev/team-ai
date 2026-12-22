@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 from app.deployer.remote.teamai_deploy import HELPER_VERSION
+from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK
 
 HELPER_PATH = Path(__file__).resolve().parent / "remote" / "teamai_deploy.py"
 DEPLOY_COMMAND = "/usr/local/lib/teamai/teamai-deploy"
@@ -70,51 +71,11 @@ if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; the
   exit 1
 fi
 
-# Let user services limit their own CPU, memory, IO and process count (cgroup delegation).
-install -d -m 0755 /etc/systemd/system/user@.service.d
-cat > /etc/systemd/system/user@.service.d/teamai-delegate.conf <<'EOF'
-[Service]
-Delegate=cpu cpuset io memory pids
-EOF
-systemctl daemon-reload
-
+{delegate_block}
 # Keep team-ai's services running when nobody is logged in.
 loginctl enable-linger team-ai
 
-# Ubuntu 24.04 and newer restrict unprivileged user namespaces; allow them for bwrap and for
-# pasta, its network helper, only.
-if [ "$ID" = ubuntu ] && dpkg --compare-versions "$VERSION_ID" ge 24.04; then
-  cat > /etc/apparmor.d/teamai-bwrap <<'EOF'
-abi <abi/4.0>,
-include <tunables/global>
-
-profile teamai-bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-
-  include if exists <local/teamai-bwrap>
-}
-EOF
-  apparmor_parser -r /etc/apparmor.d/teamai-bwrap
-  # A passt that ships its own pasta profile keeps it: two profiles for one binary conflict.
-  other_pasta=
-  for f in /etc/apparmor.d/*; do
-    [ "$f" = /etc/apparmor.d/teamai-pasta ] || [ ! -f "$f" ] || ! grep -q /usr/bin/pasta "$f" || other_pasta=$f
-  done
-  if [ -z "$other_pasta" ]; then
-    cat > /etc/apparmor.d/teamai-pasta <<'EOF'
-abi <abi/4.0>,
-include <tunables/global>
-
-profile teamai-pasta /usr/bin/pasta{,.avx2} flags=(unconfined) {
-  userns,
-
-  include if exists <local/teamai-pasta>
-}
-EOF
-    apparmor_parser -r /etc/apparmor.d/teamai-pasta
-  fi
-fi
-
+{apparmor_block}
 # The deploy command, root-owned so team-ai cannot change it.
 install -d -o root -g root -m 0755 /usr/local/lib/teamai
 helper_tmp=$(mktemp /usr/local/lib/teamai/.teamai-deploy.XXXXXX)
@@ -206,7 +167,9 @@ def setup_script(public_key: str, *, local_owner: str | None = None) -> str:
         raise ValueError("local_owner must be a plain user name")
     # Plain replace, not str.format: the embedded helper holds braces of its own.
     common = (
-        _COMMON.replace("{delimiter}", HELPER_DELIMITER)
+        _COMMON.replace("{delegate_block}", DELEGATE_BLOCK)
+        .replace("{apparmor_block}", APPARMOR_BLOCK)
+        .replace("{delimiter}", HELPER_DELIMITER)
         .replace("{deploy}", DEPLOY_COMMAND)
         .replace("{helper}", _helper_text())
     )

@@ -6,6 +6,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

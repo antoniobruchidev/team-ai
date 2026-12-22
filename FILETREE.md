@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:60ff1298-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:23800550-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -156,6 +156,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
+- `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:176eea07-->
 - `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:cbf076c5-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
@@ -242,7 +243,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `proposals.py` — Turns deploy, update, settings and remove requests into owner-approved proposals before the Deployer runs them. <!--hash:961b3a52-->
 - `servers.py` — Registry and setup wizard for deploy servers: scan, host-key confirmation, connection tests and transport for connected ones. <!--hash:a86ef2ef-->
 - `settings.py` — Stores the Deployer's own settings, whether the package listener is on and its port, and per-deployment webhook secrets. <!--hash:687d4656-->
-- `setup.py` — Generates the root setup script a deploy host runs once to create the team-ai user and install the deploy command. <!--hash:362cbdce-->
+- `setup.py` — Generates the root setup script a deploy host runs once to create the team-ai user and install the deploy command. <!--hash:c524e99f-->
 - `transport.py` — SSH and local-sudo transport that runs the deploy command's verbs with pinned host keys and no shell. <!--hash:33f03750-->
 
 ## backend/app/deployer/remote/
@@ -619,7 +620,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_listener.py` — Tests the deployer's optional signed listener on a second port, its two routes and key rotation grace. <!--hash:25314fec-->
 - `test_ops.py` — Tests deployer operations against a fake host: verb order, deployment steps, retries and single wake-ups. <!--hash:ead2f56b-->
 - `test_package_settings.py` — Tests the settings.json a deploy writes for a package, including services and folders when named. <!--hash:8f86b292-->
-- `test_setup.py` — Tests the generated host setup script for correctness and restricted keys, without running it as root. <!--hash:ebf54b40-->
+- `test_setup.py` — Tests the generated host setup script for correctness and restricted keys, without running it as root. <!--hash:6dcf1346-->
 - `test_store.py` — Tests the deployer's stored servers, deployments and settings files, including corrupt-file handling. <!--hash:0c02e29c-->
 - `test_teamai_deploy.py` — Tests the host-side deploy command run as a child process, covering verbs, slugs and archive install safety. <!--hash:aa6930fb-->
 - `test_transport.py` — Tests the SSH transport helpers using fake binaries: error parsing, key creation and known-hosts handling. <!--hash:1bb59044-->
