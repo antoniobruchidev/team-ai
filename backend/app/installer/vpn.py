@@ -4,10 +4,12 @@ person's own tailnet with `tailscale serve`, and writing the address to .env.
 Funnel, which would put TeamAI on the internet, is never turned on, and no serve entry of another
 program is replaced. The step is one that the person may give up: the install then goes on."""
 import http.client
+import ipaddress
 import json
 import time
 import urllib.request
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from . import service, subscription
 from .state import env_get, env_set
@@ -54,6 +56,7 @@ def run(ctx: "Ctx") -> None:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
     sys.say("To reach TeamAI from your phone, this computer and the phone join a private network of your own with "
             "Tailscale, a VPN. TeamAI is not put on the internet.")
+    port = None  # the one TeamAI is served on, once it is
     try:
         _get_tailscale(sys, paths)
         name = _connect(sys)
@@ -66,6 +69,9 @@ def run(ctx: "Ctx") -> None:
         if SKIPPED not in state.skipped:
             state.skipped.append(SKIPPED)
         state.save()
+        if port is not None:
+            why = (f"{why}\nTeamAI is still served inside your Tailscale network. To turn that off, run: "
+                   f"sudo tailscale serve --https={port} off")
         sys.say(f"{why}\nThe installer goes on without the phone. To finish it later, run: teamai setup")
         return
     state.skipped = [item for item in state.skipped if item != SKIPPED]
@@ -129,22 +135,19 @@ def _again(sys: System, problem: str, default: str = "stop") -> None:
 
 # --- serving ---
 
-def serve_port(config: dict, dns_name: str) -> tuple[int, bool] | None:
-    """The port to use, from `tailscale serve status --json`, and whether it serves TeamAI already.
-    None when another program has both."""
-    foreground = _layers(config)[1:]
-    free = None
-    for port in PORTS:
-        if any(_uses(layer, port) for layer in foreground):
-            continue  # it ends with the terminal that runs it, and it is not ours to change
-        if not _uses(config, port):
-            free = free or port
-            continue
-        handlers = (config.get("Web") or {}).get(f"{dns_name}:{port}", {}).get("Handlers") or {}
-        https = (config.get("TCP") or {}).get(str(port), {}).get("HTTPS")
-        if https and str(handlers.get("/", {}).get("Proxy", "")).rstrip("/") in _PROXIES:
+def serve_port(config: dict, dns_name: str, listening: set[int] = frozenset()) -> tuple[int, bool] | None:
+    """The port to use, from `tailscale serve status --json` and the ports that programs listen on, and
+    whether it serves TeamAI already under this name. None when both ports belong to others."""
+    foreground = _layers(config)[1:]  # it ends with the terminal that runs it, and it is not ours to change
+    ports = [port for port in PORTS if not any(_uses(layer, port) for layer in foreground)]
+    for port in ports:
+        if _serves_us(config, f"{dns_name}:{port}", port):
             return port, True
-    return None if free is None else (free, False)
+    for port in ports:  # ours from before the computer was renamed
+        if _only_ours(config, port):
+            return port, False
+    # tailscale serve would take a listening program's port over on the tailnet's address.
+    return next(((port, False) for port in ports if not _uses(config, port) and port not in listening), None)
 
 
 def _layers(config: dict) -> list[dict]:
@@ -154,6 +157,22 @@ def _layers(config: dict) -> list[dict]:
 
 def _uses(layer: dict, port: int) -> bool:
     return str(port) in (layer.get("TCP") or {}) or any(key.endswith(f":{port}") for key in layer.get("Web") or {})
+
+
+def _handlers(layer: dict, key: str) -> dict:
+    return (layer.get("Web") or {}).get(key, {}).get("Handlers") or {}
+
+
+def _serves_us(config: dict, key: str, port: int) -> bool:
+    """Whether the root of `key`, a name and port, is TeamAI over HTTPS."""
+    https = (config.get("TCP") or {}).get(str(port), {}).get("HTTPS")
+    return bool(https) and str(_handlers(config, key).get("/", {}).get("Proxy", "")).rstrip("/") in _PROXIES
+
+
+def _only_ours(config: dict, port: int) -> bool:
+    """Whether the port serves TeamAI and nothing else, under whatever name."""
+    keys = [key for key in config.get("Web") or {} if key.endswith(f":{port}")]
+    return bool(keys) and all(set(_handlers(config, key)) == {"/"} and _serves_us(config, key, port) for key in keys)
 
 
 def _funneled(config: dict, port: int | None) -> int | None:
@@ -168,10 +187,30 @@ def _funneled(config: dict, port: int | None) -> int | None:
 
 
 def _leads_to_us(layer: dict, key: str, port: int) -> bool:
-    handlers = (layer.get("Web") or {}).get(key, {}).get("Handlers") or {}
     forward = (layer.get("TCP") or {}).get(str(port), {}).get("TCPForward")
-    return (any(str(handler.get("Proxy", "")).rstrip("/") in _PROXIES for handler in handlers.values())
-            or forward in {proxy.removeprefix("http://") for proxy in _PROXIES})
+    targets = [forward, *(handler.get("Proxy") for handler in _handlers(layer, key).values())]
+    return any(_is_teamai(str(target)) for target in targets if target)
+
+
+def _is_teamai(address: str) -> bool:
+    """Whether a proxy's URL, or a forward's host and port, is TeamAI's port on this computer, by any
+    name of the loopback and whatever the path."""
+    try:
+        target = urlsplit(address if "//" in address else f"//{address}")
+        host = target.hostname or ""
+        return target.port == service.PORT and (host == "localhost" or ipaddress.ip_address(host).is_loopback)
+    except ValueError:  # another name, or no port
+        return False
+
+
+def _listening(sys: System) -> set[int]:
+    """The ports that programs on this computer listen on."""
+    shown = sys.run(["ss", "-ltnH"])
+    if shown.code:
+        raise _GiveUp("Which ports are in use on this computer could not be read, so nothing was served: "
+                      f"{shown.err.strip() or shown.out.strip() or f'error {shown.code}'}")
+    addresses = (fields[3] for line in shown.out.splitlines() if len(fields := line.split()) > 3)
+    return {int(port) for address in addresses if (port := address.rsplit(":", 1)[-1]).isdigit()}
 
 
 def _serve(sys: System, name: str) -> int:
@@ -183,17 +222,21 @@ def _serve(sys: System, name: str) -> int:
             sys.say(f"What Tailscale serves could not be read, so nothing was changed: {problem}")
             _again(sys, "What Tailscale serves is not known.")
             continue
-        found = serve_port(config, name)
+        listening = _listening(sys)
+        found = serve_port(config, name, listening)
         public = _funneled(config, found[0] if found else None)
         if public is not None:
             raise StepFailed(f"Tailscale Funnel is on for port {public}, so TeamAI would be reachable from the "
                              f"internet. To turn it off, run: sudo tailscale funnel --https={public} off")
         if found is None:
-            raise _GiveUp(f"Tailscale already serves other programs on ports {PORTS[0]} and {PORTS[1]}, which are "
-                          "left alone. Free one of them first.")
+            raise _GiveUp(f"Other programs already use ports {PORTS[0]} and {PORTS[1]}, and they are left alone. "
+                          "Free one of them first.")
         port, ours = found
         if ours:
             return port
+        if not ran and port != PORTS[0] and PORTS[0] in listening and not _uses(config, PORTS[0]):
+            sys.say(f"Another program on this computer listens on port {PORTS[0]}, so it is left alone and TeamAI "
+                    f"gets port {port}.")
         if ran:
             sys.say("TeamAI is not served yet. What Tailscale said is above.")
             _again(sys, "TeamAI is not served over Tailscale.")

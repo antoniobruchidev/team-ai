@@ -47,7 +47,12 @@ OTHER = "http://127.0.0.1:3000"
     (web(7443), (7443, True)),
     (both(web(proxy=OTHER), web(7443)), (7443, True)),
     (both(web(proxy=OTHER), web(7443, OTHER)), None),
-    (web(name="old.example.ts.net"), (7443, False)),
+    (web(name="old.example.ts.net"), (443, False)),
+    (web(7443, name="old.example.ts.net"), (7443, False)),
+    (both(web(name="old.example.ts.net"), web(7443)), (7443, True)),
+    (both(web(name="old.example.ts.net"), web(proxy=OTHER)), (7443, False)),
+    ({"TCP": {"443": {"HTTPS": True}}, "Web": {"old.example.ts.net:443": {"Handlers": {
+        "/": {"Proxy": OURS}, "/files": {"Path": "/srv"}}}}}, (7443, False)),
     ({"Foreground": {"abc": web()}}, (7443, False)),
     ({"Services": {"svc:x": web()}, "Other": 1, "TCP": None, "Web": None}, (443, False)),
 ])
@@ -55,19 +60,37 @@ def test_serve_port(config, expected):
     assert vpn.serve_port(config, NAME) == expected
 
 
+@pytest.mark.parametrize("config, listening, expected", [
+    ({}, {443}, (7443, False)),
+    ({}, {443, 7443}, None),
+    (web(), {443}, (443, True)),
+    (web(name="old.example.ts.net"), {443}, (443, False)),
+    (web(proxy=OTHER), {7443}, None),
+])
+def test_serve_port_with_programs_listening(config, listening, expected):
+    assert vpn.serve_port(config, NAME, listening) == expected
+
+
 # --- the step ---
 
 class Tailnet(ServiceSystem):
     """A computer with Tailscale. `state` is its BackendState, `config` what it serves. `up` and `serve`
-    say whether those commands work."""
+    say whether those commands work, `listening` the ports that other programs listen on."""
 
     def __init__(self, answers=None, results=None, *, state="Running", name=NAME + ".", config=None,
-                 installed=True, up=True, serve=True):
+                 installed=True, up=True, serve=True, listening=()):
         super().__init__(answers, results, running=True)
         self.state, self.name, self.config = state, name, config or {}
         self.installed, self.up, self.serve = installed, up, serve
+        self.listening = listening
 
     def run(self, argv, **kwargs) -> Result:
+        if argv == ["ss", "-ltnH"]:
+            if "ss" in self.results:
+                return self.results["ss"]
+            served = [f"100.64.0.1:{port}" for port in self.config.get("TCP") or {}]  # tailscaled's own
+            local = [*(f"0.0.0.0:{port}" for port in self.listening), *served, "[::1]:631"]
+            return Result(0, "".join(f"LISTEN 0 4096 {address} 0.0.0.0:*\n" for address in local), "")
         done = super().run(argv, **kwargs)
         command = self.calls[-1] if self.calls else ""
         if done != Result(0, "", ""):
@@ -147,6 +170,33 @@ def test_port_7443_when_443_is_taken(ctx, healthy):
     assert c.sys.config["Web"][f"{NAME}:443"] == web(proxy=OTHER)["Web"][f"{NAME}:443"]
 
 
+def test_a_web_server_on_443_is_not_taken_over(ctx, healthy):
+    c = ctx(Tailnet(["y"], listening=[443]))
+    vpn.run(c)
+    assert SERVE not in c.sys.calls and url(c) == f"{ADDRESS}:7443"
+    assert "Another program on this computer listens on port 443" in c.sys.output.getvalue()
+
+
+def test_web_servers_on_both_ports(ctx, healthy):
+    c = ctx(Tailnet(listening=[443, 7443]))
+    vpn.run(c)
+    assert not any(call.startswith("sudo") for call in c.sys.calls)
+    assert State.load(c.paths).skipped == ["phone"]
+
+
+def test_listeners_that_cannot_be_read(ctx):
+    c = ctx(Tailnet(["y"], {"ss": Result(1, "", "ss: not found")}))
+    vpn.run(c)
+    assert not any(call.startswith("sudo") for call in c.sys.calls)
+    assert State.load(c.paths).skipped == ["phone"] and "ss: not found" in c.sys.output.getvalue()
+
+
+def test_a_renamed_computer_is_served_again_under_its_new_name(ctx, healthy):
+    c = ctx(Tailnet(["y"], config=web(name="old.example.ts.net")))
+    vpn.run(c)
+    assert SERVE in c.sys.calls and url(c) == ADDRESS
+
+
 def test_nothing_to_do_when_already_served(ctx, healthy):
     c = ctx(Tailnet(config=web()))
     env_set(c.paths.app / ".env", {"HARNESS_PUBLIC_URL": ADDRESS})
@@ -174,6 +224,19 @@ def test_funnel_stops_the_step(ctx, healthy, config):
     with pytest.raises(StepFailed, match="from the internet.*funnel --https=(8?443) off"):
         vpn.run(c)
     assert not any(call.startswith("sudo") for call in c.sys.calls) and url(c) is None
+
+
+@pytest.mark.parametrize("config", [
+    web(8443, f"{OURS}/some/path"),
+    web(8443, "http://[::1]:7440"),
+    web(8443, "http://127.0.1.1:7440/"),
+    web(8443, "https+insecure://LocalHost:7440"),
+    {"TCP": {"8443": {"TCPForward": "[::1]:7440"}}},
+])
+def test_funnel_to_teamai_by_any_local_address(ctx, healthy, config):
+    c = ctx(Tailnet(config={**config, "AllowFunnel": {f"{NAME}:8443": True}}))
+    with pytest.raises(StepFailed, match="funnel --https=8443 off"):
+        vpn.run(c)
 
 
 def test_funnel_for_another_program_is_left_alone(ctx, healthy):
@@ -313,6 +376,15 @@ def test_an_address_that_never_answers_is_not_written(ctx, healthy, monkeypatch)
     vpn.run(c)
     assert len(healthy) == 4 and url(c) is None and State.load(c.paths).skipped == ["phone"]
     assert State.load(c.paths).serve_port == 443 and "can take a minute" in c.sys.output.getvalue()
+    shown = c.sys.output.getvalue()
+    assert "still served inside your Tailscale network" in shown
+    assert "sudo tailscale serve --https=443 off" in shown
+
+
+def test_giving_up_before_anything_is_served_names_no_command_to_stop_it(ctx):
+    c = ctx(Tailnet([""]))
+    vpn.run(c)
+    assert "still served" not in c.sys.output.getvalue()
 
 
 def test_the_check_is_https_without_a_token_or_a_proxy(monkeypatch):
