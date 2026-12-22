@@ -82,7 +82,6 @@ SETUP = {
 # --- the commands ---
 
 def _install(ctx: Ctx) -> int:
-    uninstall.given_up(ctx.paths, ctx.state)
     if PROGRAM.resolve() == ctx.paths.next.resolve():
         if not ctx.paths.app.exists():
             raise StepFailed(f"There is no TeamAI in {ctx.paths.app} to upgrade.")
@@ -189,7 +188,6 @@ def _uses_phone(ctx: Ctx) -> bool:
 def _setup(ctx: Ctx) -> int:
     if not ctx.state.version:
         raise StepFailed(f"TeamAI is not fully installed yet. To go on, run: {COMMAND}")
-    uninstall.given_up(ctx.paths, ctx.state)
     steps = {step.name: step for step in STEPS if step.name in SETUP}
     if not steps:
         ctx.sys.say("There is nothing to set up in this version.")
@@ -270,7 +268,10 @@ def main(argv: list[str], sys: System | None = None, paths: Paths | None = None)
         if not interrupted and not state.path.exists() and (argv[0] != "install" or paths.config.exists()):
             raise StepFailed("There is no TeamAI from this installer in your account. One that was set up by "
                              "hand is left alone.")
-        return command.run(Ctx(sys, paths, state))
+        ctx = Ctx(sys, paths, state)
+        if command.locks and argv[0] != "uninstall":
+            uninstall.give_up(ctx)
+        return command.run(ctx)
     except KeyboardInterrupt:
         _tell(sys, f"\nStopped.{_how_to_go_on(argv[0])}")
         return 130

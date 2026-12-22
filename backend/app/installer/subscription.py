@@ -274,13 +274,12 @@ def _plain(member: tarfile.TarInfo) -> tarfile.TarInfo:
 def operator_setup(sys: System, paths: Paths, state: State) -> None:
     """Makes or updates the Operator's user with what `state` says, and asks only for the sudo command.
     Codex is downloaded when the Operator does not have this release's version; finding that out asks
-    for the look-ups, unless they were allowed already. What an uninstall that was cut off left of an
-    earlier user is deleted first, which is a question of its own. state.setup_pending stays until it succeeded."""
+    for the look-ups, unless they were allowed already. What is left of an earlier user is moved aside first,
+    which is a question of its own. state.setup_pending stays until it succeeded."""
     from . import cli, uninstall  # they load this module themselves
     state.setup_pending = True
     state.save()
-    uninstall.given_up(paths, state)
-    uninstall.clear_leftovers(sys, paths, state)
+    uninstall.make_room(sys, state)
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
               "--repo", str(paths.app)]
     copies = claude_program() if "claude" in state.agents else ""

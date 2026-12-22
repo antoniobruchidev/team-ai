@@ -175,6 +175,8 @@ An upgrade re-runs the Operator setup when that script, the Claude binary or the
 
 A later install finds the kept data and uses it. It also puts the Operator's repos, files and conversations back under the new Operator user, so conversations resume; the person signs in to Claude or Codex again **(my call)**.
 
+Folders of an earlier Operator whose user is gone are never deleted by an install or a setup, and by an uninstall only when an uninstall copied them just before or `delete` is typed: otherwise they are moved aside, whole, into `/var/lib/harness-operator.kept-<time>` and `/var/lib/harness.kept-<time>`, which only root can enter and nothing uses, and the uninstaller lists them **(my call)**.
+
 ## Safety
 
 - The installer keeps a private log (mode 600) of steps and errors at `~/.local/state/teamai/install.log`, without tokens, passwords or pairing links.

@@ -20,7 +20,7 @@ import yaml
 from app.installer import cli, phone, service, subscription, uninstall, upgrade
 from app.installer.cli import Ctx
 from app.installer.state import State, env_get
-from app.installer.system import Declined, Result, StepFailed, System
+from app.installer.system import Result, StepFailed, System
 
 from .fakes import ServiceSystem, made_paths
 from .test_upgrade import LIVE, PowerCut, moments, release  # noqa: F401 (a fixture)
@@ -28,7 +28,7 @@ from .test_upgrade import LIVE, PowerCut, moments, release  # noqa: F401 (a fixt
 BACKEND = Path(__file__).resolve().parents[2]
 USER = "harness-operator"
 AS_OPERATOR = f"sudo -u {USER} -H "
-REAL = {"cp", "git", "sync", "tar", "du", "sh", "chmod"}
+REAL = {"cp", "git", "tar", "du", "sh", "chmod"}
 UNPACK = str(BACKEND / "app/installer/unpack.py")
 SERVED = {"TCP": {"443": {"HTTPS": True}},
           "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7440"}}}}}
@@ -85,6 +85,9 @@ class Computer(ServiceSystem):
             if plain[-1] == "-delete":
                 self.empty(Path(plain[1]), {Path(plain[i + 1]) for i, word in enumerate(plain) if word == "-path"})
             return Result(0, "", "")
+        if name == "du" and argv[0] == "sudo" and argv[1] == "du":
+            assert all(".kept-" in word for word in argv[5:]), argv
+            return System.run(self, plain, **kwargs)
         if name in REAL:
             assert argv[0] != "sudo" or " ".join(argv).startswith((AS_OPERATOR, "sudo sudo -u ")), argv
             self.inside([word for word in plain[1:] if word != plain[2]] if name == "sh" else plain)
@@ -98,6 +101,21 @@ class Computer(ServiceSystem):
         elif name == "groupdel":
             assert USER not in (etc / "passwd").read_text()
             (etc / "group").write_text("root:x:0:\n")
+        elif name == "mkdir":
+            assert argv[:5] == ["sudo", "mkdir", "-m", "700", "--"]
+            self.inside(plain)
+            for word in plain[4:]:
+                Path(word).mkdir(0o700)
+        elif name == "mv":
+            assert argv[:4] == ["sudo", "mv", "-T", "--"] and len(argv) == 6
+            self.inside(plain)
+            source, target = map(Path, plain[3:])
+            assert not os.path.lexists(target) and not source.is_symlink()
+            assert not any(disk.is_relative_to(source) for disk in self.disks)
+            mode = source.stat().st_mode
+            source.chmod(0o700)  # root may move what is closed
+            os.rename(source, target)
+            target.chmod(stat.S_IMODE(mode))
         elif name in ("rm", "rmdir"):
             assert argv[0] == "sudo"
             self.inside(plain)
@@ -151,6 +169,8 @@ def paths(tmp_path):
 @pytest.fixture(autouse=True)
 def _here(monkeypatch):
     monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    monkeypatch.setattr(os, "fsync", lambda file: None)
+    monkeypatch.setattr(uninstall, "POLL_S", 0.001)
     monkeypatch.chdir(BACKEND)
     seconds = itertools.count(100000)  # so that no test waits for the next second to name an archive
     monkeypatch.setattr(uninstall.time, "strftime", lambda form: f"20260102-{next(seconds)}")
@@ -571,12 +591,13 @@ def test_a_stop_at_any_point_can_be_finished(ready, tmp_path, moments):  # noqa:
 def test_a_name_on_record_is_not_used_again(ready, monkeypatch):
     """The archives have the time in their names, which may be the same second, or go back."""
     times = iter(["20260101-000000", "20260101-000000", "20260101-000001", "20260101-000002"])
-    record(ready, archived=["20260101-000000.tar"], to_restore=["20260101-000000.tar"])  # cut before it had its name
+    record(ready, to_restore=["20260101-000000.tar"])  # its file is gone
     write(ready.data / "operator-archive/20260101-000001.tar.superseded", "earlier")
     monkeypatch.setattr(uninstall.time, "strftime", lambda form: next(times))
     box = Computer(ready)
     assert run(box) == 0, box.shown
-    assert [archive.name for archive in archives(ready)] == ["20260101-000002.tar"] == State.load(ready).to_restore
+    assert [archive.name for archive in archives(ready)] == ["20260101-000002.tar"]
+    assert State.load(ready).to_restore == ["20260101-000000.tar", "20260101-000002.tar"]
 
 
 def test_a_new_archive_leaves_an_earlier_one(ready):
@@ -594,16 +615,39 @@ def user_gone(paths) -> None:
     write(etc(paths, "passwd"), "root:x:0:0::/root:/bin/sh\n")
 
 
-def test_folders_of_a_user_that_was_removed_by_hand_are_not_deleted_unseen(ready):
+def kept(paths) -> list[Path]:
+    """What was moved aside, each in a folder of its own that only root can enter."""
+    assert all(stat.S_IMODE(folder.stat().st_mode) == 0o700 for folder in lib(paths).glob("*.kept-*"))
+    return sorted(lib(paths).glob("*.kept-*/*"))
+
+
+def standing(paths) -> dict:
+    """The Operator's two folders where they belong, each as it is."""
+    return {name: tree(lib(paths, name)) for name in ("harness", USER) if lib(paths, name).exists()}
+
+
+def allow(paths) -> tuple[str, ...]:
+    """The answers of an uninstall. What was moved aside earlier is measured first."""
+    return ("y", *ALL) if list(lib(paths).glob("*.kept-*")) else ALL
+
+
+def moved(paths) -> dict:
+    """The same of those that were moved aside, once each."""
+    assert len({folder.name for folder in kept(paths)}) == len(kept(paths))
+    return {folder.name: tree(folder) for folder in kept(paths)}
+
+
+def test_folders_of_a_user_that_was_removed_by_hand_are_moved_aside(ready):
     user_gone(ready)
-    before = tree(lib(ready))
+    before = standing(ready)
     box = Computer(ready)
     assert run(box) == 0, box.shown
-    assert tree(lib(ready)) == before and archives(ready) == []
+    assert moved(ready) == before and len(before) == 2 and archives(ready) == []
+    assert_removed(ready)
     asked, end = box.shown.split("Allow these commands?")
-    for said in (asked, end):
-        assert f"{lib(ready, USER)}" in said and f"{lib(ready, 'harness')}" in said and "no copy" in said
-    assert not ready.root.exists()
+    for folder in kept(ready):
+        assert str(folder.parent) in asked and str(folder.parent) in end
+    assert "no copy" in asked and "sign-ins" in end and ran(box, "sudo rm -rf") == []
 
 
 def test_with_delete_they_go(ready):
@@ -617,20 +661,94 @@ def test_with_delete_they_go(ready):
 def test_a_cut_between_the_user_and_its_folders_is_told_apart(ready):
     first = Computer(ready, results={"sudo rm -rf": Result(1, "", "cut")})
     assert run(first) == 1 and USER not in etc(ready, "passwd").read_text()
-    [name] = State.load(ready).archived
+    name = State.load(ready).archived
     assert (ready.data / "operator-archive" / name).exists()
     box = Computer(ready, running=False)
     assert run(box) == 0, box.shown
     assert_removed(ready)
-    assert len(archives(ready)) == 1
+    assert len(archives(ready)) == 1 and kept(ready) == []
+    assert str(ready.data / "operator-archive" / name) in box.shown.split("Remove TeamAI")[0]
 
 
 def test_an_archive_on_record_that_is_gone_does_not_count(ready):
     assert run(Computer(ready, results={"sudo rm -rf": Result(1, "", "cut")})) == 1
     archives(ready)[0].unlink()
-    before = tree(lib(ready))
+    before = standing(ready)
     assert run(Computer(ready, running=False)) == 0
-    assert tree(lib(ready)) == before
+    assert moved(ready) == before
+
+
+def test_an_earlier_copy_does_not_count_once_the_user_was_there_again(ready):
+    """Two uninstalls with the same user, the second one with `delete` and cut; and then one without."""
+    assert run(Computer(ready, results={"sudo userdel": Result(8, "", "busy")})) == 1
+    write(lib(ready, "harness/repos/tool/main.py"), "newer")
+    assert run(Computer(ready, ["y", "delete", "y"], running=False,
+                        results={"sudo rm -rf": Result(1, "", "cut")})) == 1
+    before = standing(ready)
+    assert run(Computer(ready, running=False)) == 0
+    assert moved(ready) == before
+
+
+@pytest.fixture
+def aside(ready):
+    """A TeamAI in use, with folders that were moved aside earlier."""
+    write(lib(ready, f"{USER}.kept-20260101-000000/{USER}/.claude/.credentials.json"), "LOGIN" * 1000)
+    write(lib(ready, "harness.kept-20260101-000000/harness/repos/x"), "x")
+    for folder in lib(ready).glob("*.kept-*"):
+        folder.chmod(0o700)
+    write(lib(ready, "harness.kept-mine/x"), "mine").parent.chmod(0o700)
+    write(lib(ready, "other.kept-20260101-000000/x"), "of another program").parent.chmod(0o700)
+    return [lib(ready, f"{name}.kept-20260101-000000") for name in (USER, "harness")]
+
+
+def test_folders_moved_aside_earlier_stay_and_are_named_as_secrets(ready, aside):
+    box = Computer(ready, ["y", *ALL])
+    assert run(box) == 0, box.shown
+    listed, end = box.shown.split("Remove TeamAI")[0], box.shown.split("TeamAI is removed")[1]
+    for folder in aside:
+        assert folder.exists() and str(folder) in end
+        [line] = [line for line in listed.splitlines() if line.startswith(f"  {folder} (")]
+        assert re.search(r"\(\d+\.\d KB\)", line) and "sign-ins" in line
+    assert "sign-ins" in end and "sudo rm -rf" in end and "kept-mine" not in box.shown
+
+
+def test_their_size_is_not_needed(ready, aside):
+    box = Computer(ready, ["n", *ALL])
+    assert run(box) == 0, box.shown
+    assert ran(box, "sudo du") == [] and all(str(folder) in box.shown for folder in aside)
+
+
+def test_with_delete_the_folders_moved_aside_go_too(ready, aside):
+    box = Computer(ready, ["y", "y", "delete", "y"])
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+    assert sorted(p.name for p in lib(ready).glob("*.kept-*")) == ["harness.kept-mine", "other.kept-20260101-000000"]
+    question = box.shown.rindex("Allow these commands?")
+    assert f"sudo rm -rf --one-file-system -- {aside[0]} {aside[1]}" in box.shown[:question]
+
+
+def test_a_link_with_such_a_name_is_left(ready, tmp_path):
+    write(tmp_path / "elsewhere/x", "x")
+    lib(ready, "harness.kept-20260101-000000").symlink_to(tmp_path / "elsewhere")
+    box = Computer(ready, ["y", "delete", "y"])
+    assert run(box) == 0, box.shown
+    assert (tmp_path / "elsewhere/x").exists() and "kept-2026" not in box.shown
+
+
+@pytest.mark.parametrize("disk", ["harness", "harness/repos", USER])
+def test_a_disk_that_cannot_be_moved_aside_stops_it(ready, tmp_path, monkeypatch, disk):
+    user_gone(ready)
+    place = lib(ready, disk)
+    monkeypatch.setattr(uninstall, "_mounts", lambda: [Path("/"), place])
+    before = everything(tmp_path)
+    box = Computer(ready, ["y", ""])
+    assert run(box) == 1
+    assert everything(tmp_path) == before and ran(box, "sudo", "systemctl") == []
+    assert str(place) in box.shown.split("type delete")[1] and "Nothing was changed" in box.shown
+    box = Computer(ready, ["y", "delete", "y"])
+    box.disks = [place]
+    assert run(box) == 0, box.shown
+    assert kept(ready) == [] and list(place.iterdir()) == []
 
 
 def test_empty_folders_without_the_operators_home_are_not_measured(ready):
@@ -960,22 +1078,6 @@ def test_a_repo_never_goes_back_to_an_older_commit(ready):
     assert not (repo / ".git/refs/heads/main").exists()
 
 
-@pytest.mark.parametrize("way", ["install", "setup"])
-def test_the_archive_of_an_uninstall_that_was_given_up_is_never_restored(ready, monkeypatch, way):
-    assert run(Computer(ready, results={"sudo userdel": Result(8, "", "busy")})) == 1
-    assert len(archives(ready)) == 1 and State.load(ready).setup_pending  # its sudo rule is gone
-    (lib(ready, "harness/repos/tool/main.py")).write_text("newer")
-    shutil.rmtree(lib(ready, "harness/operator/flow"))
-    if way == "install":
-        assert run(Computer(ready, answers=()), "install") == 0
-    else:
-        record(ready, agents=["claude"])  # Codex would be looked up
-        monkeypatch.setattr(subscription, "_run_setup", lambda sys, script: None)
-        subscription.operator_setup(Computer(ready, []), ready, State.load(ready))
-    assert archives(ready) == [] and len(archives(ready, "*.superseded")) == 1
-    assert State.load(ready).archived == [] and not lib(ready, "harness/operator/flow").exists()
-
-
 def make(archive: Path, *members) -> None:
     """(name, what is different, text)"""
     with tarfile.open(archive, "w") as tar:
@@ -1141,440 +1243,6 @@ def test_the_operators_setup_gives_them_back(gone, monkeypatch):
     state.agents = ["claude"]
     subscription.operator_setup(Computer(gone, ["y"]), gone, state)
     assert lib(gone, "harness/repos/tool/main.py").exists() and not state.setup_pending
-
-
-# --- installing again after an uninstall that was cut off ---
-
-@pytest.fixture
-def setup(ready, monkeypatch):
-    """Runs the Operator's setup with a script that, as the real one, cannot make a user whose group is there."""
-    record(ready, agents=["claude"])
-
-    def script(sys, argv):
-        script.runs += 1
-        if script.problem:
-            raise script.problem
-        sys.moment()
-        if USER not in etc(ready, "passwd").read_text():
-            assert USER not in etc(ready, "group").read_text()
-            assert State.load(ready).archived == []  # no archive is a copy of what the new user will have
-            new_user(ready)
-        sys.moment()
-        for name in (USER, "harness/repos", "harness/operator"):
-            lib(ready, name).mkdir(parents=True, exist_ok=True)
-        if script.late_problem:
-            raise script.late_problem
-        sys.moment()
-    script.runs, script.problem, script.late_problem = 0, None, None
-    monkeypatch.setattr(subscription, "_run_setup", script)
-
-    def run_it(box):
-        state = State.load(ready)
-        state.agents = ["claude"]
-        subscription.operator_setup(box, ready, state)
-    run_it.script = script
-    return run_it
-
-
-def new_user(paths) -> None:
-    write(etc(paths, "passwd"), f"root:x:0:0::/root:/bin/sh\n{USER}:x:991:991::/var/lib/{USER}:/bin/bash\n")
-    group_is(paths, service.account())
-
-
-def group_is(paths, members: str | None) -> None:
-    ours = "" if members is None else f"{USER}:x:{os.getgid()}:{members}\n"
-    write(etc(paths, "group"), f"root:x:0:\n{ours}")
-
-
-def asked(box) -> int:
-    return box.shown.count("Allow these commands?")
-
-
-def cut_after_the_user(paths, number=0):
-    with pytest.raises(PowerCut):
-        run(Computer(paths, cut=number, late=True))
-
-
-def place(paths, name: str) -> Path:
-    """Of something in the archive."""
-    return lib(paths, f"{USER}/{name}" if name.startswith(".c") else f"harness/{name}")
-
-
-def assert_whole(paths, held) -> None:
-    for name, text in held.items():
-        assert text is None or place(paths, name).read_text() == text, name
-    assert not [path for path in lib(paths).rglob("*") if path.is_file() and path.read_bytes() == b"LOGIN"]
-    assert archives(paths) == [] and len(archives(paths, "*.tar.restored")) == 1
-
-
-@pytest.fixture
-def again(ready, tmp_path):
-    """Puts everything back as it is now, each time."""
-    kept = tmp_path / "kept"
-    for name in ("home", "opt", "system"):
-        shutil.copytree(tmp_path / name, kept / name, symlinks=True)
-    command = ready.command.read_text()
-
-    def put_back():
-        for name in ("home", "opt", "system"):
-            shutil.rmtree(tmp_path / name, ignore_errors=True)
-            shutil.copytree(kept / name, tmp_path / name, symlinks=True)
-        write(ready.command, command)
-    return put_back
-
-
-def is_cut(moments, box, act) -> bool:
-    moments[:] = [box]
-    try:
-        act(box)
-        return False
-    except PowerCut:
-        return True
-    finally:
-        moments.clear()
-
-
-def test_an_install_after_a_cut_at_any_point_of_an_uninstall(ready, setup, again, moments):  # noqa: F811
-    number = half = 0
-    while is_cut(moments, Computer(ready, cut=number), run):
-        user = USER in etc(ready, "passwd").read_text()
-        half += not user and lib(ready).exists() and not lib(ready, f"{USER}/.claude/projects/-opt/one.jsonl").exists()
-        if not ready.app.exists():
-            come_back(ready)
-        box = Computer(ready, answers=())
-        assert run(box, "install") == 0, box.shown
-        box = Computer(ready, ["y", "y"])
-        setup(box)
-        assert lib(ready, "harness/repos/tool/main.py").read_text() == "code"
-        assert lib(ready, f"{USER}/.claude/projects/-opt/one.jsonl").read_text() == "talk"
-        assert lib(ready, "harness/operator/flow/memory/MEMORY.md").read_text() == "notes"
-        assert lib(ready, f"{USER}/.claude/.credentials.json").exists() == user  # it stays with its user only
-        state = State.load(ready)
-        assert (state.archived, state.to_restore, state.setup_pending) == ([], [], False) and archives(ready) == []
-        assert len(archives(ready, "*.restored")) == (not user)
-        again()
-        number += 1
-    assert number > 60 and half > 10
-
-
-@pytest.mark.parametrize("then", ["setup", "uninstall", "work, setup", "work, uninstall"])
-def test_a_cut_at_any_point_of_the_install_after_it(ready, setup, again, moments, then):  # noqa: F811
-    """`work`: what the new Operator made, before its user was removed by hand. No archive has that."""
-    number = worked = 0
-    while True:
-        cut_after_the_user(ready, 8)
-        if not is_cut(moments, Computer(ready, ["y", "y"], cut=number), setup):
-            break
-        work = "work" in then and USER in etc(ready, "passwd").read_text()
-        if work:
-            worked += 1
-            write(lib(ready, "harness/repos/new/work.py"), "work")
-            write(etc(ready, "passwd"), "root:x:0:0::/root:/bin/sh\n")
-        if "uninstall" in then:
-            box = Computer(ready, running=False)
-            assert run(box) == 0, box.shown
-        elif work:
-            with pytest.raises(StepFailed):
-                setup(Computer(ready, []))
-        else:
-            setup(Computer(ready, ["y", "y"]))
-            assert lib(ready, "harness/repos/tool/main.py").read_text() == "code"
-        if work:
-            assert lib(ready, "harness/repos/new/work.py").read_text() == "work"
-        copies = [contents(archive) for archive in archives(ready, "*.tar*")]
-        assert any(copy.get("repos/tool/main.py") == "code" for copy in copies)
-        assert archives(ready, "*.superseded") == []
-        again()
-        number += 1
-    assert number > 15 and (worked > 3) == ("work" in then)
-
-
-# user, archived, to_restore, folders, group: then what the setup asks and does, and what the uninstall leaves.
-# The table in the task's report has the same rows.
-ROWS = {
-    "in use": ("there", "", False, "whole", "ours", 0, "goes on", "gone"),
-    "given up": ("there", "good", True, "whole", "ours", 0, "superseded", "gone"),
-    "setup stopped after useradd": ("there", "", True, "whole", "ours", 1, "restored", "gone"),
-    "cut after userdel": ("absent", "good", True, "whole", "ours", 2, "restored", "gone"),
-    "cut after groupdel": ("absent", "good", True, "whole", "none", 2, "restored", "gone"),
-    "cut in rm": ("absent", "good", True, "partial", "none", 2, "restored", "gone"),
-    "cut after rm": ("absent", "good", True, "absent", "none", 1, "restored", "gone"),
-    "folders moved by hand": ("absent", "good", True, "absent", "ours", 2, "restored", "gone"),
-    "damaged": ("absent", "damaged", True, "whole", "ours", 0, "stops", "kept"),
-    "damaged, cut in rm": ("absent", "damaged", True, "partial", "none", 0, "stops", "kept"),
-    "damaged, moved": ("absent", "damaged", True, "absent", "ours", 1, "goes on", "gone"),
-    "damaged, moved, no group": ("absent", "damaged", True, "absent", "none", 0, "goes on", "gone"),
-    "a later user removed by hand": ("absent", "", True, "whole", "ours", 0, "stops", "kept"),
-    "a later user removed, moved": ("absent", "", True, "absent", "ours", 2, "restored", "gone"),
-    "uninstalled": ("absent", "", True, "absent", "none", 1, "restored", "gone"),
-    "removed by hand": ("absent", "", False, "whole", "ours", 0, "stops", "kept"),
-    "removed by hand, moved": ("absent", "", False, "absent", "ours", 0, "stops", "gone"),
-    "first install": ("absent", "", False, "absent", "none", 0, "goes on", "gone"),
-    "group with others": ("absent", "good", True, "whole", "shared", 0, "stops", "gone"),
-    "group with others, moved": ("absent", "", True, "absent", "shared", 0, "stops", "gone")}
-
-
-@pytest.fixture(params=ROWS)
-def row(request, ready, setup):
-    user, archived, to_restore, folders, group, *expected = ROWS[request.param]
-    cut_after_the_user(ready)
-    [archive] = archives(ready)
-    if archived == "damaged":
-        cut_short(archive)
-    if not to_restore:
-        archive.unlink()
-    record(ready, archived=[archive.name] if archived else [], to_restore=[archive.name] if to_restore else [])
-    if folders == "partial":
-        shutil.rmtree(lib(ready, USER))
-        lib(ready, "harness/repos/tool/main.py").unlink()
-    elif folders == "absent":
-        shutil.rmtree(lib(ready, USER))
-        shutil.rmtree(lib(ready, "harness"))
-    if user == "there":
-        new_user(ready)
-    group_is(ready, {"ours": service.account(), "none": None, "shared": f"{service.account()},other"}[group])
-    return user, archived, to_restore, folders, group, *expected
-
-
-def test_the_setup_in_every_state(ready, setup, row):
-    user, _, to_restore, folders, group, questions, result, _ = row
-    before = everything(ready.root.parent)["system"]
-    box = Computer(ready, ["y"] * questions)
-    if result == "stops":
-        with pytest.raises(StepFailed) as stopped:
-            setup(box)
-        assert everything(ready.root.parent)["system"] == before and setup.script.runs == 0
-        assert ran(box, "sudo") == [] and "Nothing was" in str(stopped.value)
-        assert (str(lib(ready, "harness")) in str(stopped.value)) == (folders != "absent" and group != "shared")
-        if group == "shared":
-            assert "other" in str(stopped.value) and f"group {USER}" in str(stopped.value)
-        return
-    setup(box)
-    assert asked(box) == questions and setup.script.runs == 1
-    assert (f"sudo groupdel {USER}" in box.calls) == (user == "absent" and group == "ours")
-    state = State.load(ready)
-    assert state.archived == [] and not state.setup_pending
-    left = {"restored": "*.restored", "superseded": "*.superseded", "goes on": "*.tar"}[result]
-    assert len(archives(ready, "*")) == len(archives(ready, left)) == to_restore
-    assert state.to_restore == [archive.name for archive in archives(ready)]
-    if result == "restored":
-        assert lib(ready, "harness/repos/tool/main.py").read_text() == "code"
-
-
-def test_the_uninstall_in_every_state(ready, row):
-    user, archived, to_restore, *_, result = row
-    before = tree(lib(ready)) if lib(ready).exists() else {}
-    box = Computer(ready, running=False)
-    assert run(box) == 0, box.shown
-    if result == "kept":
-        assert tree(lib(ready)) == before and "no copy" in box.shown
-    else:
-        assert_removed(ready)
-    assert USER not in etc(ready, "group").read_text()
-    new, given_up = user == "there", user == "there" and archived == "good"
-    assert len(archives(ready)) == to_restore + new - given_up and len(archives(ready, "*.superseded")) == given_up
-    state = State.load(ready)
-    assert state.archived == [] and state.to_restore == [archive.name for archive in archives(ready)]
-
-
-def test_the_install_in_every_state(ready, row):
-    """Its own part, before the step of the Operator."""
-    user, archived, *_ = row
-    before = everything(ready.root.parent)["system"]
-    box = Computer(ready, ())
-    assert run(box, "install") == 0, box.shown
-    assert everything(ready.root.parent)["system"] == before and ran(box, "sudo") == []
-    given_up = user == "there" and archived == "good"
-    assert len(archives(ready, "*.superseded")) == given_up and bool(State.load(ready).archived) == (
-        archived != "" and not given_up)
-
-
-@pytest.mark.parametrize("how", ["setup", "upgrade"])
-def test_an_uninstall_is_given_up_by_whatever_goes_on_with_teamai(ready, monkeypatch, how):
-    assert run(Computer(ready, results={"sudo userdel": Result(8, "", "busy")})) == 1
-    if how == "upgrade":
-        monkeypatch.setattr(cli, "PROGRAM", ready.next)
-        monkeypatch.setattr(upgrade, "upgrade", lambda ctx, to: None)
-        release(ready.next, "0.5.0")
-    run(Computer(ready, ["nothing"]), {"setup": "setup", "upgrade": "install"}[how])
-    assert State.load(ready).archived == [] and archives(ready) == []
-
-
-@pytest.mark.parametrize("way", ["setup", "uninstall"])
-def test_an_older_archive_is_no_copy_of_a_later_operators_files(ready, setup, way):
-    """The setup clears the leftovers, makes a new user and fails. That one works, and is removed by hand."""
-    cut_after_the_user(ready)
-    setup.script.late_problem = StepFailed("no network")
-    with pytest.raises(StepFailed):
-        setup(Computer(ready, ["y"]))
-    write(lib(ready, "harness/repos/tool/main.py"), "newer")  # the same names as in the archive
-    write(lib(ready, f"{USER}/.claude/projects/-opt/one.jsonl"), "newer talk")
-    write(etc(ready, "passwd"), "root:x:0:0::/root:/bin/sh\n")
-    before, setup.script.late_problem = tree(lib(ready)), None
-    if way == "setup":
-        with pytest.raises(StepFailed, match="no copy"):
-            setup(Computer(ready, []))
-    else:
-        assert run(Computer(ready, running=False)) == 0
-    assert tree(lib(ready)) == before
-
-
-@pytest.fixture
-def closed(ready):
-    """Closes the Operator's folders, and opens what is left of them afterwards, so that the tests' folder can go."""
-    folders = [lib(ready, "harness/repos"), lib(ready, USER)]
-    yield lambda: [folder.chmod(0) for folder in folders]
-    for folder in folders:
-        if folder.exists():
-            folder.chmod(0o700)
-
-
-def test_leftovers_of_another_account_are_deleted_as_root(ready, setup, closed):
-    """As far as one account can show it: the person cannot look into them."""
-    cut_after_the_user(ready)
-    held = contents(archives(ready)[0])
-    closed()
-    box = Computer(ready, ["y", "y"])
-    setup(box)
-    assert_whole(ready, held)
-    [command] = ran(box, "sudo rm")
-    assert command == f"sudo rm -rf --one-file-system -- {lib(ready, USER)} {lib(ready, 'harness')}"
-    assert box.shown.index(command) < box.shown.index("Allow these commands?")
-
-
-def test_leftovers_on_a_disk_of_their_own_are_emptied(ready, setup, monkeypatch):
-    cut_after_the_user(ready)
-    held, disk = contents(archives(ready)[0]), lib(ready, "harness/repos")
-    monkeypatch.setattr(uninstall, "_mounts", lambda: [Path("/"), disk])
-    box = Computer(ready, ["y", "y"])
-    box.disks = [disk]
-    setup(box)
-    assert_whole(ready, held)
-
-
-def spoil_header(archive: Path) -> None:
-    """tarfile takes a header that it cannot read for the end."""
-    with tarfile.open(archive) as tar:
-        place = tar.getmembers()[-1].offset
-    data = bytearray(archive.read_bytes())
-    data[place:place + 100] = b"\xff" * 100
-    archive.write_bytes(data)
-
-
-def cut_short(archive: Path) -> None:
-    with tarfile.open(archive) as tar:
-        place = tar.getmembers()[-1].offset
-    os.truncate(archive, place)
-
-
-def forget(archive: Path) -> None:
-    [file] = archive.parents[2].rglob(".teamai-installer.json")
-    file.write_text(json.dumps({**json.loads(file.read_text()), "archived": []}))
-
-
-@pytest.mark.parametrize("spoil", [Path.unlink, spoil_header, cut_short, forget,
-                                   lambda archive: archive.write_bytes(b"x" * 5000)])
-def test_leftovers_without_a_copy_stop_the_setup(ready, setup, spoil):
-    cut_after_the_user(ready)
-    spoil(archives(ready)[0])
-    before = tree(lib(ready))
-    box = Computer(ready, [])
-    with pytest.raises(StepFailed) as stopped:
-        setup(box)
-    for said in (lib(ready, USER), lib(ready, "harness"), "cop", "ove them"):
-        assert str(said) in str(stopped.value)
-    assert tree(lib(ready)) == before and setup.script.runs == 0 and ran(box, "sudo") == []
-    again = Computer(ready, running=False)  # the uninstaller sees it in the same way
-    assert run(again) == 0, again.shown
-    assert tree(lib(ready)) == before
-
-
-@pytest.mark.parametrize("spoil", [Path.unlink, cut_short, forget])
-def test_the_setup_goes_on_once_the_folders_were_moved_away(ready, setup, tmp_path, spoil):
-    cut_after_the_user(ready)
-    spoil(archives(ready)[0])
-    with pytest.raises(StepFailed):
-        setup(Computer(ready, []))
-    lib(ready).rename(tmp_path / "moved")
-    with pytest.raises(Declined):
-        setup(Computer(ready, ["n"]))
-    box = Computer(ready, ["y", "y"])
-    setup(box)
-    assert f"sudo groupdel {USER}" in box.calls and not State.load(ready).setup_pending
-    assert ("is not there" in box.shown) == (spoil == Path.unlink)
-
-
-def test_folders_that_an_uninstall_left_stop_the_setup(ready, setup):
-    user_gone(ready)
-    assert run(Computer(ready)) == 0
-    come_back(ready)
-    with pytest.raises(StepFailed):
-        setup(Computer(ready, []))
-    assert lib(ready, "harness/repos/tool/main.py").exists() and setup.script.runs == 0
-
-
-@pytest.mark.parametrize("refused", ["the leftovers", "the script"])
-def test_after_a_refused_question_an_uninstall_still_knows_the_copy(ready, setup, refused):
-    cut_after_the_user(ready)
-    before = tree(lib(ready))
-    setup.script.problem = Declined("the script")
-    with pytest.raises(Declined):
-        setup(Computer(ready, ["n"] if refused == "the leftovers" else ["y"]))
-    assert setup.script.runs == (refused == "the script")
-    if refused == "the leftovers":
-        assert tree(lib(ready)) == before
-    [archive] = archives(ready)
-    state = State.load(ready)
-    assert state.archived == ([archive.name] if refused == "the leftovers" else [])  # else the folders are gone
-    assert state.to_restore == [archive.name]
-    box = Computer(ready, running=False)
-    assert run(box) == 0, box.shown
-    assert "no copy" not in box.shown and archives(ready) == [archive]
-    assert_removed(ready)
-
-
-def test_a_setup_that_stops_after_it_made_the_user_still_gives_the_files_back(ready, setup):
-    """The user on this computer is then a new one, not the one of the uninstall."""
-    cut_after_the_user(ready)
-    held = contents(archives(ready)[0])
-    setup.script.late_problem = StepFailed("no network")
-    with pytest.raises(StepFailed):
-        setup(Computer(ready, ["y"]))
-    assert run(Computer(ready, answers=()), "install") == 0
-    setup.script.late_problem = None
-    setup(Computer(ready, ["y"]))
-    assert_whole(ready, held)
-
-
-def test_an_uninstall_after_such_a_setup_keeps_both_copies(ready, setup):
-    cut_after_the_user(ready)
-    [first] = archives(ready)
-    setup.script.late_problem = StepFailed("no network")
-    with pytest.raises(StepFailed):
-        setup(Computer(ready, ["y"]))
-    box = Computer(ready, running=False)
-    assert run(box) == 0, box.shown
-    assert first in archives(ready) and len(archives(ready)) == 2
-    assert_removed(ready)
-
-
-@pytest.mark.parametrize("before", ["nothing", "empty", "uninstall"])
-def test_an_ordinary_install_sees_no_new_question(ready, setup, before):
-    if before == "uninstall":
-        assert run(Computer(ready)) == 0
-        come_back(ready)
-        archives(ready)[0].unlink()  # so that the restore does not ask
-    else:
-        user_gone(ready)
-        write(etc(ready, "group"), "root:x:0:\n")
-        shutil.rmtree(lib(ready, "harness"))
-        shutil.rmtree(lib(ready, USER))
-        if before == "empty":  # as disks of their own are left
-            lib(ready, "harness/repos/lost+found").mkdir(parents=True)
-            lib(ready, USER).mkdir()
-    box = Computer(ready, [])
-    setup(box)
-    assert setup.script.runs == 1 and ran(box, "sudo") == []
 
 
 # --- while the program deletes itself ---
