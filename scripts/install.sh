@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# Installs or upgrades TeamAI:
+#
+#   curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
+#
+# It checks the computer, installs missing system packages, downloads the release into /opt/teamai and
+# makes its Python environment. Then it hands over to `python -m app.installer`, which sets up the rest.
+# Run it as your normal user. Every command that needs sudo is shown first and waits for your yes.
+#
+# Everything is in functions, called on the last line: a download cut short runs nothing.
+# Questions use the terminal, because the pipe takes standard input.
+set -euo pipefail
+
+VERSION="0.4.0"
+SOURCE="https://github.com/antoniobruchidev/team-ai"
+COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
+PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2)
+NEEDED_GB=2
+
+say() { printf '%s\n' "$*"; }
+
+die() { printf '\n%s\n' "$*" >&2; exit 1; }
+
+# For a stop in the middle: what happened, then how to go on.
+die_resumable() { die "$1
+To continue, run the same command again:
+  $COMMAND"; }
+
+# --- where things are ---
+
+# The tests run this script on a made-up computer: TEAMAI_TEST_ROOT is its root folder and
+# TEAMAI_TEST_TTY its terminal. They count only when that folder holds a file named .teamai-test-root;
+# otherwise the script stops, so a variable set by accident changes nothing.
+set_places() {
+  ROOT=""
+  TTY=/dev/tty
+  if [ -n "${TEAMAI_TEST_ROOT:-}${TEAMAI_TEST_TTY:-}" ]; then
+    if [ -z "${TEAMAI_TEST_ROOT:-}" ] || [ ! -f "$TEAMAI_TEST_ROOT/.teamai-test-root" ]; then
+      die "TEAMAI_TEST_ROOT and TEAMAI_TEST_TTY are only for TeamAI's own tests. Unset them and try again."
+    fi
+    ROOT="$TEAMAI_TEST_ROOT"
+    TTY="${TEAMAI_TEST_TTY:-/dev/tty}"
+  fi
+  OPT="$ROOT/opt/teamai"
+  PYTHON="$ROOT/usr/bin/python3" # the system's: the service and the Operator's user need that one
+}
+
+# --- the terminal ---
+
+# Descriptor 3 reads answers, 4 writes questions.
+open_terminal() {
+  { exec 3<"$TTY" 4>>"$TTY"; } 2>/dev/null ||
+    die "This installer asks questions, so it needs a terminal. Open one and run the command there."
+}
+
+# Enter, or a terminal that went away, is a no.
+ask_yes() {
+  local answer
+  while :; do
+    printf '%s [y/N] ' "$1" >&4
+    IFS= read -r answer <&3 || return 1
+    case "$answer" in
+      [yY] | [yY][eE][sS]) return 0 ;;
+      "" | [nN] | [nN][oO]) return 1 ;;
+      *) printf 'Please answer y or n.\n' >&4 ;;
+    esac
+  done
+}
+
+# show_command WORD...: the command as one would type it.
+show_command() {
+  local line
+  printf -v line ' %q' "$@"
+  printf '   %s\n' "$line" >&4
+}
+
+# --- checks: nothing is changed here ---
+
+at_least() { printf '%s\n%s\n' "$2" "$1" | LC_ALL=C.UTF-8 sort -V -C; } # at_least VERSION MINIMUM
+
+check_account() {
+  [ "$(id -u)" != 0 ] || die "Run this as your normal user, not as root. It asks before each step that needs sudo."
+  ACCOUNT="$(id -un)"
+  case "${HOME:-}" in
+    /*) ;;
+    *) die "HOME is not set, so the installer cannot tell where your files are." ;;
+  esac
+}
+
+# Sets SYSTEM (its name) and AUTOMATIC (yes when this script can install its packages).
+read_system() {
+  local line value id="" version=""
+  SYSTEM="this Linux"
+  AUTOMATIC=no
+  [ -r "$ROOT/etc/os-release" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    value="${line#*=}"
+    value="${value#[\"\']}"
+    value="${value%[\"\']}"
+    case "$line" in
+      ID=*) id="$value" ;;
+      VERSION_ID=*) version="$value" ;;
+      PRETTY_NAME=*) SYSTEM="$value" ;;
+    esac
+  done <"$ROOT/etc/os-release"
+  case "$id" in
+    ubuntu) if [ -n "$version" ] && at_least "$version" 24.04; then AUTOMATIC=yes; fi ;;
+    debian) if [ -n "$version" ] && at_least "$version" 12; then AUTOMATIC=yes; fi ;;
+  esac
+}
+
+check_python() {
+  local version
+  if [ ! -x "$PYTHON" ]; then
+    [ "$AUTOMATIC" = yes ] ||
+      die "TeamAI needs Python 3.11 or newer at /usr/bin/python3, and there is none. Install it and try again."
+    return 0 # installed with the other packages
+  fi
+  version="$("$PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" ||
+    die "The system's Python, /usr/bin/python3, does not run."
+  at_least "$version" 3.11 ||
+    die "TeamAI needs Python 3.11 or newer. /usr/bin/python3 on $SYSTEM is $version, so TeamAI cannot run here."
+}
+
+check_computer() {
+  local system machine
+  system="$(uname -s)"
+  [ "$system" = Linux ] || die "$system is not supported yet. TeamAI installs on Linux."
+  systemctl --user show-environment >/dev/null 2>&1 ||
+    die "TeamAI runs in the background through systemd, and your systemd user session does not answer.
+Log in to this computer directly or over SSH, not with su. Containers, and WSL without systemd, are not supported."
+  machine="$(uname -m)"
+  case "$machine" in
+    x86_64 | aarch64) ;;
+    *) die "TeamAI needs a 64-bit Intel, AMD or ARM processor (x86_64 or aarch64). This one is $machine." ;;
+  esac
+  read_system
+  check_python
+}
+
+# Whether something listens on port 7440 (1D10 in hexadecimal; 0A is the listening state).
+port_in_use() {
+  local table address state
+  for table in "$ROOT/proc/net/tcp" "$ROOT/proc/net/tcp6"; do
+    [ -r "$table" ] || continue
+    while read -r _ address _ state _; do
+      if [ "${address##*:}" = 1D10 ] && [ "$state" = 0A ]; then return 0; fi
+    done <"$table"
+  done
+  return 1
+}
+
+# A TeamAI that this installer did not set up is never adopted or changed. Ours leaves a record.
+refuse_other_teamai() {
+  local config="$HOME/.config/harness" left="Nothing was changed." name
+  if [ -d "$OPT" ] && [ ! -O "$OPT" ] && [ "$(stat -c %u "$OPT")" != 0 ]; then
+    die "/opt/teamai belongs to another user of this computer. $left"
+  fi
+  if [ -f "$config/.teamai-installer.json" ]; then return 0; fi
+  if [ -e "$config" ] || [ -L "$config" ]; then
+    die "$config exists, but this installer did not make it: it belongs to a TeamAI set up by hand.
+The installer leaves that TeamAI and its keys alone. $left"
+  fi
+  if port_in_use; then
+    die "Port 7440, which TeamAI uses, is taken by another program or another TeamAI. $left"
+  fi
+  while IFS=: read -r name _; do
+    if [ "$name" = harness-operator ]; then
+      die "The user harness-operator exists, so another TeamAI was set up on this computer. $left"
+    fi
+  done <"$ROOT/etc/passwd"
+}
+
+# --- the Python environment ---
+
+# imports MODULE ENVIRONMENT FOLDER: whether that Python can load the program in FOLDER. Loading
+# app.main makes a data folder, so it gets a home and data folder that are thrown away.
+imports() {
+  local scratch works=yes
+  [ -x "$2/bin/python" ] || return 1
+  scratch="$(mktemp -d)" || return 1
+  (cd "$3/backend" && HOME="$scratch" HARNESS_DATA_DIR="$scratch/data" PYTHONDONTWRITEBYTECODE=1 \
+    "$2/bin/python" -c "import $1") >/dev/null || works=no
+  rm -rf -- "$scratch"
+  [ "$works" = yes ]
+}
+
+# Made beside the one in place, and swapped in only once it works.
+make_environment() {
+  local folder="$1" env="$1/backend/.venv"
+  say "Making TeamAI's Python environment, which holds the libraries it needs. This takes a few minutes."
+  rm -rf -- "$env.new" "$env.old"
+  "$PYTHON" -m venv "$env.new" || die_resumable "Python could not make an environment."
+  "$env.new/bin/python" -m pip install --isolated --no-input --disable-pip-version-check --quiet \
+    --require-hashes -r "$folder/backend/requirements.lock" ||
+    die_resumable "The Python libraries could not be installed. Check the internet connection."
+  imports app.main "$env.new" "$folder" || die_resumable "The new Python environment does not run TeamAI."
+  if [ -e "$env" ]; then mv -T -- "$env" "$env.old"; fi
+  mv -T -- "$env.new" "$env"
+  rm -rf -- "$env.old"
+}
+
+# --- an earlier run ---
+
+# An upgrade cut off while it switched versions is put right before anything else.
+finish_interrupted_upgrade() {
+  local folder found=""
+  [ -e "$OPT/upgrade.json" ] || return 0
+  say "An earlier upgrade stopped half way. Putting TeamAI back in order first."
+  for folder in "$OPT/app" "$OPT/app.previous" "$OPT/app.next"; do
+    if imports app.installer "$folder/backend/.venv" "$folder" 2>/dev/null; then found="$folder"; break; fi
+  done
+  if [ -z "$found" ]; then # a system upgrade replaced Python meanwhile
+    for folder in "$OPT/app" "$OPT/app.previous" "$OPT/app.next"; do
+      if [ -f "$folder/backend/requirements.lock" ]; then found="$folder"; break; fi
+    done
+    [ -n "$found" ] || die "No usable copy of TeamAI is left in /opt/teamai to finish that upgrade with."
+    make_environment "$found"
+  fi
+  (cd "$found/backend" && exec "$found/backend/.venv/bin/python" -m app.installer recover <"$TTY") ||
+    die_resumable "The earlier upgrade could not be put right."
+  [ ! -e "$OPT/upgrade.json" ] || die_resumable "The earlier upgrade could not be put right."
+}
+
+# Sets PLAN: fresh, upgrade, rebuild (only the environment) or ready.
+compare_versions() {
+  local line installed=""
+  PLAN=fresh
+  if [ ! -e "$OPT/app" ]; then return 0; fi
+  if [ -r "$OPT/app/scripts/install.sh" ]; then
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^VERSION=\"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then installed="${BASH_REMATCH[1]}"; break; fi
+    done <"$OPT/app/scripts/install.sh"
+  fi
+  [ -n "$installed" ] || die "/opt/teamai/app exists, but it is not a TeamAI this installer knows. Nothing was changed."
+  if [ "$installed" = "$VERSION" ]; then
+    if imports app.main "$OPT/app/backend/.venv" "$OPT/app" 2>/dev/null; then PLAN=ready; else PLAN=rebuild; fi
+  elif at_least "$installed" "$VERSION"; then
+    die "TeamAI $installed is installed, which is newer than the $VERSION this command installs. Nothing was changed."
+  elif ask_yes "TeamAI $installed is installed. Upgrade it to $VERSION?"; then
+    PLAN=upgrade
+  else
+    say "TeamAI $installed stays as it is."
+    exit 0
+  fi
+}
+
+check_space() {
+  local place="$ROOT/opt" free
+  [ -d "$place" ] || place="$ROOT/"
+  free="$(LC_ALL=C.UTF-8 df -k --output=avail "$place")" || die "The free disk space could not be read."
+  free="${free##*[!0-9]}"
+  [ "${free:-0}" -ge $((NEEDED_GB * 1024 * 1024)) ] ||
+    die "TeamAI needs $NEEDED_GB GB free on the disk that holds /opt. Make some space and try again."
+}
+
+# --- steps that change the computer ---
+
+check_sudo() {
+  local install="apt-get install -y sudo && " group=sudo
+  if [ "$AUTOMATIC" != yes ]; then install=""; group=wheel; fi
+  if ! command -v sudo >/dev/null; then
+    die_resumable "This computer has no sudo, which the installer needs for a few steps. Install it and allow your account:
+  su - -c '${install}usermod -aG $group $ACCOUNT'
+It asks for the root password. Then restart the computer."
+  fi
+  say "Some steps need administrator rights. Checking that you have them; sudo may ask for your password."
+  sudo -v || die_resumable "Your account may not use sudo, or the password was wrong.
+If it was not the password, allow your account with this command, which asks for the root password:
+  su - -c 'usermod -aG $group $ACCOUNT'
+Then restart the computer."
+}
+
+find_missing_packages() {
+  local package status
+  MISSING=()
+  for package in "${PACKAGES[@]}"; do
+    status="$(LC_ALL=C.UTF-8 dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" || status=""
+    case "$status" in
+      *" ok installed") ;;
+      *) MISSING+=("$package") ;;
+    esac
+  done
+}
+
+install_packages() {
+  local update install
+  find_missing_packages
+  if [ ${#MISSING[@]} -eq 0 ]; then say "The system packages TeamAI needs are already installed."; return 0; fi
+  update=(sudo apt-get update)
+  # A new computer is often busy updating itself: wait up to 5 minutes for it.
+  install=(sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -oDPkg::Lock::Timeout=300 "${MISSING[@]}")
+  printf '\nTeamAI needs some system packages, to download it and to run code in a sandbox. The commands:\n' >&4
+  show_command "${update[@]}"
+  show_command "${install[@]}"
+  ask_yes "Run them?" || die_resumable "TeamAI cannot be installed without those packages."
+  "${update[@]}" || say "The package lists could not all be refreshed. Trying with the ones here."
+  "${install[@]}" || die_resumable "The packages could not be installed."
+  find_missing_packages
+  [ ${#MISSING[@]} -eq 0 ] || die_resumable "These packages are still missing: ${MISSING[*]}."
+}
+
+has_command() { command -v "$1" >/dev/null || [ -x "$ROOT/usr/sbin/$1" ] || [ -x "$ROOT/sbin/$1" ]; }
+
+find_missing_requirements() {
+  MISSING=()
+  has_command git || MISSING+=("git")
+  has_command curl || MISSING+=("curl")
+  "$PYTHON" -c 'import ensurepip, venv' >/dev/null 2>&1 || MISSING+=("venv and pip for /usr/bin/python3 (python3-venv)")
+  has_command bwrap || MISSING+=("bwrap (bubblewrap)")
+  has_command pasta || MISSING+=("pasta (passt)")
+  has_command nft || MISSING+=("nft (nftables)")
+  has_command ip || MISSING+=("ip (iproute2 or iproute)")
+}
+
+wait_for_requirements() {
+  find_missing_requirements
+  while [ ${#MISSING[@]} -gt 0 ]; do
+    printf '\nOn %s you install the system packages yourself. TeamAI still needs:\n' "$SYSTEM" >&4
+    printf '   %s\n' "${MISSING[@]}" >&4
+    printf 'Install them in another terminal, then press Enter here (Ctrl-C stops). ' >&4
+    IFS= read -r _ <&3 || die_resumable "TeamAI cannot be installed without them."
+    find_missing_requirements
+  done
+}
+
+prepare_folder() {
+  local make=(sudo install -d -o "$ACCOUNT" -m 755 "$OPT")
+  if [ -d "$OPT" ] && [ -O "$OPT" ] && [ "$(stat -c %a "$OPT")" = 755 ]; then return 0; fi
+  printf '\nThe program goes in /opt/teamai, a folder of yours that the Operator can read. The command:\n' >&4
+  show_command "${make[@]}"
+  ask_yes "Run it?" || die_resumable "TeamAI cannot be installed without that folder."
+  "${make[@]}" || die_resumable "The folder /opt/teamai could not be made."
+}
+
+fetch() { # fetch URL FILE
+  curl -fL --proto '=https' --proto-redir '=https' --retry 3 --progress-bar -o "$2" "$1" ||
+    die_resumable "The download failed: $1"
+}
+
+# Everything goes in app.next, so a download that stopped half way is never used.
+download() {
+  local next="$OPT/app.next" name="teamai-frontend-$VERSION.tar.gz" files sum=""
+  say "Downloading TeamAI $VERSION."
+  rm -rf -- "$next"
+  GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" ||
+    die_resumable "TeamAI could not be downloaded. Check the internet connection."
+
+  say "Downloading its web pages, already built, and comparing them with their published checksum."
+  files="$next/.download"
+  mkdir -- "$files"
+  fetch "$SOURCE/releases/download/v$VERSION/$name" "$files/$name"
+  fetch "$SOURCE/releases/download/v$VERSION/$name.sha256" "$files/$name.sha256"
+  read -r sum _ <"$files/$name.sha256" || true
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die_resumable "The published checksum could not be read, so the download is not used."
+  (cd "$files" && printf '%s  %s\n' "$sum" "$name" | sha256sum -c --status -) ||
+    die_resumable "The downloaded web pages do not match their published checksum, so they are not used."
+  mkdir -p -- "$next/frontend/dist"
+  tar -xzf "$files/$name" -C "$next/frontend/dist" || die_resumable "The web pages could not be unpacked."
+  [ -f "$next/frontend/dist/index.html" ] || die_resumable "The downloaded web pages are not complete."
+  rm -rf -- "$files"
+}
+
+# --- the end of this stage ---
+
+hand_over() { # hand_over FOLDER
+  local backend="$OPT/$1/backend"
+  cd "$backend"
+  trap - INT
+  exec "$backend/.venv/bin/python" -m app.installer install <"$TTY" 3<&- 4>&-
+}
+
+main() {
+  # The script itself arrives on standard input: no command it runs may read from there.
+  exec </dev/null
+  # Settings of the person's shell that would change what Python and git do here.
+  unset PYTHONPATH PYTHONHOME GIT_DIR GIT_WORK_TREE CDPATH
+  set_places
+  cd /
+  umask 022 # the Operator's user must be able to read the program
+
+  check_account
+  open_terminal
+  trap 'die_resumable "Stopped."' INT
+  say "This installs TeamAI $VERSION. First, a look at this computer."
+  check_computer
+  refuse_other_teamai
+  finish_interrupted_upgrade
+  compare_versions
+  if [ "$PLAN" = ready ]; then hand_over app; fi
+
+  check_space
+  check_sudo
+  if [ "$AUTOMATIC" = yes ]; then install_packages; else wait_for_requirements; fi
+  check_python
+  if [ "$PLAN" = rebuild ]; then
+    say "TeamAI $VERSION is here, but its Python environment no longer works, so it is made again."
+    make_environment "$OPT/app"
+    hand_over app
+  fi
+  prepare_folder
+  download
+  make_environment "$OPT/app.next"
+  if [ "$PLAN" = upgrade ]; then hand_over app.next; fi # the switch comes later, with a way back
+  mv -T -- "$OPT/app.next" "$OPT/app"
+  hand_over app
+}
+
+main "$@"

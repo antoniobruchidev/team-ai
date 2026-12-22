@@ -1,0 +1,612 @@
+"""scripts/install.sh, run as `curl ... | bash` runs it: the script on standard input, a terminal (a
+pseudo-terminal here) for the questions. Nothing real is reached: the script sees a made-up root and
+home, and a PATH that holds only stand-ins and a few harmless file tools."""
+
+import hashlib
+import os
+import pty
+import shutil
+import subprocess
+import tarfile
+import termios
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
+VERSION = "0.4.0"
+RELEASES = "https://github.com/antoniobruchidev/team-ai/releases/download"
+UBUNTU_2404 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
+DEBIAN_12 = 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nID=debian\nVERSION_ID="12"\n'
+FEDORA = 'PRETTY_NAME="Fedora Linux 42"\nID=fedora\nVERSION_ID=42\n'
+PACKAGES = ["git", "curl", "ca-certificates", "python3", "python3-venv", "bubblewrap", "passt", "nftables", "iproute2"]
+LISTENING = "   0: 0100007F:1D10 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1\n"
+
+# The only real programs the script can find.
+REAL_TOOLS = ["cat", "chmod", "cp", "gzip", "mkdir", "mktemp", "mv", "readlink", "rm", "sha256sum", "sort", "stat", "tar"]
+# Reaching one of these without a stand-in fails the test.
+FORBIDDEN = ["sudo", "su", "apt-get", "dpkg-query", "git", "curl", "loginctl", "systemd-run", "pip", "python3"]
+
+# Every machine: who is asking and what it runs on.
+MACHINE = {
+    "id": 'case "$1" in -u) echo 1000 ;; -un) echo someone ;; *) exit 9 ;; esac',
+    "uname": 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 9 ;; esac',
+    "systemctl": '[ "$*" = "--user show-environment" ] || { echo "UNSTUBBED systemctl $*" >>"$CALLS"; exit 97; }',
+    "df": 'echo "    Avail"; echo 90000000',
+}
+# A machine where the install can go through.
+WORLD = {
+    "sudo": r"""
+case "$1" in
+  -v) exit 0 ;;
+  env) shift; while [[ "$1" == *=* ]]; do shift; done; exec "$@" ;;
+  apt-get) exec "$@" ;;
+  install) for last; do :; done
+    case "$last" in "$TEAMAI_TEST_ROOT"/opt/teamai) mkdir -p "$last"; exit 0 ;; esac ;;
+esac
+echo "UNSTUBBED sudo $*" >>"$CALLS"; exit 97""",
+    "apt-get": r"""
+[ "$1" = update ] && exit 0
+for word; do case "$word" in install|-*) ;; *) echo "$word" >>"$FAKE/packages" ;; esac; done""",
+    "dpkg-query": r"""
+for last; do :; done
+while read -r name; do [ "$name" = "$last" ] && { echo "install ok installed"; exit 0; }; done <"$FAKE/packages"
+echo "no packages found matching $last" >&2; exit 1""",
+    "git": r"""
+for last; do :; done
+[[ " $* " == *" clone "* ]] || { echo "UNSTUBBED git $*" >>"$CALLS"; exit 97; }
+[ -e "$last" ] && { echo "destination path already exists" >&2; exit 128; }
+mkdir -p "$last/backend" "$last/scripts"
+echo 'VERSION="0.4.0"' >"$last/scripts/install.sh"
+echo "fastapi==1 --hash=sha256:00" >"$last/backend/requirements.lock" """,
+    "curl": r"""
+while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
+cp "$FAKE/release/${url##*/}" "$to" """,
+}
+
+SYSTEM_PYTHON = r"""
+case "$*" in
+  "-c import sys; print("*) cat "$FAKE/python-version" ;;
+  "-c import ensurepip, venv") [ ! -e "$FAKE/no-venv" ] ;;
+  "-m venv "*) mkdir -p "$3/bin"; cp "$FAKE/venv-python" "$3/bin/python" ;;
+  *) echo "UNSTUBBED python3 $*" >>"$CALLS"; exit 97 ;;
+esac"""
+# The Python of an environment. A file named `broken` beside its bin/ makes every import fail.
+VENV_PYTHON = r"""
+case "$*" in
+  "-m pip install "*) [ ! -e "$FAKE/pip-fails" ] ;;
+  "-c import app.main"|"-c import app.installer")
+    [ ! -e "$FAKE/imports-fail" ] && [ ! -e "${0%/bin/python}/broken" ] ;;
+  "-m app.installer recover") echo "recover in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS"
+    [ -e "$FAKE/recover-fails" ] && exit 1
+    rm "$TEAMAI_TEST_ROOT/opt/teamai/upgrade.json" ;;
+  "-m app.installer install") echo "install in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS" ;;
+  *) echo "UNSTUBBED venv python $*" >>"$CALLS"; exit 97 ;;
+esac"""
+
+
+@dataclass
+class Result:
+    code: int
+    out: str  # standard output and errors
+    asked: str  # what only the terminal got
+    calls: list[str]
+    tty: str
+
+    @property
+    def said(self) -> str:
+        return self.out + self.asked
+
+    def called(self, name: str) -> list[str]:
+        return [c for c in self.calls if c.split(" ")[0] == name]
+
+
+class Machine:
+    """A made-up computer under tmp_path. Its folders have spaces in their names on purpose."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path / "the root"
+        self.home = tmp_path / "the home"
+        self.fake = tmp_path / "fake"
+        self.bin = tmp_path / "bin"
+        self.log = tmp_path / "calls.log"
+        self.opt = self.root / "opt" / "teamai"
+        self.config = self.home / ".config" / "harness"
+        if self.root.exists():  # a second run on the same computer
+            return
+        for folder in ("etc", "opt", "proc/net", "usr/bin"):
+            (self.root / folder).mkdir(parents=True)
+        (self.root / ".teamai-test-root").touch()
+        (self.root / "etc/passwd").write_text("root:x:0:0::/root:/bin/bash\nsomeone:x:1000:1000::/home/someone:/bin/bash\n")
+        (self.root / "proc/net/tcp").write_text("  sl  local_address rem_address   st\n")
+        self.home.mkdir()
+        self.bin.mkdir()
+        (self.fake / "tmp").mkdir(parents=True)
+        (self.fake / "packages").write_text("\n".join(PACKAGES) + "\n")
+        (self.fake / "python-version").write_text("3.12\n")
+        self.stub(self.fake / "venv-python", VENV_PYTHON, "$0")
+        self.stub(self.root / "usr/bin/python3", SYSTEM_PYTHON, "python3")
+        self.publish()
+
+    def stub(self, path: Path, body: str, name: str) -> None:
+        path.unlink(missing_ok=True)
+        path.write_text(f'#!/bin/bash\necho "{name} $*" >>"$CALLS"\n{body}\n')
+        path.chmod(0o755)
+
+    def publish(self) -> None:
+        """The release's frontend files, as the stand-in for curl serves them."""
+        release, site = self.fake / "release", self.fake / "site"
+        release.mkdir()
+        site.mkdir()
+        (site / "index.html").write_text("the canvas")
+        archive = release / f"teamai-frontend-{VERSION}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(site, arcname=".")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (release / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n")
+
+    def install(self, version: str, folder: str = "app", broken: bool = False) -> Path:
+        """A TeamAI that an earlier run put in place."""
+        app = self.opt / folder
+        (app / "scripts").mkdir(parents=True)
+        (app / "scripts/install.sh").write_text(f'#!/usr/bin/env bash\nVERSION="{version}"\n')
+        (app / "backend/.venv/bin").mkdir(parents=True)
+        (app / "backend/requirements.lock").touch()
+        shutil.copy(self.fake / "venv-python", app / "backend/.venv/bin/python")
+        if broken:
+            (app / "backend/.venv/broken").touch()
+        self.opt.chmod(0o755)
+        self.mark()
+        return app
+
+    def mark(self) -> None:
+        self.config.mkdir(parents=True, exist_ok=True)
+        (self.config / ".teamai-installer.json").write_text("{}")
+
+    def environment(self, stubs: dict[str, str]) -> dict[str, str]:
+        shutil.rmtree(self.bin)
+        self.bin.mkdir()
+        for name in FORBIDDEN:
+            self.stub(self.bin / name, f'echo "UNSTUBBED {name} $*" >>"$CALLS"; exit 97', name)
+        for name in REAL_TOOLS:
+            (self.bin / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
+        for name, body in {**MACHINE, **stubs}.items():
+            self.stub(self.bin / name, body, name)
+        self.log.write_text("")
+        return {"PATH": str(self.bin), "HOME": str(self.home), "TMPDIR": str(self.fake / "tmp"), "USER": "someone",
+                "LANG": "it_IT.UTF-8", "CALLS": str(self.log), "FAKE": str(self.fake),
+                "TEAMAI_TEST_ROOT": str(self.root)}
+
+    def files(self) -> dict[str, bytes | None]:
+        """Everything in the made-up root and home, to show that a run changed nothing."""
+        return {str(p): p.read_bytes() if p.is_file() else None
+                for top in (self.root, self.home) for p in top.rglob("*")}
+
+
+def run_installer(tmp_path: Path, *, stubs: dict[str, str], answers: str = "", os_release: str = UBUNTU_2404,
+                  terminal: bool = True, env: dict[str, str] | None = None) -> Result:
+    machine = Machine(tmp_path)
+    (machine.root / "etc/os-release").write_text(os_release)
+    environ = {**machine.environment(stubs), **(env or {})}
+    main, side = pty.openpty()
+    try:
+        modes = termios.tcgetattr(side)
+        modes[3] &= ~termios.ECHO
+        termios.tcsetattr(side, termios.TCSANOW, modes)
+        tty = os.ttyname(side)
+        if terminal:
+            environ["TEAMAI_TEST_TTY"] = tty
+        os.write(main, answers.encode() + b"\x04" * 20)  # then the end of the input, never a test that hangs
+        asked: list[bytes] = []
+
+        def drain() -> None:
+            try:
+                while chunk := os.read(main, 4096):
+                    asked.append(chunk)
+            except OSError:  # the last holder closed the terminal
+                pass
+
+        reader = threading.Thread(target=drain)
+        reader.start()
+        try:
+            r = subprocess.run(["/bin/bash"], input=SCRIPT.read_text(), text=True, env=environ, cwd=machine.home,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, timeout=60)
+        finally:
+            os.close(side)
+            reader.join(10)
+    finally:
+        os.close(main)
+    result = Result(r.returncode, r.stdout, b"".join(asked).decode().replace("\r\n", "\n"),
+                    machine.log.read_text().splitlines(), tty)
+    assert "UNSTUBBED" not in "\n".join(result.calls), result
+    assert "command not found" not in result.out and "unbound variable" not in result.out, result
+    return result
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+def assert_handed_over(r: Result, machine: Machine, folder: str) -> None:
+    backend = machine.opt / folder / "backend"
+    assert r.code == 0, r
+    assert r.calls[-2:] == [f"{backend}/.venv/bin/python -m app.installer install",
+                            f"install in {backend} from {r.tty}"]
+
+
+def assert_refused(r: Result, machine: Machine, before: dict) -> None:
+    assert r.code == 1, r
+    assert not r.called("sudo") and not r.called("curl") and not r.called("git")
+    assert machine.files() == before
+
+
+# --- the download itself -------------------------------------------------------------------------
+
+def test_cut_short_does_nothing(machine):
+    lines = SCRIPT.read_text().splitlines(keepends=True)
+    assert lines[-1] == 'main "$@"\n'
+    env = machine.environment(WORLD)
+    (machine.root / "etc/os-release").write_text(UBUNTU_2404)
+    before = machine.files()
+    for n in range(len(lines)):
+        subprocess.run(["/bin/bash"], input="".join(lines[:n]), text=True, env=env, cwd=machine.home,
+                       capture_output=True, start_new_session=True, timeout=30)
+        assert machine.log.read_text() == "", f"cut after line {n}"
+    assert machine.files() == before
+
+
+def test_version_is_on_its_own_line():
+    assert f'VERSION="{VERSION}"' in SCRIPT.read_text().splitlines()
+
+
+def test_test_variables_need_a_test_root(tmp_path, machine):
+    # Set by accident, they stop the script instead of pointing it somewhere else.
+    (machine.root / ".teamai-test-root").unlink()
+    before = machine.files()
+    r = run_installer(tmp_path, stubs=WORLD)
+    before[str(machine.root / "etc/os-release")] = UBUNTU_2404.encode()
+    assert r.code == 1 and "TEAMAI_TEST_ROOT" in r.out and r.calls == []
+    assert machine.files() == before
+    r = run_installer(tmp_path, stubs=WORLD, env={"TEAMAI_TEST_ROOT": ""})
+    assert r.code == 1 and "TEAMAI_TEST_ROOT" in r.out and r.calls == []
+
+
+# --- the checks: nothing changes -----------------------------------------------------------------
+
+def refused(tmp_path: Path, machine: Machine, **kw) -> Result:
+    (machine.root / "etc/os-release").write_text(kw.get("os_release", UBUNTU_2404))
+    before = machine.files()
+    r = run_installer(tmp_path, **{"stubs": WORLD, **kw})
+    assert_refused(r, machine, before)
+    return r
+
+
+def test_root_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "id": "echo 0"})
+    assert "your normal user" in r.said
+
+
+def test_no_terminal_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, terminal=False)  # a new session has no /dev/tty: the real check runs
+    assert "terminal" in r.said
+
+
+def test_mac_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "uname": "echo Darwin"})
+    assert "not supported yet" in r.said
+
+
+def test_no_systemd_session_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "systemctl": "echo 'Failed to connect to bus' >&2; exit 1"})
+    assert "systemd" in r.said
+
+
+def test_other_processor_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "uname": '[ "$1" = -s ] && echo Linux || echo armv7l'})
+    assert "armv7l" in r.said
+
+
+@pytest.mark.parametrize("version", ["3.10", "3.9", "2.7"])
+def test_old_python_is_refused(tmp_path, machine, version):
+    (machine.fake / "python-version").write_text(f"{version}\n")
+    r = refused(tmp_path, machine)
+    assert "3.11" in r.said and version in r.said
+
+
+def test_no_python_is_refused_where_packages_are_not_installed(tmp_path, machine):
+    (machine.root / "usr/bin/python3").unlink()
+    r = refused(tmp_path, machine, os_release=FEDORA)
+    assert "3.11" in r.said
+
+
+def test_manual_clone_is_left_alone(tmp_path, machine):
+    machine.config.mkdir(parents=True)
+    (machine.config / "owner-token").write_text("someone's")
+    r = refused(tmp_path, machine)
+    assert ".config/harness" in r.said
+
+
+def test_port_in_use_is_refused(tmp_path, machine):
+    with (machine.root / "proc/net/tcp").open("a") as f:
+        f.write(LISTENING)
+    r = refused(tmp_path, machine)
+    assert "7440" in r.said
+
+
+def test_port_in_use_over_ipv6_is_refused(tmp_path, machine):
+    (machine.root / "proc/net/tcp6").write_text(LISTENING.replace("0100007F", "0" * 32))
+    assert "7440" in refused(tmp_path, machine).said
+
+
+def test_connection_from_that_port_is_not_a_server(tmp_path, machine):
+    (machine.root / "proc/net/tcp").write_text(LISTENING.replace(" 0A ", " 01 "))
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\n"), machine, "app")
+
+
+def test_operator_user_of_another_teamai_is_refused(tmp_path, machine):
+    with (machine.root / "etc/passwd").open("a") as f:
+        f.write("harness-operator:x:990:990::/var/lib/harness-operator:/bin/bash\n")
+    assert "harness-operator" in refused(tmp_path, machine).said
+
+
+def test_kept_data_is_accepted(tmp_path, machine):
+    machine.mark()
+    (machine.config / "owner-token").write_text("kept")
+    with (machine.root / "etc/passwd").open("a") as f:
+        f.write("harness-operator:x:990:990::/var/lib/harness-operator:/bin/bash\n")
+    with (machine.root / "proc/net/tcp").open("a") as f:
+        f.write(LISTENING)
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\n"), machine, "app")
+    assert (machine.config / "owner-token").read_text() == "kept"
+
+
+def test_little_space_is_refused(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "df": 'echo "  Avail"; echo 500000'})
+    assert "GB" in r.said
+
+
+# --- sudo ----------------------------------------------------------------------------------------
+
+def test_user_without_sudo_gets_the_fix(tmp_path, machine):
+    r = run_installer(tmp_path, stubs={**WORLD, "sudo": "exit 1"})
+    assert r.code == 1
+    assert "usermod -aG sudo someone" in r.said
+    assert r.called("sudo") == ["sudo -v"]
+    assert list((machine.root / "opt").iterdir()) == []
+
+
+def test_no_sudo_program_gets_the_fix(tmp_path, machine, monkeypatch):
+    monkeypatch.setattr(f"{__name__}.FORBIDDEN", [n for n in FORBIDDEN if n != "sudo"])
+    r = run_installer(tmp_path, stubs={k: v for k, v in WORLD.items() if k != "sudo"})
+    assert r.code == 1 and "apt-get install" in r.said and "usermod -aG sudo someone" in r.said
+    assert list((machine.root / "opt").iterdir()) == []
+
+
+def test_no_to_the_folder_stops(tmp_path, machine):
+    for answers in ("n\n", "\n", ""):  # no, Enter, and a terminal that went away
+        r = run_installer(tmp_path, stubs=WORLD, answers=answers)
+        assert r.code == 1 and r.called("sudo") == ["sudo -v"] and not r.called("git")
+        assert "sudo install -d -o someone -m 755 " in r.asked and "/opt/teamai" in r.asked
+        assert "run the same command again" in r.said
+
+
+def test_an_unclear_answer_asks_again(tmp_path, machine):
+    r = run_installer(tmp_path, stubs=WORLD, answers="maybe\nyes\n")
+    assert_handed_over(r, machine, "app")
+    assert r.asked.count("[y/N]") == 2
+
+
+# --- packages ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("os_release", [UBUNTU_2404, DEBIAN_12])
+def test_only_missing_packages_are_installed(tmp_path, machine, os_release):
+    (machine.fake / "packages").write_text("\n".join(p for p in PACKAGES if p not in ("passt", "python3-venv")) + "\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\ny\n", os_release=os_release)
+    assert_handed_over(r, machine, "app")
+    update, install = r.called("apt-get")
+    assert update == "apt-get update"
+    assert [w for w in install.split()[1:] if not w.startswith("-")] == ["install", "python3-venv", "passt"]
+    # Both commands are shown in full, under one question, exactly as they then ran.
+    first_question = r.asked.split("[y/N]")[0]
+    ran = [c for c in r.called("sudo") if "apt-get" in c]
+    assert len(ran) == 2 and all(c in first_question for c in ran)
+    assert "DEBIAN_FRONTEND=noninteractive" in ran[1]
+
+
+def test_nothing_missing_means_no_apt(tmp_path, machine):
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert_handed_over(r, machine, "app")
+    assert not r.called("apt-get")
+
+
+def test_no_to_packages_stops(tmp_path, machine):
+    (machine.fake / "packages").write_text("git\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="n\n")
+    assert r.code == 1 and not r.called("apt-get")
+    assert "run the same command again" in r.said and "antoniobruchi.dev/install/teamai.sh | bash" in r.said
+    assert list((machine.root / "opt").iterdir()) == []
+
+
+def test_failed_packages_stop(tmp_path, machine):
+    (machine.fake / "packages").write_text("git\n")
+    r = run_installer(tmp_path, stubs={**WORLD, "apt-get": "exit 100"}, answers="y\ny\n")
+    assert r.code == 1 and not r.called("git") and "run the same command again" in r.said
+
+
+def test_other_linux_waits_for_packages(tmp_path, machine):
+    (machine.fake / "no-venv").touch()
+    tools = {name: "exit 9" for name in ("pasta", "nft", "ip")}
+    # bwrap and venv stay missing, however often Enter is pressed.
+    present = {**WORLD, **tools}
+    r = run_installer(tmp_path, stubs=present, answers="\n\n", os_release=FEDORA)
+    assert r.code == 1 and not r.called("apt-get") and "bwrap" in r.said and "venv" in r.said
+    assert "nft" not in r.asked and r.asked.count("press Enter") >= 2  # still missing: asked again
+    assert not r.called("git")
+
+    (machine.fake / "no-venv").unlink()
+    r = run_installer(tmp_path, stubs={**present, "bwrap": "exit 9"}, answers="y\n", os_release=FEDORA)
+    assert_handed_over(r, machine, "app")
+    assert not r.called("apt-get")
+
+
+def test_other_linux_continues_once_they_are_there(tmp_path, machine):
+    # The stand-in for Python reports venv missing the first time it is asked, present the second.
+    machine.stub(machine.root / "usr/bin/python3", SYSTEM_PYTHON.replace(
+        '[ ! -e "$FAKE/no-venv" ]', '[ -e "$FAKE/asked" ] || { cat /dev/null >"$FAKE/asked"; exit 1; }'), "python3")
+    tools = {name: "exit 9" for name in ("bwrap", "pasta", "nft", "ip")}
+    r = run_installer(tmp_path, stubs={**WORLD, **tools}, answers="\ny\n", os_release=FEDORA)
+    assert_handed_over(r, machine, "app")
+    assert not r.called("apt-get") and r.asked.count("press Enter") == 1
+
+
+# --- the download and the environment ------------------------------------------------------------
+
+def test_fresh_install_hands_over_from_app(tmp_path, machine):
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert_handed_over(r, machine, "app")
+    assert (machine.opt / "app/frontend/dist/index.html").read_text() == "the canvas"
+    assert sorted(p.name for p in machine.opt.iterdir()) == ["app"]
+    assert sorted(p.name for p in (machine.opt / "app").iterdir()) == ["backend", "frontend", "scripts"]
+    clone = r.called("git")[0]
+    assert clone.endswith(f"clone --depth 1 --branch v{VERSION} https://github.com/antoniobruchidev/team-ai.git "
+                          f"{machine.opt}/app.next")
+    name = f"teamai-frontend-{VERSION}.tar.gz"
+    assert [c.split()[-1] for c in r.called("curl")] == [f"{RELEASES}/v{VERSION}/{name}", f"{RELEASES}/v{VERSION}/{name}.sha256"]
+    pip = next(c for c in r.calls if " -m pip install " in c)
+    assert "--require-hashes" in pip and pip.endswith(f"-r {machine.opt}/app.next/backend/requirements.lock")
+    assert list((machine.fake / "tmp").iterdir()) == []
+
+
+def test_everything_downloaded_is_readable_by_the_operator(tmp_path, machine):
+    before = os.umask(0o077)
+    try:
+        run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    finally:
+        os.umask(before)
+    folders = [machine.opt / "app", machine.opt / "app/backend", machine.opt / "app/backend/.venv/bin"]
+    assert all(f.stat().st_mode & 0o055 == 0o055 for f in folders)
+    assert (machine.opt / "app/backend/requirements.lock").stat().st_mode & 0o044 == 0o044
+
+
+def test_bad_checksum_stops(tmp_path, machine):
+    (machine.fake / f"release/teamai-frontend-{VERSION}.tar.gz.sha256").write_text(
+        f"{'0' * 64}  teamai-frontend-{VERSION}.tar.gz\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert r.code == 1 and "checksum" in r.said
+    assert not (machine.opt / "app").exists() and not (machine.opt / "app.next/frontend").exists()
+
+
+@pytest.mark.parametrize("text", ["", "not a checksum\n"])
+def test_unreadable_checksum_stops(tmp_path, machine, text):
+    (machine.fake / f"release/teamai-frontend-{VERSION}.tar.gz.sha256").write_text(text)
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert r.code == 1 and "checksum" in r.said and not (machine.opt / "app").exists()
+
+
+def test_failed_download_stops_and_the_next_run_finishes(tmp_path, machine):
+    r = run_installer(tmp_path, stubs={**WORLD, "curl": "exit 22"}, answers="y\n")
+    assert r.code == 1 and "run the same command again" in r.said and not (machine.opt / "app").exists()
+    r = run_installer(tmp_path, stubs=WORLD)  # the folder is there: no sudo question left
+    assert_handed_over(r, machine, "app")
+    assert r.called("sudo") == ["sudo -v"]
+
+
+@pytest.mark.parametrize("problem", ["pip-fails", "imports-fail"])
+def test_environment_that_does_not_work_stops(tmp_path, machine, problem):
+    (machine.fake / problem).touch()
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert r.code == 1 and not (machine.opt / "app").exists()
+    assert not any("app.installer" in c for c in r.calls)
+
+
+def test_leftover_download_is_discarded(tmp_path, machine):
+    (machine.opt / "app.next").mkdir(parents=True)
+    (machine.opt / "app.next/half").touch()
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert_handed_over(r, machine, "app")
+    assert not (machine.opt / "app/half").exists() and not (machine.opt / "app.next").exists()
+
+
+# --- running it again ----------------------------------------------------------------------------
+
+def test_same_version_hands_over_directly(tmp_path, machine):
+    machine.install(VERSION)
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert_handed_over(r, machine, "app")
+    assert not r.called("sudo") and not r.called("git") and not r.called("curl")
+
+
+def test_broken_environment_is_rebuilt(tmp_path, machine):
+    app = machine.install(VERSION, broken=True)
+    (app / ".env").write_text("MINE=1")
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert_handed_over(r, machine, "app")
+    assert not (app / "backend/.venv/broken").exists()
+    assert (app / ".env").read_text() == "MINE=1" and not r.called("git") and not r.called("curl")
+    assert sorted(p.name for p in (app / "backend").iterdir()) == [".venv", "requirements.lock"]
+
+
+def test_broken_environment_stays_until_the_new_one_works(tmp_path, machine):
+    app = machine.install(VERSION, broken=True)
+    (machine.fake / "pip-fails").touch()
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert r.code == 1 and (app / "backend/.venv/broken").exists()
+
+
+def test_older_version_is_refused(tmp_path, machine):
+    machine.install("0.10.0")  # newer than 0.4.0, though not as text
+    r = refused(tmp_path, machine)
+    assert "0.10.0" in r.said and VERSION in r.said
+
+
+def test_unrecognised_program_folder_is_refused(tmp_path, machine):
+    (machine.opt / "app").mkdir(parents=True)
+    refused(tmp_path, machine)
+
+
+def test_upgrade_hands_over_from_app_next(tmp_path, machine):
+    app = machine.install("0.3.9")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert_handed_over(r, machine, "app.next")
+    assert "0.3.9" in r.asked and VERSION in r.asked
+    assert 'VERSION="0.3.9"' in (app / "scripts/install.sh").read_text()
+
+
+def test_no_to_the_upgrade_changes_nothing(tmp_path, machine):
+    machine.install("0.3.9")
+    (machine.root / "etc/os-release").write_text(UBUNTU_2404)
+    before = machine.files()
+    r = run_installer(tmp_path, stubs=WORLD, answers="n\n")
+    assert r.code == 0 and machine.files() == before and not r.called("sudo")
+
+
+@pytest.mark.parametrize("working", ["app", "app.previous", "app.next"])
+def test_unfinished_switch_is_put_right_first(tmp_path, machine, working):
+    for folder in ("app", "app.previous", "app.next"):
+        machine.install(VERSION, folder, broken=folder != working)
+    (machine.opt / "upgrade.json").write_text("{}")
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert_handed_over(r, machine, "app")
+    backend = machine.opt / working / "backend"
+    recover = r.calls.index(f"recover in {backend} from {r.tty}")
+    assert not any("sudo" in c or "import app.main" in c for c in r.calls[:recover])
+
+
+def test_unfinished_switch_with_no_working_python(tmp_path, machine):
+    machine.install(VERSION, broken=True)
+    (machine.opt / "upgrade.json").write_text("{}")
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert_handed_over(r, machine, "app")
+    assert any(c.startswith("recover in ") for c in r.calls)
+
+
+def test_failed_recovery_stops(tmp_path, machine):
+    machine.install(VERSION)
+    (machine.opt / "upgrade.json").write_text("{}")
+    (machine.fake / "recover-fails").touch()
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert r.code == 1 and (machine.opt / "upgrade.json").exists()
+    assert not any(c.startswith("install in") for c in r.calls)
