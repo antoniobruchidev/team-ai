@@ -25,6 +25,7 @@ from .system import Result, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 PORT = 7440
+SANDBOX = "sandbox"  # in state.skipped: the person went on without a sandbox that fully works
 # The tests point these elsewhere.
 BASE = f"http://127.0.0.1:{PORT}"
 SYSTEM_ROOT = Path("/")
@@ -388,7 +389,7 @@ def is_current(sys: System, paths: Paths, state: State) -> bool:
     if state.restart_needed or state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths):
         return False
     try:
-        return is_running(sys) and ("sandbox" in state.skipped or not sandbox_problem(paths))
+        return is_running(sys) and (SANDBOX in state.skipped or not sandbox_problem(paths))
     except StepFailed:
         return False
 
@@ -405,13 +406,13 @@ def _journal(sys: System, paths: Paths) -> str:
 def check_sandbox(sys: System, paths: Paths, state: State) -> None:
     """Asks whether to go on when workflows cannot run code here."""
     problem = sandbox_problem(paths)
-    state.skipped = [item for item in state.skipped if item != "sandbox"]
+    state.skipped = [item for item in state.skipped if item != SANDBOX]
     if not problem:
         return
     sys.say(f"TeamAI runs, but its sandbox does not fully work: {problem}")
     if not sys.yes("Go on without it?", default=False):
         raise StepFailed("The installer stopped, so that you can repair the sandbox first.")
-    state.skipped.append("sandbox")
+    state.skipped.append(SANDBOX)
 
 
 def sandbox_problem(paths: Paths) -> str:
@@ -420,7 +421,8 @@ def sandbox_problem(paths: Paths) -> str:
     if not status["available"]:
         return f"code nodes will not run ({status['reason']})."
     if not status["network"]:
-        return f"code nodes that use the network will not run ({status['network_reason']})."
+        return ("code nodes that use the network will not run, and the libraries of code nodes cannot be installed "
+                f"({status['network_reason']}).")
     return ""
 
 

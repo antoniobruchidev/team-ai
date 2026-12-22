@@ -276,8 +276,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
 - `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:4e5fd770-->
 - `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:977daac0-->
-- `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:4444e7b2-->
-- `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:960ad5eb-->
+- `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:54185c56-->
+- `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:87fbd2e9-->
 - `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:7653f3b1-->
 - `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:d2857f49-->
 - `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:b24d2bd7-->
@@ -692,7 +692,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:9190ca62-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:61743903-->
 - `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:fb63eae9-->
-- `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:199b35f6-->
+- `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:5d5cf852-->
 - `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->
 - `test_service.py` — Tests the unit, private files, sandbox permissions, start and stop, health, owner API and the teamai command file. <!--hash:b4c296dc-->
 - `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:fe075abe-->

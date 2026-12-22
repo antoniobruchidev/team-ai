@@ -318,7 +318,24 @@ def test_the_summary_when_all_works(ctx, devices):
     assert "with voice, the terminal password, a paired phone" in text
 
 
-def test_the_summary_names_what_was_skipped(ctx):
+@pytest.mark.parametrize("sandbox, said, unsaid", [
+    ({"available": True, "network": False, "reason": None, "network_reason": "pasta failed"},
+     ["code nodes that use the network", "libraries", "pasta failed"], ["so code nodes will not run"]),
+    ({"available": False, "network": False, "reason": "no bwrap", "network_reason": "no bwrap"},
+     ["code nodes will not run", "no bwrap"], ["use the network"]),
+    ({"available": True, "network": True, "reason": None, "network_reason": None}, [], ["sandbox", "code nodes"])])
+def test_the_summary_says_what_of_the_sandbox_does_not_work(ctx, teamai, sandbox, said, unsaid):
+    """The third was repaired after the person went on without it."""
+    teamai.sandbox = sandbox
+    c = ctx(Computer(), skipped=["sandbox"], phone="no")
+    phone.finish(c)
+    left = shown(c).split("Not set up", 1)[1]
+    assert all(part in left for part in said) and not any(part in left for part in unsaid)
+    assert State.load(c.paths).skipped == (["sandbox"] if said else [])
+
+
+def test_the_summary_names_what_was_skipped(ctx, teamai):
+    teamai.sandbox.update(available=False, reason="no bwrap")
     c = ctx(Computer(), agents=["codex"],
             skipped=["subscription", "voice", "password", "pairing", "sandbox", "codex-sandbox"])
     phone.finish(c)

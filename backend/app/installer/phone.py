@@ -285,7 +285,6 @@ def finish_done(ctx: "Ctx") -> bool:
 
 # What state.skipped may name, in the order of the walkthrough.
 _LEFT_OUT = {
-    "sandbox": "The sandbox does not work, so code nodes will not run. To see why, run: teamai status",
     subscription.SKIPPED: "The Operator cannot start, or not with every subscription you chose, until you connect it",
     subscription.LOGIN_CHECK: "The check that the Operator's sign-in is closed to your account",
     subscription.SANDBOX: f"Codex's own sandbox does not work here, so a Codex Operator is not safe to run yet. See "
@@ -300,6 +299,13 @@ _LEFT_OUT = {
 def finish(ctx: "Ctx") -> None:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
     _check_running(sys)
+    left_out = dict(_LEFT_OUT)
+    if service.SANDBOX in state.skipped:
+        problem = service.sandbox_problem(paths)
+        if problem:
+            left_out = {service.SANDBOX: f"The sandbox does not fully work: {problem}", **left_out}
+        else:  # repaired since the person went on without it
+            state.skipped = [item for item in state.skipped if item != service.SANDBOX]
     skipped = set(state.skipped)
     if state.phone != "yes" or vpn.SKIPPED in skipped:
         skipped = skipped - {vpn.SKIPPED, voice.SKIPPED, PASSWORD, PAIRING} | {NOT_WANTED}
@@ -314,8 +320,8 @@ def finish(ctx: "Ctx") -> None:
                      + (f", with {', '.join(works)}" if works else ""))
     if skipped:
         lines += ["", "Not set up, or not working:"]
-        lines += [f"  - {text}" for name, text in _LEFT_OUT.items() if name in skipped]
-        lines += [f"  - {name}" for name in sorted(skipped - set(_LEFT_OUT))]
+        lines += [f"  - {text}" for name, text in left_out.items() if name in skipped]
+        lines += [f"  - {name}" for name in sorted(skipped - set(left_out))]
         lines.append("To set up a part that was skipped, run: teamai setup")
     lines += ["", f"Your data is in {paths.data}",
               f"To upgrade, run the same command again: {service.COMMAND}",
