@@ -4,7 +4,17 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 ## Install
 
-These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
+On Ubuntu 24.04 or newer, or Debian 12 or newer, run this as your normal user:
+
+```bash
+curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
+```
+
+It installs TeamAI and runs it in the background. It also connects Claude or Codex for the Operator and, if you want them, phone access, voice and the terminal password. It shows each `sudo` command and waits for your yes. What it does, other systems, upgrade and uninstall are in [docs/guide/install.md](docs/guide/install.md).
+
+## Install by hand
+
+For development, or to set each part up yourself. These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
 
 ### 1. Requirements
 
@@ -43,7 +53,7 @@ Then open `http://localhost:7441/?workflow=example-loop`.
 ### 4. Optional
 
 - **Serve the built UI from the backend** instead of the dev servers: see [Production](#production).
-- **Phone access** over Tailscale, and voice messages to the Operator: [docs/guide/phone-access.md](docs/guide/phone-access.md), [docs/guide/phone-voice.md](docs/guide/phone-voice.md). Voice transcription needs a Whisper environment of your own (see [Phone access](#phone-access) below).
+- **Phone access** over Tailscale, and voice messages to the Operator: [docs/guide/phone-access.md](docs/guide/phone-access.md), [docs/guide/phone-voice.md](docs/guide/phone-voice.md). Voice transcription needs the [transcribe](https://github.com/antoniobruchidev/transcribe) service or a Whisper environment of your own.
 - **Telegram** notifications through a bot of your own: [docs/guide/telegram.md](docs/guide/telegram.md).
 - **Packages and the deployer**, to run a workflow on a server: [docs/guide/packages.md](docs/guide/packages.md), [docs/guide/deployer.md](docs/guide/deployer.md).
 - **Eyeball** is a separate tool used while developing TeamAI itself. TeamAI runs without it.

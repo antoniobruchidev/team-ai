@@ -60,6 +60,8 @@ Restarting the backend stops the Operator; Start resumes the same conversation.
 
 ## Operator as its own OS user
 
+If you installed TeamAI with [the one-command installer](install.md), it has run this setup for you. To connect or change Claude or Codex, run `teamai setup`.
+
 The Operator always runs as its own OS user, `harness-operator`. This is a required step before the first Start. Without it, Start is refused and the node shows:
 
 > The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the variables it prints in .env (see docs/guide/operator.md).
@@ -88,6 +90,9 @@ sudo scripts/setup-operator-user.sh --opencode $(command -v opencode)
 # with a Codex Operator too (then sign it in, once, as in "Codex" above):
 sudo scripts/setup-operator-user.sh --codex $(command -v codex)
 
+# Codex alone, on a machine without Claude Code:
+sudo scripts/setup-operator-user.sh --no-claude --codex $(command -v codex)
+
 # print the sudo rules without changing anything (needs no root):
 scripts/setup-operator-user.sh --print-sudoers --opencode $(command -v opencode)
 ```
@@ -100,6 +105,8 @@ HARNESS_OPERATOR_DIR=/var/lib/harness/operator
 HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
 HARNESS_OPERATOR_REPOS=/var/lib/harness/repos
 ```
+
+With Codex alone, also add `HARNESS_DEFAULT_OPERATOR_AGENT=codex`, so that new workflows do not get a Claude Code Operator that cannot start. The super-operator is not available then: it needs Claude Code.
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 

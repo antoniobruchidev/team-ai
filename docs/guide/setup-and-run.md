@@ -2,6 +2,8 @@
 
 TeamAI is a ComfyUI-style canvas for agentic workflows: a FastAPI backend (port 7440) runs the graph and a Vite/React frontend (port 7441 in development) edits and observes it. This page covers installing it, running it, signing in, and running the tests.
 
+To only use TeamAI, the one-command installer does all of this for you: see [Install TeamAI with one command](install.md). The steps below are for a checkout that you run and change yourself.
+
 ## Prerequisites
 
 - Python 3.13 (installed with pyenv)

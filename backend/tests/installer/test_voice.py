@@ -18,7 +18,7 @@ from .fakes import FakeSystem
 SMALL, LARGE = "Systran/faster-whisper-small", "Systran/faster-whisper-large-v3"
 HEARD = "Good morning. Please open the whether workflow. The blue bicycle in the garden shed needs a new chain."
 NEW, OLD = "new-token-abc", "old-token-xyz"
-INSTALL = "tool install git+https://github.com/antoniobruchidev/transcribe@v0.1.0"
+INSTALL = "tool install git+https://github.com/antoniobruchidev/transcribe@v0.2.0"
 
 
 class Transcribe:
@@ -396,6 +396,44 @@ def test_whatever_fails_the_install_goes_on(ctx, home, server, downloads, answer
     voice.run(c)
     assert failed(c) and reason in shown(c) and setting(c, voice.URL) is None
     assert "secret-ish" not in c.sys.log.read_text()
+
+
+# --- what transcribe's own setup leaves behind: from v0.2.0 it waits up to a minute for the service ---
+
+def test_a_setup_that_ends_well_while_the_model_still_loads_is_waited_for(ctx, home, server, downloads):
+    loading = {"ok": True, "model": SMALL, "loaded": False}
+    server.health = [loading, loading, loading, {"ok": True, "model": SMALL, "loaded": True}]
+    program(home, "uv")
+    c = ctx(Computer(["y", "", "y"], home, server))
+    voice.run(c)
+    assert "Waiting until the service has loaded its model" in shown(c)
+    assert State.load(c.paths).voice == "local" and len(server.clips) == 1
+
+
+class FailingSetup(Computer):
+    """transcribe's setup writes its settings and then exits with an error, as when its service does not come up."""
+
+    def run(self, argv, **kwargs):
+        done = super().run(argv, **kwargs)
+        return Result(1, "", "") if argv[-2:] == ["setup", "--service"] else done
+
+
+@pytest.mark.parametrize("health, said", [
+    (None, "Nothing answers at {address}"),
+    ({"ok": True, "model": LARGE, "loaded": True}, f"answers at {{address}} with the model {LARGE}, not {SMALL}"),
+    ({"ok": False, "model": SMALL, "loaded": False, "error": "no libcublas"}, "could not load its model: no libcublas"),
+])
+def test_a_setup_that_fails_says_what_answers_now(ctx, home, server, health, said):
+    program(home, "uv")
+    server.health = [health]
+    c = ctx(FailingSetup(["y", "", "y"], home, server))
+    if health is None:  # its settings name a port where nothing listens
+        server.port = 1
+    voice.run(c)
+    address = f"http://127.0.0.1:{server.port}"
+    assert failed(c) and "did not finish" in shown(c) and said.format(address=address) in shown(c)
+    assert "journalctl --user -u transcribe" in shown(c) and setting(c, voice.URL) is None
+    assert not any("token" in call for call in c.sys.calls)
 
 
 @pytest.mark.parametrize("health, reason", [

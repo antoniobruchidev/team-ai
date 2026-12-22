@@ -6,6 +6,12 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards.
+- The Operator can be set up with Codex alone, without Claude Code.
+- A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
+
 ### Fixed
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.

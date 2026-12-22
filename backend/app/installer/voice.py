@@ -23,7 +23,7 @@ from .system import Declined, StepFailed, System
 if TYPE_CHECKING:
     from .cli import Ctx
 
-TAG = "v0.1.0"
+TAG = "v0.2.0"
 SOURCE = f"git+https://github.com/antoniobruchidev/transcribe@{TAG}"
 UV_INSTALLER = "https://astral.sh/uv/install.sh"
 AMD_BUILDS = "https://github.com/OpenNMT/CTranslate2/releases"
@@ -237,8 +237,26 @@ def _install(sys: System, paths: Paths) -> None:
             "then runs in the background.\n"
             + ("Do not press Enter for the device: type cpu at the first question, unless you downloaded the file for "
                "AMD graphics." if amd else "Enter takes what it suggests."))
+    # It waits up to a minute for its service. It ends well also when the model is still loading then,
+    # which _wait_loaded goes on with, and with an error when nothing or another model answers.
     if sys.attach([program, "setup", "--service"], env=path):
-        raise _Problem("transcribe's own setup did not finish. The reason is above.")
+        raise _Problem(f"transcribe's own setup did not finish. The reason is above. {_after_failed_setup()}")
+
+
+def _after_failed_setup() -> str:
+    """What answers now, and where to look."""
+    address, chosen = _here(), _settings().get("model")
+    health, _ = _health(address)
+    if health is None:
+        found = f"Nothing answers at {address} now."
+    elif health.get("error"):
+        found = f"Its service could not load its model: {_plain(health['error'])}"
+    elif chosen and health["model"] != chosen:
+        found = (f"A service answers at {address} with the model {_plain(health['model'])}, not {_plain(chosen)}: "
+                 "another program may be using that port.")
+    else:
+        found = f"A service answers at {address} now."
+    return f"{found}\nIf its service did not start, this says why: journalctl --user -u transcribe"
 
 
 def _get_uv(sys: System, paths: Paths) -> str:

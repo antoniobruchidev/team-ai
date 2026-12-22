@@ -319,7 +319,7 @@ About 420 MB unpacked: say so before downloading, and delete the download once c
 
 **Files:** Modify `src/transcribe/config.py`, `setup_cmd.py`, `app.py:28,237`, `cli.py`, `README.md`, `CHANGELOG.md`. Test: `tests/test_setup.py`, `tests/test_config.py`, `tests/test_app_clips.py`.
 
-**Interfaces — Produces:** `Settings.clip_timeout_s: float = 120`; `transcribe setup --service` (writes and enables the unit without asking); tag `v0.1.0`.
+**Interfaces — Produces:** `Settings.clip_timeout_s: float = 120`; `transcribe setup --service` (writes and enables the unit without asking); tag `v0.2.0`.
 
 - [ ] **Step 1: Write the failing tests:**
   - On `cpu` the suggested model is `Systran/faster-whisper-small` and the saved `clip_timeout_s` is 240; on a GPU they are large-v3 and 120.
@@ -344,7 +344,7 @@ The test clip is about 60 seconds of made-up English text spoken by espeak-ng, O
 
 - [ ] **Step 1: Write the failing voice tests:**
   - A service answering `/healthz` on 7390 is offered first. Another computer's address and token can be typed; the token is hidden.
-  - Installing says the size first, installs `uv` from `https://astral.sh/uv/install.sh` when missing, then runs `uv tool install git+https://github.com/antoniobruchidev/transcribe@v0.1.0` and `transcribe setup --service` in the terminal.
+  - Installing says the size first, installs `uv` from `https://astral.sh/uv/install.sh` when missing, then runs `uv tool install git+https://github.com/antoniobruchidev/transcribe@v0.2.0` and `transcribe setup --service` in the terminal.
   - An AMD card (`/dev/kfd`) prints the extra step and suggests typing `cpu`.
   - An existing token named `teamai` is revoked before a new one is made. `.env` gets the address and token; the log has no token.
   - On CPU, `HARNESS_VOICE_TIMEOUT_S=250` is written; on a graphics card it is not.
