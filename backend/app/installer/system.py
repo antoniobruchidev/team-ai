@@ -1,0 +1,236 @@
+"""The installer's only way to the computer and to the person: commands, sudo consent, questions, the
+log and the one-at-a-time lock.
+
+Standard library only: an upgrade runs this while the Python environment's files move."""
+import fcntl
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import termios
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
+
+LOCK_FD = 9  # the descriptor scripts/install.sh locks the home folder on
+NOT_STARTED, TIMED_OUT = 127, 124
+SUDO_TIMEOUT = 600  # a captured sudo command may wait for a password first
+
+
+class Declined(Exception):
+    """The person said no to a sudo command."""
+
+
+class StepFailed(Exception):
+    """str() is the sentence shown to the person."""
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    out: str
+    err: str
+
+
+class System:
+    def __init__(self, log: Path, *, stdin: TextIO | None = None, stdout: TextIO | None = None):
+        self.log = log
+        self.stdin = stdin or sys.stdin
+        self.stdout = stdout or sys.stdout
+        self._hidden: set[str] = set()
+
+    # --- commands ---
+
+    def run(self, argv: list[str], *, input: str | None = None, timeout: float = 60,
+            env: dict[str, str] | None = None) -> Result:
+        """Runs a command and captures what it prints. Without `input` it reads nothing."""
+        stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+        try:
+            done = subprocess.run(argv, **stdin, capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, env=_environment(env))
+            result = Result(_code(done.returncode), done.stdout, done.stderr)
+        except subprocess.TimeoutExpired:
+            result = Result(TIMED_OUT, "", f"Stopped after {timeout:g} seconds.")
+        except OSError as error:
+            result = Result(NOT_STARTED, "", str(error))
+        self._log_command(argv, result)
+        return result
+
+    def attach(self, argv: list[str]) -> int:
+        """Runs a command that talks to the person itself: it gets the terminal."""
+        self.stdout.flush()
+        try:
+            code, error = _code(subprocess.run(argv, env=_environment(None)).returncode), ""
+        except OSError as failure:
+            code, error = NOT_STARTED, str(failure)
+        self._log_command(argv, Result(code, "", error))
+        # sudo gives its command a terminal of its own, so Ctrl-C may reach only the child.
+        if code == 128 + signal.SIGINT:
+            raise KeyboardInterrupt
+        return code
+
+    def sudo(self, why: str, argv: list[str], *, attach: bool = False, input: str | None = None) -> Result:
+        """Shows why and the whole command, and runs it only after a yes."""
+        if attach and input is not None:
+            raise ValueError("An attached command reads the terminal, so it takes no input.")
+        command = ["sudo", *argv]
+        self.say(why)
+        self.say(f"    {shlex.join(command)}")
+        if not self.yes("Run it?", default=False):
+            raise Declined(self._mask(shlex.join(command)))
+        if attach:
+            return Result(self.attach(command), "", "")
+        return self.run(command, input=input, timeout=SUDO_TIMEOUT)
+
+    # --- the person ---
+
+    def say(self, text: str) -> None:
+        self._show(f"{text}\n")
+        self._write_log(text)
+
+    def yes(self, question: str, default: bool = True) -> bool:
+        while True:
+            answer = self._answer(f"{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
+            if not answer:
+                return default
+            if answer in ("y", "yes", "n", "no"):
+                return answer[0] == "y"
+            self._show("Please answer y or n.\n")
+
+    def choose(self, question: str, options: list[tuple[str, str]], default: str) -> str:
+        """`options` are (key, label). The person types a number or a key; the key is returned."""
+        keys = [key for key, _ in options]
+        numbers = {str(number): key for number, key in enumerate(keys, 1)}
+        lines = "".join(f"  {number}) {label}\n" for number, (_, label) in enumerate(options, 1))
+        self._show(f"{question}\n{lines}")
+        while True:
+            answer = self._answer(f"Choose [{keys.index(default) + 1}]: ").strip()
+            if not answer:
+                return default
+            if answer in numbers:
+                return numbers[answer]
+            if answer in keys:
+                return answer
+            self._show(f"Please type a number from 1 to {len(keys)}.\n")
+
+    def ask(self, question: str, *, secret: bool = False) -> str:
+        """A secret is returned as typed, is not shown, and is hidden from the log from now on."""
+        if not secret:
+            return self._answer(f"{question} ").strip()
+        with self._without_echo():
+            answer = self._answer(f"{question} ")
+        self.hide(answer)
+        self.hide(answer.strip())  # a caller may trim a pasted token before using it
+        return answer
+
+    def hide(self, value: str) -> None:
+        if value:
+            self._hidden.add(value)
+
+    def _show(self, text: str) -> None:
+        self.stdout.write(text)
+        self.stdout.flush()
+
+    def _answer(self, prompt: str) -> str:
+        self._show(prompt)
+        line = self.stdin.readline()
+        if not line:
+            raise StepFailed("There is no more input to answer the question with, so the installer stopped.")
+        return line.removesuffix("\n")
+
+    @contextmanager
+    def _without_echo(self):
+        if not self.stdin.isatty():
+            yield
+            return
+        fd = self.stdin.fileno()
+        before = termios.tcgetattr(fd)
+        quiet = termios.tcgetattr(fd)
+        quiet[3] &= ~termios.ECHO  # the local modes
+        termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
+        try:
+            yield
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, before)
+            self._show("\n")  # the Enter was not echoed either
+
+    # --- the log ---
+
+    def _mask(self, text: str) -> str:
+        # Also as shlex quotes it, which is how a command is shown.
+        forms = self._hidden | {value.replace("'", """'"'"'""") for value in self._hidden}
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, "***")
+        return text
+
+    def _log_command(self, argv: list[str], result: Result) -> None:
+        entry = f"$ {shlex.join(argv)}\nexit {result.code}"
+        if result.code:
+            entry += "".join(f"\n{text.rstrip()}" for text in (result.out, result.err) if text.strip())
+        self._write_log(entry)
+
+    def _write_log(self, text: str) -> None:
+        entry = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {self._mask(text)}\n"
+        try:
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            self.log.parent.chmod(0o700)
+            fd = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with open(fd, "w", encoding="utf-8", errors="replace") as log:
+                os.fchmod(fd, 0o600)
+                log.write(entry)
+        except OSError as error:
+            raise StepFailed(f"The log {self.log} cannot be written: {error.strerror}.") from error
+
+
+def _environment(extra: dict[str, str] | None) -> dict[str, str]:
+    """C.UTF-8 so that output which is parsed is in English."""
+    return {**os.environ, **(extra or {}), "LC_ALL": "C.UTF-8"}
+
+
+def _code(returncode: int) -> int:
+    """A command ended by a signal gets the number a shell would give it."""
+    return returncode if returncode >= 0 else 128 - returncode
+
+
+# --- one installer at a time ---
+
+def hold_lock(home: Path) -> None:
+    """Locks the home folder until this process ends, also across os.execv. Child commands do not get
+    the descriptor: subprocess closes it."""
+    try:
+        if _is_open_on(LOCK_FD, home):  # inherited: locking it again succeeds
+            _lock(LOCK_FD)
+            return
+        fd = os.open(home, os.O_RDONLY)
+        _lock(fd)
+        # It survives os.execv only on LOCK_FD, where the next program looks for it. Kept open on
+        # another number it would make that program see a second installer, so there it closes.
+        if fd == LOCK_FD:
+            os.set_inheritable(fd, True)
+        elif not _is_open(LOCK_FD):
+            os.dup2(fd, LOCK_FD)
+            os.close(fd)
+    except BlockingIOError:
+        raise StepFailed("The installer is already running in another terminal.") from None
+    except OSError as error:
+        raise StepFailed("The installer could not make sure that it runs only once, so it stopped: "
+                         f"{error}.") from error
+
+
+def _lock(fd: int) -> None:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _is_open(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
+
+
+def _is_open_on(fd: int, path: Path) -> bool:
+    return _is_open(fd) and os.path.samestat(os.fstat(fd), os.stat(path))

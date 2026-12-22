@@ -269,6 +269,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `service.py` — The owner's GitHub access: one token, the origin repository, and the REST calls that tickets need. <!--hash:c0008c2e-->
 - `watch.py` — Polls GitHub for the pull request of each sent ticket and marks tickets merged or closed unmerged. <!--hash:7ddb8469-->
 
+## backend/app/installer/
+
+- `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
+- `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:1b809963-->
+- `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:aefc53cf-->
+
 ## backend/app/library/
 
 - `__init__.py` — Empty package marker for the library module; holds no code. <!--hash:e69de29b-->
@@ -664,7 +670,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/installer/
 
 - `__init__.py` — Empty package marker for the installer tests. <!--hash:e69de29b-->
+- `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list. <!--hash:97d17f0c-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:d1376ffb-->
+- `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:608fd05f-->
+- `test_system.py` — Tests sudo consent, the questions, running commands, the masked log and the one-installer-at-a-time lock. <!--hash:8284d3bf-->
 
 ## backend/tests/library/
 
