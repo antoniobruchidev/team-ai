@@ -133,11 +133,11 @@ def test_the_whole_install(paths, teamai, system_root):
                 paths.command.write_text(service.command_text(paths))
             return super().run(argv, **kwargs)
 
-    system = Computer(["y"] * 3)
+    system = Computer([*["y"] * 3, "later"])
     assert cli.main(["install"], system, paths) == 0, system.output.getvalue()
     assert record_at_start == [""]
     state = State.load(paths)
-    assert state.version == "0.4.0" and state.finished
+    assert state.version == "0.4.0" and state.finished and state.skipped == ["subscription"]
     assert teamai.token not in system.output.getvalue()
 
     # The computer itself is still as it was (nothing ran), so only that step is not done.
@@ -183,6 +183,19 @@ def test_a_recorded_install_whose_port_another_teamai_holds_is_not_done(paths, t
     system.listeners = [77]
     assert cli.main(["install"], system, paths) == 1
     assert "Port 7440" in system.output.getvalue() and teamai.requests == []
+
+
+def test_settings_that_a_stopped_step_left_unread_are_read_by_the_next_run(paths, teamai, monkeypatch):
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name == "TeamAI running"])
+    installed(paths, restart_needed=True)
+    (paths.config / "owner_token").write_text(teamai.token)
+    paths.unit.write_text(service.unit_text(paths))
+    system = ServiceSystem(running=True)
+    assert cli.main(["install"], system, paths) == 0
+    assert "systemctl --user stop teamai" in system.calls and system.calls[-1] == "systemctl --user start teamai"
+    assert not State.load(paths).restart_needed
+    again = ServiceSystem(running=True)
+    assert cli.main(["install"], again, paths) == 0 and again.calls == []
 
 
 # --- setup ---

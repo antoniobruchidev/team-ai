@@ -46,7 +46,7 @@ def test_the_record_is_saved_privately_and_read_back(tmp_path):
     paths = made_paths(tmp_path)
     state = State.load(paths)
     state.version, state.agents, state.serve_port = "0.4.0", ["claude"], 7443
-    state.voice, state.finished = "local", True
+    state.voice, state.finished, state.restart_needed = "local", True, True
     old = os.umask(0)
     try:
         state.save()
@@ -71,7 +71,7 @@ def test_keys_of_a_newer_version_are_kept(tmp_path):
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"\xff", b'{"agents": "claude"}', b'{"serve_port": "443"}',
-                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"skipped": [1]}',
+                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"restart_needed": 0}', b'{"skipped": [1]}',
                                      b'{"phone": "maybe"}'])
 def test_an_unreadable_record_is_named(tmp_path, content):
     paths = made_paths(tmp_path)

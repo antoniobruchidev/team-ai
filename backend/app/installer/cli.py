@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import service
+from . import service, subscription
 from .service import COMMAND
 from .state import Paths, State, env_get
 from .system import Declined, StepFailed, System, hold_lock
@@ -39,7 +39,10 @@ class Command:
 # --- the steps ---
 
 def _start(ctx: Ctx) -> None:
-    service.start(ctx.sys, ctx.paths)
+    if ctx.state.restart_needed:
+        service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+    else:
+        service.start(ctx.sys, ctx.paths)
     ctx.state.version = service.installed_version(ctx.paths)  # only now: it has been healthy
     service.check_sandbox(ctx.sys, ctx.paths, ctx.state)
 
@@ -51,6 +54,7 @@ STEPS: list[Step] = [
     Step("TeamAI running", lambda c: service.is_current(c.sys, c.paths, c.state), _start),
     Step("the teamai command", lambda c: service.command_ready(c.paths),
          lambda c: service.install_command(c.sys, c.paths)),
+    Step("subscription", subscription.done, subscription.run),
 ]
 
 # The names of the steps that `teamai setup` offers, once they are in STEPS.

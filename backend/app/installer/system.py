@@ -45,32 +45,34 @@ class System:
     # --- commands ---
 
     def run(self, argv: list[str], *, input: str | None = None, timeout: float = 60,
-            env: dict[str, str] | None = None) -> Result:
-        """Runs a command and captures what it prints. Without `input` it reads nothing."""
+            env: dict[str, str] | None = None, cwd: str | None = None, private: bool = False) -> Result:
+        """Runs a command and captures what it prints. Without `input` it reads nothing. What a private
+        one prints stays out of the log, also when it fails."""
         stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         try:
             done = subprocess.run(argv, **stdin, capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout, env=_environment(env))
+                                  timeout=timeout, env=_environment(env), cwd=cwd)
             result = Result(_code(done.returncode), done.stdout, done.stderr)
         except subprocess.TimeoutExpired:
             result = Result(TIMED_OUT, "", f"Stopped after {timeout:g} seconds.")
         except OSError as error:
             result = Result(NOT_STARTED, "", str(error))
-        self._log_command(argv, result)
+        self._log_command(argv, Result(result.code, "", "") if private else result)
         return result
 
-    def attach(self, argv: list[str]) -> int:
+    def attach(self, argv: list[str], *, cwd: str | None = None) -> int:
         """Runs a command that talks to the person itself: it gets the terminal."""
         self.stdout.flush()
         try:
-            code, error = _code(subprocess.run(argv, env=_environment(None)).returncode), ""
+            code, error = _code(subprocess.run(argv, env=_environment(None), cwd=cwd).returncode), ""
         except OSError as failure:
             code, error = NOT_STARTED, str(failure)
         self._log_command(argv, Result(code, "", error))
         _stop_if_interrupted(code)
         return code
 
-    def sudo(self, why: str, argv: list[str], *, attach: bool = False, input: str | None = None) -> Result:
+    def sudo(self, why: str, argv: list[str], *, attach: bool = False, input: str | None = None,
+             cwd: str | None = None) -> Result:
         """Shows why and the whole command, and runs it only after a yes."""
         if attach and input is not None:
             raise ValueError("An attached command reads the terminal, so it takes no input.")
@@ -80,8 +82,8 @@ class System:
         if not self.yes("Run it?", default=False):
             raise Declined(self.mask(shlex.join(command)))
         if attach:
-            return Result(self.attach(command), "", "")
-        result = self.run(command, input=input, timeout=SUDO_TIMEOUT)
+            return Result(self.attach(command, cwd=cwd), "", "")
+        result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
         _stop_if_interrupted(result.code)
         return result
 

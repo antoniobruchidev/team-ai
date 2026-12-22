@@ -20,7 +20,8 @@ def made_paths(tmp_path: Path) -> Paths:
 class FakeSystem(System):
     """`results` is keyed by a prefix of the command joined with spaces; the longest prefix wins and a
     command with none succeeds with no output. `calls` holds every command, joined the same
-    way, and `inputs` what each was given to read."""
+    way, `inputs` what each was given to read, `folders` where it ran and `private` those whose output
+    stays out of the log."""
 
     def __init__(self, answers: list[str] | None = None, results: dict[str, Result] | None = None,
                  log: Path | None = None):
@@ -30,16 +31,21 @@ class FakeSystem(System):
         self.results = results or {}
         self.calls: list[str] = []
         self.inputs: list[str | None] = []
+        self.folders: list[str | None] = []
+        self.private: list[str] = []
 
-    def run(self, argv, *, input=None, timeout=60, env=None) -> Result:
+    def run(self, argv, *, input=None, timeout=60, env=None, cwd=None, private=False) -> Result:
         command = " ".join(argv)
         self.calls.append(command)
         self.inputs.append(input)
+        self.folders.append(cwd)
+        if private:
+            self.private.append(command)
         matching = [prefix for prefix in self.results if command.startswith(prefix)]
         return self.results[max(matching, key=len)] if matching else Result(0, "", "")
 
-    def attach(self, argv) -> int:
-        return self.run(argv).code
+    def attach(self, argv, *, cwd=None) -> int:
+        return self.run(argv, cwd=cwd).code
 
 
 class ServiceSystem(FakeSystem):
@@ -61,7 +67,7 @@ class ServiceSystem(FakeSystem):
     def asked(self) -> None:
         """Runs before each question about the service."""
 
-    def run(self, argv, *, input=None, timeout=60, env=None) -> Result:
+    def run(self, argv, **kwargs) -> Result:
         if argv[:4] == ["systemctl", "--user", "show", "teamai"]:
             self.queries.append(" ".join(argv))
             self.asked()
@@ -72,7 +78,7 @@ class ServiceSystem(FakeSystem):
             self.queries.append(" ".join(argv))
             users = ["" if pid is None else f'users:(("python",pid={pid},fd=13))' for pid in self.listeners]
             return Result(0, "".join(f"LISTEN 0 2048 127.0.0.1:7440 0.0.0.0:* {user}\n" for user in users), "")
-        result = super().run(argv, input=input, timeout=timeout, env=env)
+        result = super().run(argv, **kwargs)
         if argv[:2] == ["systemctl", "--user"] and result.code == 0:
             if argv[2] in ("start", "restart"):
                 self.started()

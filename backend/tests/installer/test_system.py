@@ -216,6 +216,19 @@ def test_the_log_holds_commands_codes_and_only_failed_output(tmp_path):
     assert log[:2] == "20"  # each entry starts with its time
 
 
+def test_what_a_private_command_prints_stays_out_of_the_log_when_it_fails(tmp_path):
+    system = real(tmp_path)
+    result = system.run(["sh", "-c", "echo me@$((1+1)).example | tee /dev/stderr; exit 1"], private=True)
+    assert result == Result(1, "me@2.example\n", "me@2.example\n")
+    assert "exit 1" in system.log.read_text() and "me@2.example" not in system.log.read_text()
+
+
+def test_commands_run_in_the_folder_they_are_given(tmp_path):
+    system = real(tmp_path)
+    assert system.run(["pwd"], cwd="/").out == "/\n"
+    assert system.attach(["sh", "-c", 'test "$PWD" = /'], cwd="/") == 0
+
+
 def test_a_hidden_value_never_reaches_the_log(tmp_path):
     system = real(tmp_path, "typed-secret\n")
     system.hide("")

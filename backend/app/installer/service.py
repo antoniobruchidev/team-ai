@@ -85,7 +85,7 @@ def prepare_host(sys: System, paths: Paths, state: State) -> None:
         _allow_sandbox(sys, state)
     if not _lingering().exists():
         done = sys.sudo("This lets TeamAI start with the computer, before you log in.",
-                        ["loginctl", "enable-linger", _account()])
+                        ["loginctl", "enable-linger", account()])
         _check(done, "TeamAI could not be allowed to start with the computer")
 
 
@@ -160,10 +160,10 @@ def _delegation() -> Path:
 
 
 def _lingering() -> Path:
-    return SYSTEM_ROOT / "var/lib/systemd/linger" / _account()
+    return SYSTEM_ROOT / "var/lib/systemd/linger" / account()
 
 
-def _account() -> str:
+def account() -> str:
     return pwd.getpwuid(os.getuid()).pw_name
 
 
@@ -286,6 +286,17 @@ def _stop_quietly(sys: System) -> None:
     sys.run(["systemctl", "--user", "stop", "teamai"])
 
 
+def restart_if_needed(sys: System, paths: Paths, state: State) -> None:
+    """Makes TeamAI read .env again. A step sets state.restart_needed and saves it before it changes
+    .env, so that this happens on the next run when something stops the step."""
+    if not state.restart_needed:
+        return
+    stop(sys, paths)
+    start(sys, paths)
+    state.restart_needed = False
+    state.save()
+
+
 def stop(sys: System, paths: Paths) -> None:
     if paths.unit.exists():
         _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
@@ -306,9 +317,9 @@ def wait_healthy(timeout_s: float = 90) -> bool:
 
 
 def is_current(sys: System, paths: Paths, state: State) -> bool:
-    """Whether the installed version runs, from this unit, with a sandbox that works or that the
-    person chose to go on without."""
-    if state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths):
+    """Whether the installed version runs, from this unit and with the current .env, and with a sandbox
+    that works or that the person chose to go on without."""
+    if state.restart_needed or state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths):
         return False
     try:
         return is_running(sys) and ("sandbox" in state.skipped or not sandbox_problem(paths))

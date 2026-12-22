@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from app.installer import service
+from app.installer import service, subscription
 
 from .fakes import made_paths
 
@@ -19,6 +19,11 @@ def _not_this_computer(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "POLL_S", 0.01)
     monkeypatch.setattr(service, "START_TIMEOUT_S", 5)
     monkeypatch.setattr(service, "SYSTEM_ROOT", tmp_path / "system")
+    monkeypatch.setattr(subscription, "_open", _no_network)
+
+
+def _no_network(address):
+    raise AssertionError(f"a test tried to download {address}")
 
 
 @pytest.fixture

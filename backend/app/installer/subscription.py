@@ -1,0 +1,396 @@
+"""Claude Code and Codex for TeamAI's Operator: getting them, setting up the Operator's own user with
+scripts/setup-operator-user.sh, and signing that user in.
+
+Commands that only look something up as the Operator's user run without a question: they change
+nothing, and the sudo rule the person allowed with the setup covers them. `sudo -n` makes sure of
+that: it never asks for a password. Everything else goes through System.sudo."""
+import base64
+import hashlib
+import http.client
+import json
+import os
+import platform
+import re
+import shutil
+import tarfile
+import urllib.error
+import urllib.request
+import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import service
+from .state import Paths, State, env_get, env_set
+from .system import Declined, Result, StepFailed, System
+
+if TYPE_CHECKING:
+    from .cli import Ctx
+
+CODEX_VERSION = "0.169.1"  # one that app.operator.agents.codex_config supports
+_CODEX_FILES = "https://registry.npmjs.org/@openai/codex/-/codex-"
+CODEX = {  # architecture: address, integrity (as the npm registry gives it)
+    "x86_64": (f"{_CODEX_FILES}{CODEX_VERSION}-linux-x64.tgz",
+               "sha512-KmlHQ/lB9jcn8Yy5z/tWCpSPsqBvI3pU+0PUPccr+pKiiU2NJSCvZcAD7s3dmIFq5ZvGYtGcSn2KdFFdaPQICg=="),
+    "aarch64": (f"{_CODEX_FILES}{CODEX_VERSION}-linux-arm64.tgz",
+                "sha512-6vRE7ZxkngT6L5JQ9WUQ2UnztS6hqyfcQiFqvk0yhcvWsrZLJNiiDZcKzGbLfJK2sDy7tSt9uWdP1cIgMHIkaw=="),
+}
+CLAUDE_INSTALLER = "https://claude.ai/install.sh"
+GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/operator.md"
+
+# As scripts/setup-operator-user.sh has them.
+USER = "harness-operator"
+HOME = "/var/lib/harness-operator"
+REPOS = "/var/lib/harness/repos"
+LOGINS = {"claude": f"{HOME}/.claude/.credentials.json", "codex": f"{HOME}/.codex/auth.json"}
+
+NAMES = {"claude": "Claude Code", "codex": "Codex"}
+_STATUS = {"claude": ["auth", "status"], "codex": ["login", "status"]}
+_SIGN_IN = {"claude": ["auth", "login"], "codex": ["login", "--device-auth"]}
+# The permissions an Operator gets in monitor mode (app.operator.agents.codex_config).
+_READ_ONLY = ["-c", 'default_permissions="harness"', "-c", 'permissions.harness.extends=":read-only"']
+# Prints the files it can read, then a word that says it got to the end.
+_READABLE = 'for file; do if [ -r "$file" ]; then echo "$file"; fi; done; echo checked'
+
+# Names in state.skipped.
+SKIPPED, SANDBOX, LOGIN_CHECK = "subscription", "codex-sandbox", "login-check"
+_ANYWHERE = "/"  # a working folder that the Operator's user can enter; the person's home is not one
+_CHUNK = 1 << 20
+_PROGRESS = 20 << 20
+
+
+# --- the step ---
+
+def done(ctx: "Ctx") -> bool:
+    state = ctx.state
+    if LOGIN_CHECK in state.skipped:
+        return False
+    if SKIPPED in state.skipped:
+        return True  # the person chose that; `teamai setup` offers it again
+    return (bool(state.agents) and _settings_ready(ctx.paths, state)
+            and all(signed_in(ctx.sys, agent) for agent in state.agents))
+
+
+def run(ctx: "Ctx") -> None:
+    sys, paths, state = ctx.sys, ctx.paths, ctx.state
+    choice = sys.choose(
+        "TeamAI's Operator, the agent that works on your workflows with you, runs on your own subscription. "
+        "Which one do you want to connect?",
+        [("claude", "Claude (with Claude Code)"), ("codex", "ChatGPT (with Codex)"), ("both", "Both"),
+         ("later", "Later")], "later")
+    if choice == "later":
+        if not done(ctx):
+            _skip(state, SKIPPED)
+            sys.say("The Operator cannot start until you connect one. To do it, run: teamai setup")
+        return
+    chosen = ["claude", "codex"] if choice == "both" else [choice]
+    if "claude" in chosen:
+        _get_claude(sys, paths)
+        state.owner_reads_home = _ask_to_read(sys)
+    # What is there stays. The record alone is not enough: an earlier try may have stopped before it was there.
+    state.agents = [agent for agent in NAMES
+                    if agent in chosen or agent in state.agents and _is_installed(sys, agent)]
+    _unskip(state, SKIPPED)
+    state.save()
+    if state.agents == ["codex"]:
+        sys.say("With Codex alone, the Operator works, but the super-operator does not: it needs Claude Code. "
+                "You can add that later with: teamai setup")
+    operator_setup(sys, paths, state)
+    _write_settings(paths, state)
+    _sign_in(sys, state)
+    if "codex" in state.agents:
+        _test_codex_sandbox(sys, paths, state)
+    service.restart_if_needed(sys, paths, state)
+
+
+def _ask_to_read(sys: System) -> bool:
+    sys.say("The super-operator is an agent of your own account that helps you with all your Operators. For that "
+            "it reads their conversations, which then become readable to your account. The Operator's Claude and "
+            "Codex sign-ins stay closed to it.")
+    return sys.yes("May the super-operator read the Operators' conversations, so it can supervise them?")
+
+
+def _skip(state: State, name: str) -> None:
+    if name not in state.skipped:
+        state.skipped.append(name)
+
+
+def _unskip(state: State, name: str) -> None:
+    state.skipped = [item for item in state.skipped if item != name]
+
+
+# --- getting the tools ---
+
+def _get_claude(sys: System, paths: Paths) -> None:
+    """The person's own Claude Code, which the Operator's user gets a copy of."""
+    claude = Path.home() / ".local/bin/claude"
+    if os.access(claude, os.X_OK):
+        return
+    sys.say(f"Claude Code is not at {claude}. Anthropic's own installer puts it there, for your account only and "
+            f"without sudo. It is this script: {CLAUDE_INSTALLER}")
+    if not sys.yes("Download and run it?", default=False):
+        raise StepFailed("Claude cannot be connected without Claude Code. You can install it yourself, or choose "
+                         "something else.")
+    with _download_folder(paths) as folder:
+        script = folder / "install-claude.sh"
+        _download(sys, CLAUDE_INSTALLER, script)
+        sys.attach(["bash", str(script)])
+    if not os.access(claude, os.X_OK):
+        raise StepFailed(f"Claude Code's installer did not put it at {claude}. What it said is above.")
+
+
+def fetch_codex(sys: System, dest: Path, arch: str) -> Path:
+    """Downloads Codex into the folder `dest` and returns its program, in the layout that
+    setup-operator-user.sh takes. When it fails it leaves nothing there."""
+    arch = {"arm64": "aarch64", "amd64": "x86_64"}.get(arch, arch)
+    if arch not in CODEX:
+        raise StepFailed(f"There is no Codex for this computer's processor ({arch}).")
+    address, integrity = CODEX[arch]
+    archive, unpacked = dest / "codex.tgz", dest / "codex"
+    sys.say(f"Downloading Codex {CODEX_VERSION} from {address}. It takes about 420 MB on the disk.")
+    try:
+        _download(sys, address, archive, integrity)
+        sys.say("Unpacking it.")
+        _unpack(archive, unpacked)
+        program = unpacked / "package/vendor" / f"{arch}-unknown-linux-musl" / "bin/codex"
+        if not os.access(program, os.X_OK):
+            raise StepFailed("The download of Codex does not hold the program where it should be.")
+    except BaseException:
+        shutil.rmtree(unpacked, ignore_errors=True)
+        raise
+    finally:
+        archive.unlink(missing_ok=True)
+    return program
+
+
+@contextmanager
+def _download_folder(paths: Paths) -> Iterator[Path]:
+    """A private folder on the program's own disk: /tmp may be small, or in memory. One that a power cut
+    left behind is emptied."""
+    folder = paths.root / "download"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(mode=0o700)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise urllib.error.URLError("it was sent on to an address that is not https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(address: str):
+    if not address.startswith("https://"):
+        raise urllib.error.URLError("the address is not https")
+    # claude.ai refuses the name that urllib gives itself.
+    request = urllib.request.Request(address, headers={"User-Agent": "teamai-installer"})
+    return urllib.request.build_opener(_HttpsOnly()).open(request, timeout=60)
+
+
+def _download(sys: System, address: str, file: Path, integrity: str | None = None) -> None:
+    """The file is there afterwards only when all of it arrived, with that checksum if one is given."""
+    digest, got, told = hashlib.sha512(), 0, 0
+    complete = False
+    try:
+        with _open(address) as response, open(file, "wb") as out:
+            size = int(response.headers.get("Content-Length") or 0)
+            while chunk := response.read(_CHUNK):
+                out.write(chunk)
+                digest.update(chunk)
+                got += len(chunk)
+                if got - told >= _PROGRESS:
+                    told = got
+                    sys.say(f"  {got >> 20}" + (f" of {size >> 20}" if size else "") + " MB")
+        if size and got != size:
+            raise StepFailed(f"The download from {address} stopped before its end.")
+        if integrity and "sha512-" + base64.b64encode(digest.digest()).decode() != integrity:
+            raise StepFailed(f"The download from {address} is not the file that was expected (its checksum "
+                             "differs), so it was deleted.")
+        complete = True
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise StepFailed(f"{address} could not be downloaded: {error}") from error
+    finally:
+        if not complete:
+            file.unlink(missing_ok=True)
+
+
+def _unpack(archive: Path, folder: Path) -> None:
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(folder, filter="data")
+            else:  # an early Python 3.11, such as Debian 12's
+                tar.extractall(folder, members=[_plain(member) for member in tar])
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
+        raise StepFailed(f"The download could not be unpacked: {error}") from error
+
+
+def _plain(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    """What Codex's archive holds: files and folders, all inside it."""
+    if not (member.isreg() or member.isdir()) or member.name.startswith("/") or ".." in member.name.split("/"):
+        raise tarfile.TarError(f"{member.name!r} may not be in it")
+    member.mode &= 0o755
+    return member
+
+
+# --- the Operator's user ---
+
+def operator_setup(sys: System, paths: Paths, state: State) -> None:
+    """Makes or updates the Operator's user with what `state` says, and asks only for the sudo command.
+    Codex is downloaded when the Operator does not have this release's version."""
+    script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
+              "--repo", str(paths.app)]
+    if "claude" not in state.agents:
+        script.append("--no-claude")
+    if state.owner_reads_home:
+        script.append("--owner-reads-home")
+    if "codex" in state.agents and _codex_version(sys) != CODEX_VERSION:
+        with _download_folder(paths) as folder:
+            program = fetch_codex(sys, folder, platform.machine())
+            _run_setup(sys, [*script, "--codex", str(program)])
+    else:
+        _run_setup(sys, script)
+
+
+def _run_setup(sys: System, script: list[str]) -> None:
+    result = sys.sudo(f"The Operator runs as a user of its own, {USER}, so that it cannot read your files. This "
+                      "script makes that user, gives it a copy of what it needs, and lets your account start and "
+                      "stop it. It can take a few minutes.", ["bash", *script], attach=True, cwd=_ANYWHERE)
+    if result.code:
+        raise StepFailed("The Operator's user could not be set up. The reason is above.")
+
+
+def _settings(paths: Paths, state: State) -> dict[str, str | None]:
+    return {
+        "HARNESS_OPERATOR_OS_USER": USER,
+        "HARNESS_OPERATOR_DIR": str(paths.operator_files),
+        "HARNESS_OPERATOR_PYTHON": f"{HOME}/mcp-venv/bin/python",
+        "HARNESS_OPERATOR_REPOS": REPOS,
+        # Without it, it is Claude Code.
+        "HARNESS_DEFAULT_OPERATOR_AGENT": "codex" if state.agents == ["codex"] else None,
+    }
+
+
+def _settings_ready(paths: Paths, state: State) -> bool:
+    return all(env_get(paths.app / ".env", key) == value for key, value in _settings(paths, state).items())
+
+
+def _write_settings(paths: Paths, state: State) -> None:
+    if not _settings_ready(paths, state):
+        state.restart_needed = True
+        state.save()
+        env_set(paths.app / ".env", _settings(paths, state))
+
+
+# --- commands as the Operator's user ---
+
+def _tool(agent: str) -> str:
+    return f"{HOME}/.local/bin/{agent}"
+
+
+def _look(sys: System, agent: str, argv: list[str], *, private: bool = False) -> Result:
+    return sys.run(["sudo", "-n", "-u", USER, "-H", _tool(agent), *argv], cwd=_ANYWHERE, private=private)
+
+
+def _is_installed(sys: System, agent: str) -> bool:
+    return _look(sys, agent, ["--version"]).code == 0
+
+
+def _codex_version(sys: System) -> str:
+    """The version the Operator has, or nothing."""
+    shown = _look(sys, "codex", ["--version"])
+    found = re.search(r"\d+\.\d+\.\d+\S*", shown.out)
+    return found[0] if found and shown.code == 0 else ""
+
+
+# --- signing in ---
+
+def signed_in(sys: System, agent: str) -> bool:
+    """Whether the Operator's user is signed in. The answer names the account, so it is kept private."""
+    shown = _look(sys, agent, _STATUS[agent], private=True)
+    if agent == "codex":
+        return shown.code == 0
+    try:
+        status = json.loads(shown.out)
+    except ValueError:
+        return False
+    return isinstance(status, dict) and status.get("loggedIn") is True
+
+
+def _sign_in(sys: System, state: State) -> None:
+    """Signs in every agent that is not yet, then makes sure that the person cannot read the sign-ins."""
+    _skip(state, LOGIN_CHECK)  # until the check is done, whatever stops this
+    state.save()
+    ready = [agent for agent in state.agents if _sign_in_one(sys, agent)]
+    if ready != state.agents:
+        _skip(state, SKIPPED)
+        state.save()
+    if ready:
+        _close_logins(sys, [LOGINS[agent] for agent in state.agents])
+    _unskip(state, LOGIN_CHECK)
+    state.save()
+
+
+def _sign_in_one(sys: System, agent: str) -> bool:
+    name = NAMES[agent]
+    if signed_in(sys, agent):
+        sys.say(f"{name} is already signed in for the Operator.")
+        return True
+    while True:
+        try:
+            sys.sudo(f"This signs the Operator's user in to {name}, with your subscription. Follow what it shows.",
+                     ["-u", USER, "-H", _tool(agent), *_SIGN_IN[agent]], attach=True, cwd=_ANYWHERE)
+        except Declined:
+            pass
+        if signed_in(sys, agent):
+            sys.say(f"{name} is signed in for the Operator.")
+            return True
+        sys.say(f"{name} is not signed in for the Operator.")
+        if sys.choose("What now?", [("again", "Try again"), ("continue", "Go on without it")],
+                      "continue") == "continue":
+            sys.say(f"The Operator cannot use {name} until it is signed in. To do it later, run: teamai setup")
+            return False
+
+
+def _close_logins(sys: System, files: list[str]) -> None:
+    readable = _readable(sys, files)
+    if not readable:
+        return
+    closed = sys.sudo("Your account can read the Operator's sign-in. This closes it.",
+                      ["-u", USER, "-H", "chmod", "600", *readable], cwd=_ANYWHERE)
+    if closed.code or _readable(sys, files):
+        raise StepFailed("The Operator's sign-in could not be closed to your account: "
+                         f"{', '.join(readable)} can still be read.")
+
+
+def _readable(sys: System, files: list[str]) -> list[str]:
+    """Those of the files that the person can read, as a member of the Operator's group: this session may
+    be older than the membership. Through root, because the person's own sudo rule may not allow -g."""
+    shown = sys.sudo("This checks that your account cannot read the Operator's sign-in.",
+                     ["sudo", "-u", service.account(), "-g", USER, "sh", "-c", _READABLE, "sh", *files], cwd=_ANYWHERE)
+    *readable, end = shown.out.splitlines() or [""]
+    if shown.code or end != "checked":
+        raise StepFailed("It could not be checked that the Operator's sign-in is closed to your account. The "
+                         "reason is in the installer's log.")
+    return readable
+
+
+# --- Codex's sandbox ---
+
+def _test_codex_sandbox(sys: System, paths: Paths, state: State) -> None:
+    sys.say("Testing the sandbox that Codex runs its commands in.")
+    closed = f'permissions.harness.filesystem={{"{paths.operator_files}"="deny"}}'
+    tested = _look(sys, "codex", ["sandbox", *_READ_ONLY, "-c", closed, "--", "/usr/bin/true"])
+    _unskip(state, SANDBOX)
+    if tested.code == 0:
+        return
+    _skip(state, SANDBOX)
+    reason = (tested.err.strip() or tested.out.strip() or f"error {tested.code}").splitlines()[-1]
+    sys.say(f"Codex's own sandbox does not work on this computer: {reason}\n"
+            "Without it nothing keeps a Codex Operator to its workflow, so it is not safe to run one here yet. "
+            f"What you can do is in {GUIDE}, under Codex.")
