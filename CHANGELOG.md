@@ -6,6 +6,12 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+### Security
+
+- Code in a workflow's sandbox now runs with no Linux capabilities. Before, on some systems (seen on Debian 13 and Ubuntu 24.04), code in a node with internet access could switch off the limits that keep it off your home network. Update if you run workflows with code you did not write yourself. A package holds its own copy of the sandbox, so also build and deploy again the packages you made with an earlier version.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
@@ -204,7 +210,8 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/antoniobruchidev/team-ai/releases/tag/v0.1.0

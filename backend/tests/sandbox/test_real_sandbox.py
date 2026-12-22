@@ -291,6 +291,17 @@ async def test_network_lan_blocked(make_sandbox):
     assert out.count("refused") == len(hosts) and "\nreached" not in "\n" + out, out
 
 
+@pytest.mark.parametrize("network", [False, True])
+async def test_the_sandbox_has_no_capabilities(make_sandbox, network):
+    sb = await make_sandbox()
+    if network and not sb.network:
+        pytest.skip(sb.network_reason)
+    code = "print(open('/proc/self/status').read().split('CapEff:')[1].split()[0])"
+    spawned, out, err = await _run(sb, code, network=network)
+    assert spawned.proc.returncode == 0, err
+    assert out.strip() == "0000000000000000", out
+
+
 async def test_storage_full(make_sandbox, tmp_path, monkeypatch):
     """A node writing past its managed Storage cap is killed with the storage message."""
     from app.nodes.base import NodeError, StorageMount
