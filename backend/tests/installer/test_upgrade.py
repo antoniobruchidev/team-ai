@@ -687,8 +687,12 @@ def test_a_data_folder_that_a_start_made_meanwhile_is_moved_aside_too(ready):
             run_upgrade(ready, box)
     ready.data.mkdir()
     (ready.data / "runs.db").write_text("empty")
-    assert run("recover", Box(ready, running=False)) == 0
+    box = Box(ready, running=False)
+    assert run("recover", box) == 0
     assert_old(ready, before)
+    [work] = ready.data.parent.glob(".data.teamai-*")
+    assert sorted(p.name for p in work.iterdir()) == ["replaced", "replaced-2"]
+    assert f"kept in {work}." in box.output.getvalue()  # the folder that holds both
 
 
 @pytest.mark.parametrize("phase", ["START", "SWITCH"])
@@ -736,6 +740,35 @@ def test_work_done_when_going_back_was_cut_off_is_kept_aside_too(ready):
     assert box.versions == [OLD] and run("recover", box) == 0
     [aside] = ready.data.parent.glob(".data.teamai-*/replaced")
     assert (aside / "flows/made-since.json").exists() and str(aside) in box.output.getvalue()
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_recover_after_everything_was_put_back(ready, starts):
+    """The power went before what was replaced was deleted. Whether the old version was used since is not
+    known, nor whether the new one was before."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upgrade, "_clean", lambda *a: (_ for _ in ()).throw(PowerCut()))
+        with pytest.raises(PowerCut):
+            run_upgrade(ready, Box(ready, broken=(NEW,)))
+    journal = upgrade.read_journal(ready)
+    assert (journal.phase, journal.keep) == (upgrade.RESTORED, False)
+    (ready.data / "flows/made-since.json").write_text("{}")
+    box = Box(ready, running=False, broken=() if starts else (OLD,))
+    assert run("recover", box) == 0
+    shown = box.output.getvalue()
+    assert (ready.data / "flows/made-since.json").exists()
+    kept = leftovers(ready)
+    assert len(kept) == 4 and all(name in shown for name in kept)
+    assert "as it was before the upgrade" not in shown
+    assert starts or str(Path(journal.backup)) in shown
+
+
+def test_recover_asks_only_for_what_it_may_run(ready):
+    run_cut_at_start(ready)
+    box = Box(ready, running=False)
+    assert run("recover", box) == 0
+    shown = box.output.getvalue()
+    assert "sudo mv" in shown and "sudo du" not in shown and "--create" not in shown
 
 
 def run_cut_at_start(paths):

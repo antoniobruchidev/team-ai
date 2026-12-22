@@ -420,9 +420,10 @@ def recover(ctx: "Ctx") -> None:
     else:
         _drop_unneeded_backup(sys, paths, journal)
         sys.say(f"The upgrade to TeamAI {journal.new} was interrupted. Going back to TeamAI {journal.old}.")
-        if _changed(paths, journal) and journal.phase != RESTORED:
-            _read_backup(Path(journal.backup))
-            _ask(sys, paths)
+        if _changed(paths, journal):
+            if journal.phase != RESTORED:
+                _read_backup(Path(journal.backup))
+                _ask(sys, paths)
             journal.keep = True
         # With the files in order the installer can go on, also to a release that repairs what is wrong.
         sys.say(_go_back(ctx, journal) or f"TeamAI {journal.old} runs again.")
@@ -439,10 +440,11 @@ def _go_back(ctx: "Ctx", journal: Journal) -> str:
     sys, paths, backup = ctx.sys, ctx.paths, Path(journal.backup)
     changed = _changed(paths, journal)
     folders = _read_backup(backup) if changed else []
-    if changed and journal.phase != RESTORED:
+    resumed = journal.phase == RESTORED  # the old version may have run since, and changed its data
+    if changed and not resumed:
         sys.approve("Some of the Operator's files belong to its own user, so putting them back needs administrator "
                     "rights:", [command for folder in folders if folder.as_root and folder.present
-                                for action, command in folder.commands().items() if action != "save"])
+                                for action, command in folder.commands().items() if action not in ("measure", "save")])
         try:
             _put_back(sys, paths, journal, folders)
         except (StepFailed, OSError) as error:
@@ -453,8 +455,9 @@ def _go_back(ctx: "Ctx", journal: Journal) -> str:
     try:
         service.start(sys, paths, keep_unit=True)
     except (StepFailed, OSError) as error:
-        kept = (f"Its data is as it was before the upgrade. The backup stays in {backup}." if changed else
-                "Your data was not changed.")
+        kept = ("Your data was not changed." if not changed else
+                ("" if resumed else "Its data is as it was before the upgrade. ")
+                + f"The backup from before the upgrade stays in {backup}.")
         problem = f"TeamAI {journal.old} is back in its place, but it does not start. {error}\n{kept}"
     for folder in folders:
         _clean(sys, folder, journal.keep or bool(problem))
@@ -541,8 +544,9 @@ def _clean(sys: System, folder: _Folder, keep: bool) -> None:
     if not folder.work.exists():
         return
     if keep and folder.replaced.exists():
-        sys.say(f"What was in {folder.path} until now is kept in {folder.replaced}. Delete it when you do not "
-                "need it.")
+        several = len(list(folder.work.glob("replaced*"))) > 1  # see _put_folder_back
+        sys.say(f"What was in {folder.path} until now is kept in {folder.work if several else folder.replaced}. "
+                "Delete it when you do not need it.")
         return
     if not folder.as_root:
         _delete_or_say(sys, folder.work)
