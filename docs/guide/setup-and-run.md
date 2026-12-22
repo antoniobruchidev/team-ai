@@ -19,6 +19,8 @@ Code nodes run in a sandbox that needs three things on Linux. The backend checks
 
 `bwrap --version` succeeding does not prove user namespaces work: AppArmor can block unprivileged bwrap, and the startup test says so. The real check is `GET /api/sandbox` (with your token). It answers `{"available", "network", "reason", "network_reason"}`: `reason` says why code nodes cannot run, and `network_reason` why network nodes cannot (for example "network helper failed: no nft command to block the home network"). The canvas notice shows the same reason. If `available` is false, code nodes fail with `sandbox unavailable: <reason>` and the canvas shows a notice; everything else keeps working. If only `passt` is missing, `network` is false: code nodes without network run, and nodes with network and package installs fail with `sandbox unavailable: no network helper (install passt)`.
 
+If the reason is that your account has no D-Bus (Debian's cloud images have none), install the package `dbus-user-session`. It starts at your next login; to start it now, run `systemctl --user daemon-reload` and `systemctl --user start dbus.socket`. Then restart TeamAI, which looks only when it starts.
+
 ## Setup
 
 ```bash

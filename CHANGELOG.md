@@ -16,6 +16,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
 - TeamAI runs on Python 3.11 again, so also on Debian 12.
+- When the sandbox cannot start because your account has no D-Bus, as on Debian's cloud images, TeamAI says what to install.
 
 ## [0.3.0] - 2026-12-20
 

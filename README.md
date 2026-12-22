@@ -20,7 +20,7 @@ For development, or to set each part up yourself. These steps take a fresh machi
 
 - **Linux with systemd.** Code nodes run in a sandbox built on bubblewrap and a systemd user session, and there is no unsandboxed fallback. macOS and Windows are untested, and code nodes cannot run there.
 - **Python 3.11 or newer** (developed on 3.13) and **Node 24** (for example through [nvm](https://github.com/nvm-sh/nvm)).
-- **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
+- **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2 dbus-user-session`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
 - Docker is not needed to run TeamAI.
 
 ### 2. Clone, install, start

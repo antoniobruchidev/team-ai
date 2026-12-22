@@ -14,7 +14,7 @@ set -euo pipefail
 VERSION="0.4.0"
 SOURCE="https://github.com/antoniobruchidev/team-ai"
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
-PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2)
+PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2 dbus-user-session)
 NEEDED_GB=2
 
 say() { printf '%s\n' "$*"; }
@@ -314,10 +314,25 @@ If it was not the password, allow your account with this command, which asks for
 Then restart the computer."
 }
 
+# The sandbox starts through the user's own D-Bus, which some systems do not have, such as Debian's cloud
+# images. Its package starts it only at the next login, so this does it now. It needs no sudo.
+start_user_bus() {
+  local bus status=0
+  bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+  if [ -S "$bus" ]; then return 0; fi
+  systemctl --user daemon-reload >/dev/null 2>&1 9<&- || status=$?
+  stop_if_killed "$status"
+  systemctl --user start dbus.socket >/dev/null 2>&1 9<&- || status=$?
+  stop_if_killed "$status"
+  [ -S "$bus" ]
+}
+
 find_missing_packages() {
   local package state status
   MISSING=()
   for package in "${PACKAGES[@]}"; do
+    # A bus that is there is enough: some systems have it from another package.
+    if [ "$package" = dbus-user-session ] && start_user_bus; then continue; fi
     status=0
     state="$(LC_ALL=C.UTF-8 dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" || status=$?
     stop_if_killed "$status"
@@ -347,6 +362,11 @@ install_packages() {
   [ ${#MISSING[@]} -eq 0 ] || die_resumable "These packages are still missing: ${MISSING[*]}."
 }
 
+tell_without_bus() {
+  start_user_bus || say "Your account's D-Bus, which the sandbox needs, does not start. The install goes on without it.
+Restart the computer afterwards, and run: teamai status"
+}
+
 has_command() { command -v "$1" >/dev/null || [ -x "$ROOT/usr/sbin/$1" ] || [ -x "$ROOT/sbin/$1" ]; }
 
 find_missing_requirements() {
@@ -361,6 +381,7 @@ find_missing_requirements() {
   has_command pasta || MISSING+=("pasta (passt)")
   has_command nft || MISSING+=("nft (nftables)")
   has_command ip || MISSING+=("ip (iproute2 or iproute)")
+  start_user_bus || MISSING+=("a D-Bus for your account (dbus-user-session, dbus-broker or dbus)")
 }
 
 wait_for_requirements() {
@@ -439,11 +460,14 @@ main() {
   refuse_other_teamai
   finish_interrupted_upgrade
   compare_versions
-  if [ "$PLAN" = ready ]; then hand_over app; fi
+  if [ "$PLAN" = ready ]; then
+    start_user_bus || true # when it is still missing, the check of the sandbox says what to do
+    hand_over app
+  fi
 
   check_space
   check_sudo
-  if [ "$AUTOMATIC" = yes ]; then install_packages; else wait_for_requirements; fi
+  if [ "$AUTOMATIC" = yes ]; then install_packages; tell_without_bus; else wait_for_requirements; fi
   check_python
   if [ "$PLAN" = rebuild ]; then
     say "TeamAI $VERSION is here, but its Python environment no longer works, so it is made again."

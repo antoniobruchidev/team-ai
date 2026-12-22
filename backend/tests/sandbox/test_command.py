@@ -95,6 +95,25 @@ async def test_start_names_the_missing_tool(monkeypatch, tmp_path):
     assert (sb.available, sb.reason) == (False, "bubblewrap not installed")
 
 
+@pytest.mark.parametrize("bus", [False, True])
+async def test_start_says_what_to_do_without_the_users_bus(monkeypatch, tmp_path, bus):
+    async def no_scope(*cmd, **kw):
+        return 1, "", "Failed to connect to user scope bus via local transport: No such file or directory"
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if bus:
+        (tmp_path / "bus").touch()
+    monkeypatch.setattr(systemd, "_run", no_scope)
+    monkeypatch.setattr(systemd.shutil, "which", lambda name: name)
+    with pytest.raises(SandboxUnavailable) as e:
+        await systemd.SystemdSandbox.start(Settings(data_dir=tmp_path))
+    if bus:  # another cause: systemd's own words
+        assert str(e.value).startswith("test sandbox failed: Failed to connect")
+    else:
+        for part in ("dbus-user-session", "systemctl --user start dbus.socket", "restart TeamAI"):
+            assert part in str(e.value)
+
+
 async def test_spawn_refuses_network_and_memory_it_cannot_give(tmp_path):
     sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path, sandbox_memory_max="2G"))
     with pytest.raises(SandboxUnavailable, match=r"^no network helper \(install passt\)$"):

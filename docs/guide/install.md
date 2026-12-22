@@ -36,7 +36,7 @@ It is `scripts/install.sh` in the TeamAI repository.
 ## What happens, in order
 
 1. **It looks at your computer.** Nothing is changed yet.
-2. **It installs the system packages** that are missing: git, curl, Python's venv, and the tools for the sandbox.
+2. **It installs the system packages** that are missing: git, curl, Python's venv, and the tools for the sandbox, with your account's own D-Bus where it has none.
 3. **It downloads TeamAI** into `/opt/teamai`, with the web pages already built, and checks their checksum. So you do not need Node. Then it installs the Python libraries, each with a fixed version and checksum.
 4. **It prepares the sandbox** that code in your workflows runs in, and lets your services start with the computer.
 5. **It starts TeamAI** in the background, as your systemd service `teamai`, on `127.0.0.1:7440`. If the sandbox does not work, it tells you why and asks whether to go on. Without it, code nodes do not run.

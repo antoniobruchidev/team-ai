@@ -29,6 +29,8 @@ IN_CLOEXEC = 0o2000000
 # A unit's own timeout is the caller's job; this only catches a run whose backend went away.
 RUNTIME_SLACK_S = 60
 NO_PASTA = "no network helper (install passt)"
+NO_BUS = ("your account has no D-Bus: install the package dbus-user-session, run `systemctl --user daemon-reload` and "
+          "`systemctl --user start dbus.socket`, then restart TeamAI")
 
 
 async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
@@ -141,7 +143,8 @@ class SystemdSandbox:
             f"--unit={sb._unit_name()}", f"--slice={sb.slice}",
             "bwrap", "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "--die-with-parent", "true")
         if rc != 0:
-            raise SandboxUnavailable(f"test sandbox failed: {_last_line(err)}")
+            bus = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "bus"
+            raise SandboxUnavailable(f"test sandbox failed: {_last_line(err)}" if bus.exists() else NO_BUS)
         rc, _, err = await _run(
             "systemctl", "--user", "set-property", "--runtime", sb.slice,
             f"MemoryMax={sb.memory_max}", "MemorySwapMax=0", f"TasksMax={sb.tasks_max}")

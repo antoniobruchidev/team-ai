@@ -7,6 +7,7 @@ import hashlib
 import os
 import pty
 import shutil
+import socket
 import subprocess
 import tarfile
 import termios
@@ -22,7 +23,8 @@ RELEASES = "https://github.com/antoniobruchidev/team-ai/releases/download"
 UBUNTU_2404 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 DEBIAN_12 = 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nID=debian\nVERSION_ID="12"\n'
 FEDORA = 'PRETTY_NAME="Fedora Linux 42"\nID=fedora\nVERSION_ID=42\n'
-PACKAGES = ["git", "curl", "ca-certificates", "python3", "python3-venv", "bubblewrap", "passt", "nftables", "iproute2"]
+PACKAGES = ["git", "curl", "ca-certificates", "python3", "python3-venv", "bubblewrap", "passt", "nftables", "iproute2",
+            "dbus-user-session"]
 LISTENING = "   0: 0100007F:1D10 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1\n"
 
 # The only real programs the script can find.
@@ -34,7 +36,12 @@ FORBIDDEN = ["sudo", "su", "apt-get", "dpkg-query", "git", "curl", "loginctl", "
 MACHINE = {
     "id": 'case "$1" in -u) echo 1000 ;; -un) echo someone ;; *) exit 9 ;; esac',
     "uname": 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 9 ;; esac',
-    "systemctl": '[ "$*" = "--user show-environment" ] || { echo "UNSTUBBED systemctl $*" >>"$CALLS"; exit 97; }',
+    "systemctl": r"""
+case "$*" in
+  "--user show-environment") ;;
+  "--user daemon-reload"|"--user start dbus.socket") exit 1 ;;  # not there unless a test brings it
+  *) echo "UNSTUBBED systemctl $*" >>"$CALLS"; exit 97 ;;
+esac""",
     "df": 'echo "    Avail"; echo 90000000',
 }
 # A machine where the install can go through.
@@ -68,6 +75,13 @@ while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;;
 cp "$FAKE/release/${url##*/}" "$to" """,
 }
 
+# The user's D-Bus once its package is there: `start` makes its socket, but only after a reload.
+BUS_STARTS = r"""
+case "$*" in
+  "--user daemon-reload") cat /dev/null >"$FAKE/reloaded" ;;
+  "--user start dbus.socket") [ -e "$FAKE/reloaded" ] && [[ "$(<"$FAKE/packages")" == *dbus-user-session* ]] &&
+    mv "$FAKE/bus-to-come" "$XDG_RUNTIME_DIR/bus" ;;
+esac"""
 ASKED_FOR_SUDO = ["sudo -n true", "sudo -v"]
 
 SYSTEM_PYTHON = r"""
@@ -134,7 +148,24 @@ class Machine:
         (self.fake / "python-version").write_text("3.12\n")
         self.stub(self.fake / "venv-python", VENV_PYTHON, "$0")
         self.stub(self.root / "usr/bin/python3", SYSTEM_PYTHON, "python3")
+        self.runtime = self.fake / "run"
+        self.runtime.mkdir()
+        self.make_socket("run/bus")
         self.publish()
+
+    def make_socket(self, name: str) -> None:
+        folder = os.open(self.fake, os.O_PATH)  # the whole path is too long for a socket's address
+        try:
+            with socket.socket(socket.AF_UNIX) as made:
+                made.bind(f"/proc/self/fd/{folder}/{name}")
+        finally:
+            os.close(folder)
+
+    def without_bus(self, comes: bool = True) -> None:
+        """No D-Bus of the user runs. With `comes`, BUS_STARTS can start it."""
+        (self.fake / "run/bus").unlink()
+        if comes:
+            self.make_socket("bus-to-come")
 
     def stub(self, path: Path, body: str, name: str) -> None:
         path.unlink(missing_ok=True)
@@ -184,6 +215,7 @@ class Machine:
         self.log.write_text("")
         return {"PATH": str(self.bin), "HOME": str(self.home), "TMPDIR": str(self.fake / "tmp"), "USER": "someone",
                 "LANG": "it_IT.UTF-8", "CALLS": str(self.log), "FAKE": str(self.fake),
+                "XDG_RUNTIME_DIR": str(self.fake / "run"),
                 "TEAMAI_TEST_ROOT": str(self.root)}
 
     def files(self) -> dict[str, bytes | None]:
@@ -509,6 +541,50 @@ def test_nothing_missing_means_no_apt(tmp_path, machine):
     r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
     assert_handed_over(r, machine, "app")
     assert not r.called("apt-get")
+    assert r.called("systemctl") == ["systemctl --user show-environment"]
+
+
+def test_the_users_bus_is_installed_and_starts_in_the_same_run(tmp_path, machine):
+    """Debian's cloud images have none, and its package alone starts nothing before the next login."""
+    machine.without_bus()
+    (machine.fake / "packages").write_text("\n".join(p for p in PACKAGES if p != "dbus-user-session") + "\n")
+    r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS}, answers="y\ny\n", os_release=DEBIAN_12)
+    assert_handed_over(r, machine, "app")
+    assert r.called("apt-get")[1].endswith(" dbus-user-session")
+    assert (machine.fake / "run/bus").is_socket()
+    assert "does not start" not in r.said
+
+
+def test_a_bus_from_another_package_is_enough(tmp_path, machine):
+    (machine.fake / "packages").write_text("\n".join(p for p in PACKAGES if p != "dbus-user-session") + "\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n", os_release=DEBIAN_12)
+    assert_handed_over(r, machine, "app")
+    assert not r.called("apt-get")
+
+
+def test_a_bus_that_does_not_start_is_told_and_the_install_goes_on(tmp_path, machine):
+    machine.without_bus(comes=False)
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n", os_release=DEBIAN_12)
+    assert_handed_over(r, machine, "app")
+    assert "D-Bus" in r.said and "Restart the computer" in r.said
+
+
+def test_the_same_command_again_starts_a_bus_that_was_installed_meanwhile(tmp_path, machine):
+    machine.install(VERSION)
+    machine.without_bus()
+    r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS})
+    assert_handed_over(r, machine, "app")
+    assert (machine.fake / "run/bus").is_socket() and not r.called("sudo")
+
+
+def test_other_linux_waits_for_the_users_bus(tmp_path, machine):
+    machine.without_bus()
+    tools = {name: "exit 9" for name in ("bwrap", "pasta", "nft", "ip")}
+    r = run_installer(tmp_path, stubs={**WORLD, **tools}, answers="\n", os_release=FEDORA)
+    assert r.code == 1 and "D-Bus" in r.asked and "dbus-user-session" in r.asked and not r.called("git")
+    r = run_installer(tmp_path, stubs={**WORLD, **tools, "systemctl": BUS_STARTS}, answers="y\n", os_release=FEDORA)
+    assert_handed_over(r, machine, "app")
+    assert "press Enter" not in r.asked
 
 
 def test_no_to_packages_stops(tmp_path, machine):
