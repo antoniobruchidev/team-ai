@@ -110,9 +110,20 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
         if log:
             log.close()
         if not ended:
-            os.kill(pid, signal.SIGHUP)
-            _code(pid)
+            _end(pid)
         os.close(terminal)
+
+
+def _end(pid: int) -> None:
+    """Hangs up, as a closed terminal does, and kills a program that takes no notice."""
+    os.kill(pid, signal.SIGHUP)
+    end = time.monotonic() + SETTLE_S
+    while time.monotonic() < end:
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
 
 
 def _code(pid: int) -> int:
@@ -145,11 +156,12 @@ class Machine:
         return done.stdout.strip()
 
     def terminal(self, name: str, command: str, answers: list[Answer]) -> Finished:
-        """The command as tester types it: in a login shell, on a terminal."""
+        """The command as tester types it: in a login shell, on a terminal. It fails when any part of a pipe
+        does: `curl | bash` would end well without a download."""
         self.note(f"$ {command}")
         password = Answer(r"\[sudo[^\n]*[Pp]assword[^\n]*: ?$", self.password, secret=True, limit=5)
         try:
-            finished = use_terminal([*self._ssh, "-tt", "tester@127.0.0.1", f"exec bash -lic {shlex.quote(command)}"],
+            finished = use_terminal([*self._ssh, "-tt", "tester@127.0.0.1", f"exec bash -lic {shlex.quote(f'set -o pipefail; {command}')}"],
                                     [password, *answers], self.run / f"{name}.terminal.txt")
         except Unexpected as problem:
             self._keep_questions(name, command, "stopped by the test", problem.asked)
@@ -254,34 +266,50 @@ def install(m: Machine) -> None:
     look_at_apparmor(m)
     look_for_secrets(m, done.text)
 
-    booted = m.reboot(f"""for i in $(seq 150); do
+    look_at_restart(m, m.reboot(BOOT_PROBE))
+    time.sleep(5)
+    sandbox_works(m, "after the restart")
+    run_again(m)
+
+
+BOOT_PROBE = f"""for i in $(seq 150); do
   answer="$(curl -fsS -m 3 {SIGN_IN}healthz 2>&1)" && break
   sleep 2
 done
 echo "healthz: $answer"
 echo "up: $(cut -d' ' -f1 /proc/uptime) s"
-echo "logged in: $(loginctl list-sessions --no-legend | grep -v manager | wc -l)" """)
+sessions="$(loginctl list-sessions --no-legend 2>&1)" || {{ echo "logged in: not known, $sessions"; exit; }}
+echo "logged in: $(grep -v manager <<<"$sessions" | grep -c .)" """
+
+
+def look_at_restart(m: Machine, booted: str) -> None:
     m.fact("after the restart, before anybody logs in", booted)
     m.check("after a restart, /healthz answers with nobody logged in",
             'healthz: {"ok":true}' in booted and "logged in: 0" in booted, booted.replace("\n", ", "))
-    time.sleep(5)
-    sandbox_works(m, "after the restart")
 
+
+def run_again(m: Machine) -> None:
     again = m.terminal("3-again", m.command, [])
-    m.check("the same command again asks nothing", again.code == 0 and not again.asked,
+    m.check("the same command again asks nothing, and finds TeamAI installed",
+            again.code == 0 and not again.asked and "is already installed" in again.text,
             f"exit {again.code}, {len(again.asked)} questions")
     m.fact("the same command again", again.text)
+    healthy(m, "after the same command again")
 
 
 def look_at_teamai(m: Machine) -> None:
     status = m.terminal("2-status", "teamai status", [])
     m.check("teamai status", status.code == 0 and "Running: yes" in status.text and "Sandbox: works" in status.text,
             " | ".join(status.text.split("\n")))
-    health = m.root(f"curl -sS -m 5 {SIGN_IN}healthz 2>&1", check=False)
-    m.check("/healthz", health == '{"ok":true}', health)
+    healthy(m, "after the install")
     sandbox_works(m, "after the install")
     m.fact("the service", m.root("systemctl --user -M tester@ status teamai --no-pager -n 0 2>&1; "
                                  "ls /var/lib/systemd/linger; ss -ltnp", check=False))
+
+
+def healthy(m: Machine, when: str) -> None:
+    health = m.root(f"curl -sS -m 5 {SIGN_IN}healthz 2>&1", check=False)
+    m.check(f"/healthz {when}", health == '{"ok":true}', health)
 
 
 def sandbox_works(m: Machine, when: str) -> None:
@@ -294,7 +322,7 @@ def sandbox_works(m: Machine, when: str) -> None:
     except (ValueError, KeyError, TypeError):
         good = False
     m.check(f"the sandbox works, with its network, {when}", good, text)
-    # TeamAI's own look runs only `true` in there. This fetches a page, by name, the way a code node does.
+    # TeamAI's own look only finds a name in there. This fetches a page, by name, the way a code node does.
     fetched = m.root(f"""cat >/tmp/fetch.py <<'PY'
 {FETCH}PY
 runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1000 \\
@@ -339,8 +367,11 @@ def look_at_apparmor(m: Machine) -> None:
                        + m.root("ls /etc/apparmor.d; sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1", check=False))
     ours = "teamai-bwrap" in names
     others = [name for name in names if "bwrap" in name and name != "teamai-bwrap"]
-    expected = {"ubuntu-24.04": ours and not others, "ubuntu-26.04": not ours and bool(others)}
-    m.check("AppArmor profiles for bwrap", expected.get(m.image, not ours),
+    files_good = {"ubuntu-24.04": ours and not others, "ubuntu-26.04": not ours and bool(others)}.get(m.image, not ours)
+    # What the kernel has, by the name of the profile. Debian does not need one for bwrap, but passt brings its own.
+    wanted = {"ubuntu-24.04": {"teamai-bwrap", "teamai-pasta"}, "ubuntu-26.04": {"bwrap", "pasta"}}.get(m.image, {"passt"})
+    in_kernel = {line.rsplit(" (", 1)[0] for line in loaded.splitlines()}
+    m.check("AppArmor profiles for bwrap and pasta", files_good and wanted <= in_kernel,
             f"files: {' '.join(names) or 'none'}; loaded: {', '.join(loaded.splitlines()) or 'none'}")
 
 
@@ -351,8 +382,11 @@ def look_for_secrets(m: Machine, shown: str) -> None:
     if link:
         code = m.root(f"curl -s -o /dev/null -w '%{{http_code}}' {shlex.quote(link[0])}", check=False)
         m.check("the sign-in link signs in", code in ("200", "302", "303", "307"), f"status {code}")
-    values = set(m.root("find /home/tester/.config/harness -type f ! -name '*.json' -exec cat {} + -exec echo ';'",
+    # One file at a time, with a line end after each: most have none of their own.
+    values = set(m.root("find /home/tester/.config/harness -type f ! -name '*.json' -exec cat {} \\; -exec echo \\;",
                         check=False).split())
+    of_files = sum(len(value) >= 16 for value in values)
+    m.check("the token files hold tokens to look for", of_files > 0, f"{of_files} values")
     if link:
         values |= {link[0], *re.findall(r"=([^&\s]+)", link[0])}
     values = {value for value in values if len(value) >= 16} | {m.password}

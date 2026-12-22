@@ -197,7 +197,12 @@ check_fence() {
   for port in 7440 7390; do
     if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then answer="$answer $port"; fi
   done
-  say "Listening on this computer now, to compare with:${answer:- nothing}"
+  if [ "$answer" = " 7440 7390" ]; then
+    say "Listening on this computer now, to compare with:$answer"
+  else
+    say "Listening on this computer now, to compare with:${answer:- nothing}. For a port that is not in this list,
+   'not reachable' in fence.txt proves nothing: start something on it here for a real comparison."
+  fi
   as_root bash -s >"$RUN/fence.txt" <<EOF
 for address in 10.0.2.2 $(hostname -I | tr ' ' '\n' | grep -v : | xargs); do
   for port in 7440 7390; do
@@ -302,6 +307,7 @@ main() {
     say "Not a clean machine: installing ${extra[*]} first"
     as_root "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ${extra[*]@Q}" >"$RUN/with.txt" 2>&1 ||
       die "the extra packages could not be installed: $RUN/with.txt"
+    echo "NOT A CLEAN MACHINE: installed first: ${extra[*]}" >>"$RUN/checks.txt"
   fi
   give_release
   ssh_options >"$RUN/ssh_options"

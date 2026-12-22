@@ -1,7 +1,10 @@
-"""The part of scripts/vm_test_driver.py that stands in for a person at a terminal. The programs here
-are small shell scripts in a real pseudo-terminal; no virtual machine is started."""
+"""scripts/vm_test_driver.py: the part that stands in for a person at a terminal, and its checks, which have to
+fail when what they look at is broken. The programs here are small shell scripts, in a real pseudo-terminal
+or on made-up folders; no virtual machine is started."""
 import importlib.util
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -57,3 +60,146 @@ def test_a_program_that_hangs_is_ended():
 def test_a_progress_bar_is_shown_as_it_ended_and_the_raw_output_is_kept(tmp_path):
     done = run(r"printf '10%%\r100%%\n'", raw_log=tmp_path / "raw")
     assert done.text == "100%\n" and b"10%\r100%" in (tmp_path / "raw").read_bytes()
+
+
+def test_a_program_that_ignores_the_hang_up_is_ended_too():
+    began = time.monotonic()
+    with pytest.raises(driver.Unexpected):
+        run("trap '' HUP; echo working; for i in $(seq 60); do sleep 1; done", silence_s=0.5)
+    assert time.monotonic() - began < 30
+
+
+# --- the checks ---
+
+HOME, PROFILES = "home/tester", "sys/kernel/security/apparmor/profiles"
+TOKEN, OTHER_TOKEN, LINK_TOKEN = "a" * 40, "b" * 40, "c" * 40
+LINK = f"http://localhost:7440/login?token={LINK_TOKEN}"
+CURL = "curl -fsSL https://release.test:8443/teamai.sh | bash"
+
+
+class Pretend(driver.Machine):
+    """A machine whose scripts run here, on made-up folders and with stand-ins for the programs that ask the system."""
+
+    def __init__(self, folder: Path, image: str = "ubuntu-24.04"):
+        (folder / "run").mkdir()
+        (folder / "bin").mkdir()
+        self.image, self.run, self.folder, self.failed = image, folder / "run", folder, 0
+        self.command, self.password = CURL, "p" * 24
+        self.program("curl", f"""case "$*" in *healthz*) echo '{{"ok":true}}' ;; *) printf 303 ;; esac""")
+        self.program("journalctl", "printf 'GET /login?token=***%s\\n' $(seq 100)")
+        self.file(f"{HOME}/.local/state/teamai/install.log", "a line of the log\n" * 100)
+
+    def program(self, name: str, script: str) -> None:
+        file = self.folder / "bin" / name
+        file.write_text(f"#!/bin/bash\n{script}\n")
+        file.chmod(0o755)
+
+    def file(self, name: str, text: str) -> None:
+        file = self.folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def root(self, script: str, *, check: bool = True, timeout: float = 120) -> str:
+        for name in ("/home/tester", "/etc/apparmor.d", "/sys/kernel"):
+            script = script.replace(name, f"{self.folder}{name}")
+        done = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
+                              env={"PATH": f"{self.folder}/bin:/usr/bin:/bin"})
+        assert not check or done.returncode == 0, done
+        return done.stdout.strip()
+
+    def wrong(self) -> str:
+        """The checks that failed, since the last question."""
+        file = self.run / "checks.txt"
+        lines = file.read_text().splitlines()
+        file.unlink()
+        return "\n".join(line for line in lines if line.startswith("FAIL"))
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Pretend(tmp_path)
+
+
+def again(machine, code, text, asked=()):
+    machine.terminal = lambda name, command, answers: driver.Finished(code, text, list(asked))
+    driver.run_again(machine)
+    return machine.wrong()
+
+
+def test_the_command_again_has_to_say_that_teamai_is_there(machine):
+    there = "TeamAI 0.4.0 is already installed. To change a part of it, run: teamai setup\n"
+    assert not again(machine, 0, there)
+    assert "again" in again(machine, 0, "curl: (7) Failed to connect\n")
+    assert "again" in again(machine, 0, there, [driver.Asked("Run it? [y/N]", "y")])
+    assert "again" in again(machine, 1, there)
+    machine.program("curl", "echo 'curl: (7) no answer'; exit 7")
+    assert "healthz" in again(machine, 0, there)
+
+
+def test_a_command_that_fails_before_the_pipe_is_seen(tmp_path, monkeypatch):
+    """`curl | bash` ends well when curl fails: bash then has nothing to do."""
+    machine, used = Pretend(tmp_path), []
+    machine._ssh = ["ssh"]
+    monkeypatch.setattr(driver, "use_terminal",
+                        lambda command, *rest: used.append(command) or driver.Finished(0, ""))
+    machine.terminal("x", "false | true", [])
+    remote = used[0][-1].replace("exec bash -lic", "exec bash -c")
+    assert subprocess.run(["bash", "-c", remote]).returncode == 1
+
+
+def secrets(machine, log="", journal=""):
+    if log:
+        machine.file(f"{HOME}/.local/state/teamai/install.log", "x" * 600 + log)
+    if journal:
+        machine.program("journalctl", f"echo '{'x' * 600}{journal}'")
+    driver.look_for_secrets(machine, f"Open this link:\n{LINK}\n")
+    return machine.wrong()
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_a_token_in_the_log_or_the_journal_is_found(machine, end):
+    machine.file(f"{HOME}/.config/harness/owner_token", TOKEN + end)
+    machine.file(f"{HOME}/.config/harness/super/token", OTHER_TOKEN + end)
+    assert not secrets(machine)
+    for secret in (TOKEN, OTHER_TOKEN, LINK_TOKEN, machine.password):
+        assert "install.log" in secrets(machine, log=f"it is {secret}.")
+        machine.file(f"{HOME}/.local/state/teamai/install.log", "x" * 600)
+        assert "journal" in secrets(machine, journal=f"it is {secret}.")
+        machine.program("journalctl", f"echo {'x' * 600}")
+
+
+def test_token_files_that_cannot_be_read_are_no_success(machine):
+    assert "token files" in secrets(machine)
+
+
+@pytest.mark.parametrize("image, files, loaded", [
+    ("ubuntu-24.04", ["teamai-bwrap", "teamai-pasta"], ["teamai-bwrap", "teamai-pasta", "passt"]),
+    ("ubuntu-26.04", ["bwrap-userns-restrict", "usr.bin.pasta"], ["bwrap", "unpriv_bwrap", "pasta"]),
+    ("debian-13", ["usr.bin.pasta"], ["pasta", "passt"]), ("debian-12", ["usr.bin.passt"], ["passt"])])
+def test_the_profiles_have_to_be_loaded_and_not_only_there(tmp_path, image, files, loaded):
+    def look(names):
+        machine.file(PROFILES, "".join(f"{name} (enforce)\n" for name in names))
+        driver.look_at_apparmor(machine)
+        return machine.wrong()
+
+    machine = Pretend(tmp_path, image)
+    for name in files:
+        program = "bwrap" if "bwrap" in name else "passt" if "passt" in name else "pasta"
+        machine.file(f"etc/apparmor.d/{name}", f"profile x /usr/bin/{program} {{\n}}\n")
+    assert not look(loaded)
+    assert "AppArmor" in look([])
+    assert "AppArmor" in look(["something-else"])
+    assert "AppArmor" in look(loaded[1:] if image.startswith("ubuntu") else ["bwrap-other"])
+    (machine.folder / PROFILES).unlink()
+    driver.look_at_apparmor(machine)
+    assert "AppArmor" in machine.wrong()
+
+
+@pytest.mark.parametrize("loginctl, good", [
+    ("echo ' 1 1000 tester - 900 manager - no -'", True), ("true", True),
+    ("echo ' 1 1000 tester - 900 manager - no -'; echo ' 3 1000 tester pts/0 901 user pts/0 no -'", False),
+    ("echo 'Failed to connect to bus' >&2; exit 1", False)])
+def test_nobody_logged_in_is_only_believed_from_a_loginctl_that_works(machine, loginctl, good):
+    machine.program("loginctl", loginctl)
+    driver.look_at_restart(machine, machine.root(driver.BOOT_PROBE))
+    assert ("logged in" not in machine.wrong()) == good
