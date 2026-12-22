@@ -295,9 +295,7 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     else:
         _run_setup(sys, script)
     state.claude_copied = copies or state.claude_copied
-    state.archived, state.making_user = [], False  # that uninstall is over, and its archive can be restored
-    state.save()
-    if (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
+    if state.to_restore or (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
         uninstall.restore_operator(cli.Ctx(sys, paths, state))
     state.setup_pending = False
     state.save()

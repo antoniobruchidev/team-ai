@@ -13,7 +13,7 @@ import re
 import stat
 import tarfile
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -87,8 +87,11 @@ def _sudoers() -> Path:
 
 def _listed(file: str, name: str) -> bool:
     """Whether the computer has that user (passwd) or group (group)."""
-    lines = _system(f"/etc/{file}").read_text(encoding="utf-8", errors="replace").splitlines()
-    return any(line.startswith(f"{name}:") for line in lines)
+    return any(line.startswith(f"{name}:") for line in _lines(file))
+
+
+def _lines(file: str) -> list[str]:
+    return _system(f"/etc/{file}").read_text(encoding="utf-8", errors="replace").splitlines()
 
 
 def _mounts() -> list[Path]:
@@ -184,9 +187,9 @@ def _look_at_folders(plan: _Plan, paths: Paths, state: State) -> None:
 
 def _why_unsaved(plan: _Plan, paths: Paths, state: State) -> str:
     """Nothing when this uninstall made a copy that is complete."""
-    if not (copies := [file for file in _on_record(paths, state) if file.exists()]):
+    if not (copies := _files(paths, state.archived)):
         return "there is no copy of its files on record"
-    problem = _incomplete(copies[-1], plan)
+    problem = _incomplete(copies[-1], plan) if copies[-1].exists() else "it is not there"
     return f"there is no copy of its files that can be used ({copies[-1]}: {problem})" if problem else ""
 
 
@@ -208,8 +211,9 @@ def _folders_hold_something() -> bool:
     return False
 
 
-def _on_record(paths: Paths, state: State) -> list[Path]:
-    return [paths.data / ARCHIVE / name for name in state.archived if re.fullmatch(r"[\d-]+\.tar", name)]
+def _files(paths: Paths, names: list[str]) -> list[Path]:
+    """Of archives on record."""
+    return [paths.data / ARCHIVE / name for name in names if re.fullmatch(r"[\d-]+\.tar", name)]
 
 
 def _data(paths: Paths) -> list[tuple[Path, str]]:
@@ -491,7 +495,7 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
         _run(sys, plan, "group", "The Operator's group could not be removed")
     _delete_folders(sys, plan)
     state.agents, state.setup_pending, state.owner_reads_home, state.claude_copied = [], False, False, ""
-    state.archived, state.making_user = [], False
+    state.archived = []
     state.save()
 
 
@@ -533,7 +537,7 @@ def _check_space(sys: System, paths: Paths, plan: _Plan) -> None:
 
 def _archive(ctx: "Ctx", plan: _Plan) -> None:
     """The file has its name, without .partial, when all of it is on the disk. It is on record before, so
-    that it is known as this uninstall's whenever that stops."""
+    that it is known as this uninstall's whenever that stops: a name without a file is no copy."""
     sys, state, folder = ctx.sys, ctx.state, ctx.paths.data / ARCHIVE
     if folder.is_symlink():
         raise StepFailed(f"{folder} is a link, so the Operator's files are not copied there.")
@@ -544,10 +548,10 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
     _open_to_operator()
     _run(sys, plan, "prepare", "The Operator's files could not be read, so they are not deleted")
     _name_logins(sys, plan)
-    if state.making_user:  # what is on record is of an earlier user, so this copy does not replace it
-        state.archived, state.making_user = [], False
-        state.save()
     archive = _free_name(folder, "", ".tar")
+    while archive.name in [*state.archived, *state.to_restore] or list(folder.glob(f"{archive.name}.*")):
+        time.sleep(0.2)  # a name is of one archive for good, also once that is gone or has a longer name
+        archive = _free_name(folder, "", ".tar")
     partial = archive.with_name(f"{archive.name}.partial")
     try:
         with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
@@ -557,30 +561,32 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
         if problem:
             raise StepFailed(f"The Operator's files could not be copied, so they are not deleted: {problem}")
         state.archived.append(archive.name)
+        state.to_restore.append(archive.name)
         state.save()
         os.rename(partial, archive)
         upgrade.sync_folder(folder)
     finally:
         partial.unlink(missing_ok=True)
-    _supersede(file for file in _on_record(ctx.paths, state) if file != archive)
-    state.archived = [archive.name]
+    _supersede(ctx.paths, state, state.archived[:-1])
+
+
+def _supersede(paths: Paths, state: State, names: list[str]) -> None:
+    """The same Operator worked on after these copies, so they are never put back. They are kept."""
+    if not names:
+        return
+    for archive in _files(paths, names):
+        if archive.exists():
+            os.rename(archive, archive.with_name(f"{archive.name}.superseded"))
+    state.archived = [name for name in state.archived if name not in names]
+    state.to_restore = [name for name in state.to_restore if name not in names]
     state.save()
 
 
-def _supersede(archives: Iterable[Path]) -> None:
-    """The Operator worked on after them, so they are never put back. They are kept."""
-    for archive in archives:
-        if archive.exists():
-            os.rename(archive, archive.with_name(f"{archive.name}.superseded"))
-
-
 def given_up(paths: Paths, state: State) -> None:
-    """For an install or a setup that goes on where an uninstall stopped, with the Operator's user that is
-    still there. Not when a setup made that user after the uninstall, and then stopped."""
-    if state.archived and not state.making_user and _listed("passwd", USER):
-        _supersede(_on_record(paths, state))
-        state.archived = []
-        state.save()
+    """For whatever goes on with TeamAI where an uninstall stopped, with the Operator's user that is still
+    there. `archived` is about that user, because it is emptied before a new one is made."""
+    if state.archived and _listed("passwd", USER):
+        _supersede(paths, state, state.archived)
 
 
 def clear_leftovers(sys: System, paths: Paths, state: State) -> None:
@@ -589,28 +595,50 @@ def clear_leftovers(sys: System, paths: Paths, state: State) -> None:
     the new user would get the old sign-ins, or folders that it cannot enter."""
     if _listed("passwd", USER):
         return
-    if state.archived:
-        state.making_user = True
-        state.save()
-    if not _folders_hold_something():
-        return
-    plan = _Plan(operator=True)
-    _look_at_folders(plan, paths, state)
-    folders = " and ".join(map(str, plan.folders))
-    if plan.unsaved:
-        raise StepFailed(
-            f"The user {USER} does not exist, but files of an earlier one are in {folders}, and {plan.unsaved}. So "
-            "they are not deleted, and the Operator is not set up on top of them. Look at what you need there, move "
-            "them away or delete them, and try again. Nothing was deleted.")
-    if _listed("group", USER):  # userdel leaves it, because the person is in it; useradd would then fail
+    plan, group = _Plan(operator=True), _listed("group", USER)
+    problems = [problem] if group and (problem := _others_group(state)) else []
+    if left := _folders_hold_something():
+        _look_at_folders(plan, paths, state)
+        folders = " and ".join(map(str, plan.folders))
+        if plan.unsaved:
+            problems.insert(0, f"The user {USER} does not exist, but files of an earlier one are in {folders}, and "
+                            f"{plan.unsaved}. So they are not deleted, and the Operator is not set up on top of them. "
+                            "Look at what you need there, and move them away or delete them.")
+    if problems:
+        raise StepFailed("\n".join([*problems, "Then try again. Nothing was deleted."]))
+    why = []
+    if left:
+        why.append(f"An uninstall was cut off before it had deleted all of {folders}. The Operator's repos, files and "
+                   f"conversations are in {_files(paths, state.archived)[-1]}, and can be put back from there "
+                   "afterwards. The rest goes, with the old sign-ins, so that the Operator starts clean.")
+    if group:  # userdel leaves it, because the person is in it; useradd would then fail
+        why.append(f"The group {USER} is left from an uninstall, and the Operator's user cannot be made while it is "
+                   "there.")
         plan.commands["group"] = ["sudo", "groupdel", USER]
-    plan.commands |= _folder_commands(plan)
-    sys.approve(f"An uninstall was cut off before it had deleted all of {folders}. The Operator's repos, files and "
-                f"conversations are in {_on_record(paths, state)[-1]}, and can be put back from there afterwards. "
-                "These commands delete the rest, with the old sign-ins, so that the Operator starts clean:",
-                list(plan.commands.values()))
-    _run(sys, plan, "group", "The Operator's group could not be removed")
-    _delete_folders(sys, plan)
+    if left:
+        plan.commands |= _folder_commands(plan)
+    if plan.commands:
+        sys.approve(" ".join([*why, "This removes it:"]), list(plan.commands.values()))
+        _run(sys, plan, "group", "The Operator's group could not be removed")
+        _delete_folders(sys, plan)
+    if state.archived:
+        state.archived = []
+        state.save()
+
+
+def _others_group(state: State) -> str:
+    """Why the group is not ours to remove, or nothing."""
+    entry = next(line for line in _lines("group") if line.startswith(f"{USER}:")).split(":")
+    others = {name for name in entry[3].split(",") if name} - {service.account()}
+    others |= {line.split(":")[0] for line in _lines("passwd") if line.split(":")[3:4] == [entry[2]]}
+    if others:
+        why = f"{', '.join(sorted(others))} is in it"
+    elif not state.archived and not state.to_restore:
+        why = "no uninstall is on record that left it"
+    else:
+        return ""
+    return (f"The group {USER} exists without its user, and {why}. So it is not removed, and the Operator's user "
+            f"cannot be made while it is there. If nothing needs it, remove it with: sudo groupdel {USER}")
 
 
 def _name_logins(sys: System, plan: _Plan) -> None:
@@ -648,7 +676,7 @@ def _open_to_operator() -> None:
 
 
 def _group_number() -> int:
-    for line in _system("/etc/group").read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in _lines("group"):
         if line.startswith(f"{USER}:"):
             return int(line.split(":")[2])
     return -1
@@ -696,7 +724,8 @@ def _delete_data(ctx: "Ctx", plan: _Plan) -> list[str]:
             left.append("transcribe may still have a token for TeamAI. To remove it, run: "
                         "transcribe token revoke teamai")
         ctx.state.voice = ""
-        ctx.state.save()
+    ctx.state.to_restore = []
+    ctx.state.save()
     sys.say("Deleting your data.")
     for path, _ in plan.data:
         if path not in (paths.config, paths.log):
@@ -734,7 +763,8 @@ def _remove_program(ctx: "Ctx", plan: _Plan) -> None:
     sys.say("Removing the program. If this is cut off and the command `teamai` is gone, finish with:\n"
             f"  {_by_hand(paths, plan)}")
     phone.delete_left_pages()
-    ctx.state = State(ctx.state.path, unknown=ctx.state.unknown)  # what it recorded is no longer there
+    # What it recorded is no longer there, but for the archives.
+    ctx.state = State(ctx.state.path, to_restore=ctx.state.to_restore, unknown=ctx.state.unknown)
     ctx.state.save()
     os.chdir("/")
     upgrade.delete(paths.previous)
@@ -785,8 +815,14 @@ def restore_operator(ctx: "Ctx") -> None:
     """Gives a new Operator's user what the earlier one had. A repo, a work folder or a conversation that is
     there already stays as it is, so the newest archive goes first. What cannot be put back is told: the
     Operator works without it."""
-    sys, paths = ctx.sys, ctx.paths
-    for archive in unrestored(paths):
+    sys, paths, state = ctx.sys, ctx.paths, ctx.state
+    waiting = unrestored(paths)
+    for file in _files(paths, state.to_restore):
+        if file not in waiting and not list(file.parent.glob(f"{file.name}.*")):  # nor under its later name
+            sys.say(f"{file}, with earlier files of the Operator, is not there any more.")
+    state.to_restore = [file.name for file in reversed(waiting)]  # also those that a lost record did not name
+    state.save()
+    for archive in waiting:
         later = (f"They stay in {archive}, and are offered again when you run `teamai setup` and choose the "
                  "subscription.")
         try:
@@ -813,6 +849,8 @@ def restore_operator(ctx: "Ctx") -> None:
             return
         kept = archive.with_name(f"{archive.name}.restored")
         os.rename(archive, kept)
+        state.to_restore.remove(archive.name)
+        state.save()
         sys.say("The Operator has its earlier repos, files and conversations again. It has to sign in again, because "
                 "its sign-ins were not kept.")
         if there:

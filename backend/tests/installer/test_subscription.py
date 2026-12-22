@@ -44,6 +44,7 @@ def _no_operator_yet(tmp_path_factory, monkeypatch):
     system = tmp_path_factory.mktemp("system")
     (system / "etc").mkdir()
     (system / "etc/passwd").write_text("root:x:0:0::/root:/bin/sh\n")
+    (system / "etc/group").write_text("root:x:0:\n")
     monkeypatch.setattr(service, "SYSTEM_ROOT", system)
 
 
