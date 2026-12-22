@@ -1,5 +1,6 @@
 """An upgrade, going back and recovering, with real folders under tmp_path. The commands that handle
 files run for real there, without their sudo; systemd and TeamAI are made up."""
+import hashlib
 import json
 import os
 import re
@@ -14,13 +15,13 @@ import pytest
 from app.installer import cli, service, subscription, upgrade
 from app.installer.cli import Ctx
 from app.installer.state import Paths, State, env_get
-from app.installer.system import Result, StepFailed, System
+from app.installer.system import Declined, Result, StepFailed, System
 
 from .fakes import ServiceSystem, made_paths
 
 BACKEND = Path(__file__).resolve().parents[2]
 OLD, NEW = "0.4.0", "0.5.0"
-FILES = {"cp", "git", "mkdir", "mv", "rm", "tar"}
+FILES = {"cp", "du", "git", "mkdir", "mv", "rm", "tar"}
 PLACES = ("data", "config", "tickets", "operator_files")
 
 
@@ -288,13 +289,13 @@ def test_too_little_space(ready, monkeypatch):
 
 def test_a_no_to_the_sudo_commands(ready):
     box = Box(ready, answers=[""])
-    assert_stops(ready, box)
+    assert_stops(ready, box, Declined)
     shown = box.output.getvalue()
     assert "sudo tar" in shown and "sudo mv" in shown
 
 
-def assert_stops(paths, box):
-    with pytest.raises(Exception):
+def assert_stops(paths, box, error):
+    with pytest.raises(error):
         run_upgrade(paths, box)
     assert_untouched(paths, box)
 
@@ -323,7 +324,7 @@ LIVE = [{"slug": "a", "name": "Leaflets", "run": "waiting", "operator": False},
 def test_live_work_is_named_and_enter_means_no(ready, teamai):
     teamai.answers["/api/workflows"] = LIVE
     box = Box(ready, answers=[""])
-    assert_stops(ready, box)
+    assert_stops(ready, box, StepFailed)
     shown = box.output.getvalue()
     assert "Leaflets" in shown and "Posters" in shown and "Quiet" not in shown
     run_upgrade(ready, Box(ready))
@@ -394,19 +395,162 @@ def test_a_backup_that_fails_leaves_everything(ready, command):
 def test_the_old_version_does_not_start_either(ready):
     before = stored(ready)
     box = Box(ready, broken=(OLD, NEW))
-    with pytest.raises(StepFailed) as failed:
+    with pytest.raises(StepFailed, match=f"TeamAI {OLD}.*does not start") as failed:
         run_upgrade(ready, box)
     [name] = backups(ready)
+    shown = str(failed.value) + box.output.getvalue()
     assert str(ready.backups / name) in str(failed.value) and "it broke" in str(failed.value)
-    assert service.installed_version(ready) == OLD and stored(ready) == before
-    assert ready.journal.exists() and len(leftovers(ready)) == 4  # what the new version left is still there
+    assert service.installed_version(ready) == OLD and stored(ready) == before and not ready.journal.exists()
+    kept = leftovers(ready)
+    assert len(kept) == 4 and all(place in shown for place in kept)
+    repaired(ready, name)
+    assert set(kept) <= set(leftovers(ready))
 
-    (ready.data / "runs.db").write_text("used since")
-    again = Box(ready, running=False)
-    assert run("recover", again) == 0, again.output.getvalue()
-    assert (ready.data / "runs.db").read_text() == "used since"  # the backup is not put back twice
-    assert "putting them back" not in again.output.getvalue()
-    assert not ready.journal.exists() and leftovers(ready) == []
+
+def repaired(paths, name):
+    """A later release works, and leaves the backup that was kept, whatever the clock says."""
+    for year in (2098, 2099):
+        (paths.backups / f"{year}0101-000000-0.3.0").mkdir()
+    shutil.rmtree(paths.next, ignore_errors=True)
+    release(paths.next, "0.5.1")
+    box = Box(paths, broken=(OLD,), running=False)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upgrade.time, "strftime", lambda form: "20970101-000000")  # not within the same second
+        run_upgrade(paths, box, "0.5.1")
+    assert run("finish-upgrade", box) == 0
+    assert service.installed_version(paths) == "0.5.1" and box.active == "active"
+    assert (paths.backups / name / "data/runs.db").read_text() == "old"
+
+
+@pytest.mark.parametrize("phase", ["START", "BACKUP"])
+def test_recover_when_the_old_version_does_not_start(ready, phase):
+    """The files are in order, so the installer goes on and a release that repairs it can come."""
+    before = stored(ready)
+    if phase == "START":
+        run_cut_at_start(ready)
+        [name] = backups(ready)
+    else:
+        journal = upgrade.Journal(OLD, NEW, str(ready.backups / f"20260101-000000-{OLD}"), upgrade.BACKUP)
+        upgrade._write(ready, journal, upgrade.BACKUP)
+    box = Box(ready, broken=(OLD,), running=False)
+    assert run("recover", box) == 0
+    shown = box.output.getvalue()
+    assert "does not start" in shown and "it broke" in shown and "runs again" not in shown
+    assert not ready.journal.exists() and stored(ready) == before
+    if phase == "START":
+        assert str(ready.backups / name) in shown
+        repaired(ready, name)
+
+
+# --- a full disk ---
+
+def fill(box, monkeypatch):
+    monkeypatch.setattr(box, "log", Path("/dev/null/install.log"))
+
+
+def test_a_full_disk_during_the_backup(ready, monkeypatch):
+    before, partials = stored(ready), []
+
+    class Full(Box):
+        def run(self, argv, **kwargs):
+            if argv[0] == "cp" and "--reflink=auto" in argv:
+                fill(self, monkeypatch)
+                return Result(1, "", "No space left on device")
+            return super().run(argv, **kwargs)
+
+        def started(self):
+            super().started()
+            partials.append(backups(self.paths))
+
+    box = Full(ready)
+    with pytest.raises(StepFailed, match="runs again"):
+        run_upgrade(ready, box)
+    assert_old(ready, before)
+    assert box.active == "active" and partials == [[]]  # gone before the start
+    assert "No space left" in box.output.getvalue()
+
+
+def test_recover_on_a_full_disk(ready, monkeypatch):
+    before = stored(ready)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upgrade, "_sync", lambda sys, folder: None)
+        patch.setattr(upgrade, "write_private", lambda path, text, real=upgrade.write_private:
+                      cut_power() if path.name == "backup.json" else real(path, text))
+        with pytest.raises(PowerCut):
+            run_upgrade(ready, Box(ready))
+    assert backups(ready)[0].endswith(".partial")
+    box = Box(ready, running=False)
+    fill(box, monkeypatch)
+    assert run("recover", box) == 0, box.output.getvalue()
+    assert_old(ready, before)
+    assert backups(ready) == [] and box.active == "active"
+
+
+def cut_power():
+    raise PowerCut
+
+
+def test_the_operators_closed_folders_count(ready, monkeypatch):
+    """The person cannot see into them, so root measures them, before TeamAI stops."""
+    closed = ready.operator_files / "flow/memory/closed"
+    closed.mkdir()
+    (closed / "big").write_bytes(b"x" * 3_000_000)
+    monkeypatch.setattr(upgrade, "MARGIN", 0)
+    monkeypatch.setattr(upgrade, "_free", lambda folder: 3_000_000)
+    seen = []
+
+    class Sudo(Box):
+        def run(self, argv, **kwargs):
+            opened = argv[:2] == ["sudo", "du"]
+            if opened:
+                seen.append(argv)
+                closed.chmod(0o700)
+            try:
+                return super().run(argv, **kwargs)
+            finally:
+                if opened:
+                    closed.chmod(0)
+    closed.chmod(0)
+    try:
+        box = Sudo(ready)
+        with pytest.raises(StepFailed, match="free"):
+            run_upgrade(ready, box)
+        assert_untouched(ready, box)
+        assert len(seen) == 1 and "sudo du" in box.output.getvalue()
+    finally:
+        closed.chmod(0o700)
+
+
+def test_a_backup_of_the_same_name_is_not_touched(ready, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "strftime", lambda form: "20260101-000000")
+    for place in (ready.backups / f"20260101-000000-{OLD}", ready.backups / f"20260101-000000-{OLD}.partial",
+                  ready.data.parent / f".data.teamai-20260101-000000-{OLD}"):
+        place.mkdir(parents=True)
+        (place / "mine").touch()
+        box = Box(ready)
+        with pytest.raises(StepFailed, match="20260101-000000"):
+            run_upgrade(ready, box)
+        assert (place / "mine").exists() and not ready.journal.exists()
+        assert not any("systemctl" in call for call in box.calls)
+        shutil.rmtree(place)
+
+
+def test_moves_by_root_are_on_the_disk_before_the_journal_says_so(ready, monkeypatch):
+    order = []
+    real = upgrade._sync_folder
+    monkeypatch.setattr(upgrade, "_sync_folder", lambda folder: (order.append(folder), real(folder)))
+
+    class Seen(Box):
+        def run(self, argv, **kwargs):
+            if argv[:2] == ["sudo", "mv"]:
+                order.append("move")
+            return super().run(argv, **kwargs)
+    with pytest.raises(StepFailed):
+        run_upgrade(ready, Seen(ready, broken=(NEW,)))
+    moves = [i for i, what in enumerate(order) if what == "move"]
+    assert len(moves) == 2
+    for i in moves:
+        assert ready.operator_files.parent in order[i + 1:i + 3]
 
 
 # --- recovering ---
@@ -521,7 +665,8 @@ def test_recover_that_is_cut_off_itself(tmp_path, teamai, moments, restarted):
             phases.append(upgrade.read_journal(pattern).phase)
             assert run("recover", again) == 0, again.output.getvalue()
         assert_old(pattern, before)
-        assert leftovers(pattern) == []
+        aside = leftovers(pattern)
+        assert len(aside) == 4 and (pattern.data.parent / aside[0] / "replaced/made-by-new").exists()
         number += 1
     assert list(dict.fromkeys(phases)) == [upgrade.START, upgrade.BACK, upgrade.RESTORED]
 
@@ -546,14 +691,36 @@ def test_a_data_folder_that_a_start_made_meanwhile_is_moved_aside_too(ready):
     assert_old(ready, before)
 
 
-def test_work_done_with_a_new_version_that_came_up_unrecorded_is_kept_aside(ready):
+@pytest.mark.parametrize("phase", ["START", "SWITCH"])
+@pytest.mark.parametrize("running", [True, False])
+def test_work_done_since_a_power_cut_is_kept(ready, running, phase):
+    """The new version came up with the computer. Whether it answers now says nothing about its use."""
     run_cut_at_start(ready)
-    box = boot(ready)
+    if phase == "SWITCH":
+        upgrade._write(ready, upgrade.read_journal(ready), upgrade.SWITCH)
+    before = boot(ready).versions
     (ready.data / "flows/made-since.json").write_text("{}")
-    assert run("recover", box) == 0
-    assert service.installed_version(ready) == OLD
-    aside = [p for p in ready.data.parent.glob(".data.teamai-*/replaced*")]
-    assert (aside[0] / "flows/made-since.json").exists() and str(aside[0]) in box.output.getvalue()
+    (ready.operator_files / "flow/since.md").write_text("note")
+    (ready.app / ".env").write_text("SINCE=1\n")
+    (ready.app / "config/models.yaml").write_text("models: [{id: since}]\n")
+    (ready.app / ".claude/agents/teamai").mkdir(parents=True)
+    (ready.app / ".claude/agents/teamai/since.md").write_text("agent")
+    box = Box(ready, running=running)
+    assert before == [NEW] and run("recover", box) == 0, box.output.getvalue()
+    shown = box.output.getvalue()
+    assert service.installed_version(ready) == OLD and not (ready.data / "flows/made-since.json").exists()
+    [data] = ready.data.parent.glob(".data.teamai-*/replaced")
+    [notes] = ready.operator_files.parent.glob(".operator.teamai-*/replaced")
+    assert (data / "flows/made-since.json").exists() and str(data) in shown
+    assert (notes / "flow/since.md").exists() and str(notes) in shown
+
+    shutil.rmtree(ready.next)  # as the first stage does before the next download
+    [settings] = ready.backups.glob("*.settings")
+    assert str(settings) in shown and stat.S_IMODE(settings.stat().st_mode) == 0o700
+    assert (settings / ".env").read_text() == "SINCE=1\n"
+    assert stat.S_IMODE((settings / ".env").stat().st_mode) == 0o600
+    assert "since" in (settings / "config/models.yaml").read_text()
+    assert (settings / ".claude/agents/teamai/since.md").exists()
 
 
 def test_work_done_when_going_back_was_cut_off_is_kept_aside_too(ready):
@@ -691,6 +858,26 @@ def test_the_operator_is_set_up_again_only_when_needed(ready, setups, new, recor
     release(ready.next, NEW, **new)
     box = healthy(ready, **recorded)
     assert setups == []
+    assert run("finish-upgrade", box) == 0
+    assert len(setups) == expected
+
+
+@pytest.mark.parametrize("theirs, copied, agents, expected", [
+    ("binary 2", "binary 1", ["claude"], 1),
+    ("binary 1", "binary 1", ["claude"], 0),
+    ("binary 1", None, ["claude"], 1),  # a record from before it was kept
+    ("binary 2", "binary 1", ["codex"], 0),
+    (None, "binary 1", ["claude"], 0),  # the person removed theirs: the Operator's copy stays
+])
+def test_the_operator_gets_a_changed_claude(ready, setups, theirs, copied, agents, expected):
+    if theirs:
+        real = Path.home() / "versions/claude"
+        real.parent.mkdir()
+        real.write_text(theirs)
+        real.chmod(0o755)
+        (Path.home() / ".local/bin").mkdir(parents=True)
+        (Path.home() / ".local/bin/claude").symlink_to(real)
+    box = healthy(ready, agents=agents, claude_copied=hashlib.sha256(copied.encode()).hexdigest() if copied else "")
     assert run("finish-upgrade", box) == 0
     assert len(setups) == expected
 

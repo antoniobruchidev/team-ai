@@ -765,3 +765,26 @@ def test_ctrl_c_at_the_sign_in_leaves_the_restart_and_the_check_for_the_next_run
     assert state.restart_needed and "login-check" in state.skipped
     system.signed.add("claude")  # it was, just before
     assert not subscription.done(Ctx(system, paths, state))
+
+
+@pytest.mark.parametrize("answer, agents, kept", [
+    ("y", ["claude"], True), ("n", ["claude"], False), ("y", ["codex"], False)])
+def test_the_setup_records_which_claude_it_copied(paths, claude, answer, agents, kept):
+    claude.write_text("the program")
+    system = Computer([answer, answer])
+    system.versions["codex"] = f"codex-cli {subscription.CODEX_VERSION}\n"
+    state = State.load(paths)
+    state.agents, state.claude_copied = agents, "before"
+    try:
+        subscription.operator_setup(system, paths, state)
+    except Declined:
+        pass
+    expected = hashlib.sha256(b"the program").hexdigest() if kept else "before"
+    assert State.load(paths).claude_copied == expected
+
+
+def test_without_a_claude_of_the_persons_the_record_stays(paths):
+    state = State.load(paths)
+    state.agents, state.claude_copied = ["claude"], "before"
+    subscription.operator_setup(Computer(["y"]), paths, state)
+    assert State.load(paths).claude_copied == "before"

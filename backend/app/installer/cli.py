@@ -115,6 +115,7 @@ def _finish_upgrade(ctx: Ctx) -> int:
     journal = upgrade.read_journal(ctx.paths)
     if journal is None or journal.phase != upgrade.HEALTHY:
         raise StepFailed("There is no upgrade to finish.")
+    ctx.sys.log_may_fail = True
     # It has started since the last change of .env.
     ctx.state.version, ctx.state.restart_needed = service.installed_version(ctx.paths), False
     ctx.state.save()
@@ -136,7 +137,7 @@ def _set_up_operator_again(ctx: Ctx, journal: upgrade.Journal) -> None:
     state = ctx.state
     if not state.agents or subscription.SKIPPED in state.skipped:
         return
-    if not journal.operator_setup and not state.setup_pending:
+    if not journal.operator_setup and not state.setup_pending and not _claude_changed(state):
         return
     ctx.sys.say("The new version sets up the Operator's user again.")
     try:
@@ -147,6 +148,14 @@ def _set_up_operator_again(ctx: Ctx, journal: upgrade.Journal) -> None:
         state.save()
         ctx.sys.say(f"The new version stays, but the Operator's user was not set up for it: {error}\n"
                     "The Operator may not start until that is done. To do it, run: teamai setup")
+
+
+def _claude_changed(state: State) -> bool:
+    """Whether the person has another Claude Code than the one the Operator's was copied from."""
+    try:
+        return "claude" in state.agents and subscription.claude_program() not in ("", state.claude_copied)
+    except OSError:
+        return False
 
 
 def _uses_phone(ctx: Ctx) -> bool:

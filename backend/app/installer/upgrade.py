@@ -7,7 +7,9 @@ is the new program's work: `finish-upgrade`, in cli.py.
 
 upgrade.json holds what the upgrade is about to do, written before it does it, so that `recover` can
 put things right after a power cut at any point. Up to START it goes back to the old version; from
-HEALTHY on it goes on with the new one, because the backup is older than what was made since."""
+HEALTHY on it goes on with the new one, because the backup is older than what was made since.
+After a power cut nobody can tell whether the person has used the version that came up with the
+computer, so `recover` deletes nothing that it replaces."""
 import json
 import os
 import re
@@ -37,6 +39,7 @@ PHASES = (BACKUP, SWITCH, START, HEALTHY, BACK, RESTORED, REPLACE)
 MARGIN = 500 << 20  # bytes to leave free
 KEPT_BACKUPS = 2
 _BACKUP_NAME = re.compile(r"\d{8}-\d{6}-\d+\.\d+\.\d+(\.partial)?")
+_KEPT = "kept"  # a file in a backup that no later upgrade deletes
 _SETUP_SCRIPT = "scripts/setup-operator-user.sh"
 
 
@@ -47,7 +50,7 @@ class Journal:
     backup: str  # its folder, which is there once the backup is complete
     phase: str
     operator_setup: bool = False  # the new version needs the Operator's user set up again
-    keep: bool = False  # the person may have worked since the power cut: what is replaced is not deleted
+    keep: bool = False  # the person may have worked since a power cut: what is replaced is not deleted
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,7 @@ class _Folder:
         tar = ["sudo", "tar", "--acls", "--xattrs", "--numeric-owner"]
         archive = f"{self.name}.tar"
         return {
+            "measure": ["sudo", "du", "--summarize", "--block-size=1", "--", str(self.path)],
             "save": [*tar, "--create", "--file", str(_partial(self.backup) / archive),
                      "--directory", str(self.path.parent), self.path.name],
             "delete": ["sudo", "rm", "-rf", "--", str(self.work)],
@@ -110,15 +114,22 @@ def upgrade(ctx: "Ctx", to: str) -> None:
         return
     backup = paths.backups / f"{time.strftime('%Y%m%d-%H%M%S')}-{old}"
     folders = _folders(paths, backup)
-    _check_space(paths, folders)
+    _check_names(paths, folders, backup)
+    sizes = _check_folders(folders)
+    _check_space(paths, sizes)
     _ask(sys, paths)
     commands = [command for folder in folders if folder.as_root and folder.present
                 for command in folder.commands().values()]
     sys.approve("Some of the Operator's files belong to its own user, so copying them needs administrator rights. "
-                "The first command makes the backup. The others put it back, and run only if the new version does "
-                "not work:", commands)
+                "The first command measures them and the second makes the backup. The others put it back, and run "
+                "only if the new version does not work:", commands)
+    for folder, size in sizes.items():
+        if size is None:
+            sizes[folder] = _measure(sys, folder)
+            _check_space(paths, sizes)
     _prepare_next(ctx)
     journal = Journal(old, to, str(backup), BACKUP, operator_setup=_needs_operator_setup(ctx))
+    sys.log_may_fail = True  # from here on TeamAI may be stopped
     try:
         _write(paths, journal, BACKUP)
         sys.say(f"Stopping TeamAI {old} and making a backup of your data, in {backup}.")
@@ -132,10 +143,12 @@ def upgrade(ctx: "Ctx", to: str) -> None:
     except (StepFailed, OSError, KeyboardInterrupt) as error:
         if journal.phase == HEALTHY:
             raise
+        _drop_unneeded_backup(sys, paths, journal)
         problem = "It was stopped." if isinstance(error, KeyboardInterrupt) else error
         sys.say(f"The upgrade to TeamAI {to} did not work. {problem}\nGoing back to TeamAI {old}.")
-        _go_back(ctx, journal)
-        raise StepFailed(f"TeamAI {old} runs again, with everything as it was before the upgrade.") from error
+        still_broken = _go_back(ctx, journal)
+        raise StepFailed(still_broken or f"TeamAI {old} runs again, with everything as it was before the "
+                         "upgrade.") from error
     hand_over(paths, "finish-upgrade")
 
 
@@ -223,8 +236,30 @@ def _folders(paths: Paths, backup: Path) -> list[_Folder]:
     return found
 
 
-def _check_space(paths: Paths, folders: list[_Folder]) -> None:
-    """For the backup, and for the copy that putting it back would make. Also that both can be done."""
+def _check_names(paths: Paths, folders: list[_Folder], backup: Path) -> None:
+    """What this upgrade makes, and may delete, is its own."""
+    for place in (backup, _partial(backup), _settings_since(backup), *(folder.work for folder in folders)):
+        if os.path.lexists(place):
+            raise StepFailed(f"{place} is already there, from an earlier upgrade at the same time of the clock. Try "
+                             "again in a moment. Nothing was changed.")
+
+
+def _check_folders(folders: list[_Folder]) -> dict[_Folder, int | None]:
+    """The size of each, or None where only root can tell. Also that they can be copied and swapped."""
+    sizes = {}
+    for folder in folders:
+        if not folder.present:
+            continue
+        parent = folder.path.parent
+        if os.path.ismount(folder.path) or not folder.as_root and not os.access(parent, os.W_OK | os.X_OK):
+            raise StepFailed(f"{folder.path} cannot be moved, because it is a disk of its own or {parent} is not "
+                             "yours, so the upgrade could not be undone. Nothing was changed.")
+        sizes[folder] = _size(folder)
+    return sizes
+
+
+def _check_space(paths: Paths, sizes: dict[_Folder, int | None]) -> None:
+    """For the backup, and for the copy that putting it back would make."""
     needed: dict[int, tuple[int, Path]] = {}
 
     def count(place: Path, size: int) -> None:
@@ -233,16 +268,9 @@ def _check_space(paths: Paths, folders: list[_Folder]) -> None:
         disk = place.stat().st_dev
         needed[disk] = needed.get(disk, (0, place))[0] + size, place
 
-    for folder in folders:
-        if not folder.present:
-            continue
-        parent = folder.path.parent
-        if os.path.ismount(folder.path) or not folder.as_root and not os.access(parent, os.W_OK | os.X_OK):
-            raise StepFailed(f"{folder.path} cannot be moved, because it is a disk of its own or {parent} is not "
-                             "yours, so the upgrade could not be undone. Nothing was changed.")
-        size = _size(folder)
-        count(paths.backups, size)
-        count(parent, size)
+    for folder, size in sizes.items():
+        count(paths.backups, size or 0)
+        count(folder.path.parent, size or 0)
     for size, place in needed.values():
         free = _free(place)
         if free < size + size // 10 + MARGIN:
@@ -259,8 +287,17 @@ def _gigabytes(size: int) -> str:
     return f"{size / 1e9:.1f}"
 
 
-def _size(folder: _Folder) -> int:
-    """Also finds what the person's account cannot read, where that account makes the copy."""
+def _measure(sys: System, folder: _Folder) -> int:
+    done = sys.run_approved(folder.commands()["measure"], timeout=None)
+    size = re.match(r"\d+", done.out)  # it also complains when a file goes away meanwhile
+    if not size:
+        raise StepFailed(f"The size of {folder.path} could not be read: {done.err.strip()}. Nothing was changed.")
+    return int(size[0])
+
+
+def _size(folder: _Folder) -> int | None:
+    """None when the person's account cannot see everything in the Operator's files. In the other
+    folders, which that account copies, that is an error."""
     total, waiting = 0, [str(folder.path)]
     while waiting:
         here = waiting.pop()
@@ -269,14 +306,18 @@ def _size(folder: _Folder) -> int:
         except FileNotFoundError:  # TeamAI still runs
             continue
         except PermissionError:
-            if not folder.as_root:
-                raise _unreadable(here) from None
-            continue
+            if folder.as_root:
+                return None
+            raise _unreadable(here) from None
         for entry in entries:
             try:
                 info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            except PermissionError:
+                if folder.as_root:
+                    return None
+                raise _unreadable(entry.path) from None
             total += max(info.st_size, info.st_blocks * 512)
             if stat.S_ISDIR(info.st_mode):
                 waiting.append(entry.path)
@@ -306,10 +347,7 @@ def _back_up(sys: System, paths: Paths, folders: list[_Folder], backup: Path, ve
             _as_root(sys, folder, "save")
         elif folder.present:
             _copy(sys, folder.path, partial / folder.name)
-    (partial / "settings").mkdir()
-    for name in (".env", "config"):
-        if (paths.app / name).exists():
-            _copy(sys, paths.app / name, partial / "settings" / name)
+    _copy_settings(sys, paths.app, partial / "settings")
     if paths.unit.exists():
         _copy(sys, paths.unit, partial / paths.unit.name)
     write_private(partial / "backup.json", json.dumps({
@@ -318,6 +356,27 @@ def _back_up(sys: System, paths: Paths, folders: list[_Folder], backup: Path, ve
     _sync(sys, partial)
     os.rename(partial, backup)
     _sync_folder(paths.backups)
+
+
+def _copy_settings(sys: System, program: Path, target: Path) -> None:
+    """Those that live in the program folder."""
+    target.mkdir(mode=0o700)
+    for name in (".env", "config", ".claude/agents/teamai"):
+        if (program / name).exists():
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            _copy(sys, program / name, target / name)
+
+
+def _settings_since(backup: Path) -> Path:
+    """Beside the backup: the settings of the version that is replaced, when they are kept."""
+    return backup.with_name(f"{backup.name}.settings")
+
+
+def _drop_unneeded_backup(sys: System, paths: Paths, journal: Journal) -> None:
+    """Nothing has moved yet, so it is a copy of what is there. It goes first: it may fill the disk."""
+    if not _changed(paths, journal):
+        for folder in (_partial(Path(journal.backup)), Path(journal.backup)):
+            _delete_or_say(sys, folder)
 
 
 def _read_backup(backup: Path) -> list[_Folder]:
@@ -330,11 +389,13 @@ def _read_backup(backup: Path) -> list[_Folder]:
 
 
 def _trim_backups(sys: System, paths: Paths, newest: Path) -> None:
-    """Leaves this one and the latest before it. Only folders that an upgrade made count."""
+    """Leaves this one and the latest before it. Only folders that an upgrade made count, and not those
+    that the person was told of."""
     if not paths.backups.is_dir():
         return
     others = sorted((folder for folder in paths.backups.iterdir()
-                     if _BACKUP_NAME.fullmatch(folder.name) and folder != newest), reverse=True)
+                     if _BACKUP_NAME.fullmatch(folder.name) and folder != newest
+                     and not (folder / _KEPT).exists()), reverse=True)
     whole = [folder for folder in others if folder.suffix != ".partial"]
     for folder in others:
         if folder not in whole[:KEPT_BACKUPS - newest.is_dir()]:
@@ -346,6 +407,7 @@ def _trim_backups(sys: System, paths: Paths, newest: Path) -> None:
 def recover(ctx: "Ctx") -> None:
     """Puts an interrupted upgrade right. Safe to run again after a stop at any point."""
     sys, paths = ctx.sys, ctx.paths
+    sys.log_may_fail = True  # TeamAI may be stopped
     journal = read_journal(paths)
     if journal is None:
         sys.say("There is no interrupted upgrade.")
@@ -356,14 +418,14 @@ def recover(ctx: "Ctx") -> None:
         _finish_replacing(paths)
         sys.say(f"TeamAI {journal.new} is in place.")
     else:
+        _drop_unneeded_backup(sys, paths, journal)
         sys.say(f"The upgrade to TeamAI {journal.new} was interrupted. Going back to TeamAI {journal.old}.")
         if _changed(paths, journal) and journal.phase != RESTORED:
             _read_backup(Path(journal.backup))
             _ask(sys, paths)
-            # After a power cut it may have started with the computer, and been used since.
-            journal.keep = journal.keep or service.is_running(sys)
-        _go_back(ctx, journal)
-        sys.say(f"TeamAI {journal.old} runs again.")
+            journal.keep = True
+        # With the files in order the installer can go on, also to a release that repairs what is wrong.
+        sys.say(_go_back(ctx, journal) or f"TeamAI {journal.old} runs again.")
 
 
 def _changed(paths: Paths, journal: Journal) -> bool:
@@ -371,7 +433,9 @@ def _changed(paths: Paths, journal: Journal) -> bool:
     return journal.phase in (START, BACK, RESTORED) or journal.phase == SWITCH and paths.previous.exists()
 
 
-def _go_back(ctx: "Ctx", journal: Journal) -> None:
+def _go_back(ctx: "Ctx", journal: Journal) -> str:
+    """A StepFailed says that the files are not in order yet, and leaves the journal. Otherwise the upgrade
+    is over, and what this returns is why the old version does not start, or nothing."""
     sys, paths, backup = ctx.sys, ctx.paths, Path(journal.backup)
     changed = _changed(paths, journal)
     folders = _read_backup(backup) if changed else []
@@ -385,19 +449,30 @@ def _go_back(ctx: "Ctx", journal: Journal) -> None:
             raise StepFailed(f"Going back to TeamAI {journal.old} was not finished: {error}\n"
                              f"Nothing was deleted. The backup is in {backup}.") from error
     ctx.state = State.load(paths)
+    problem = ""
     try:
         service.start(sys, paths, keep_unit=True)
-    except StepFailed as error:
-        kept = f"Nothing was deleted. The backup is in {backup}." if changed else "Your data was not changed."
-        raise StepFailed(f"TeamAI {journal.old} is back in its place, but it does not start. {error}\n"
-                         f"{kept}") from error
+    except (StepFailed, OSError) as error:
+        kept = (f"Its data is as it was before the upgrade. The backup stays in {backup}." if changed else
+                "Your data was not changed.")
+        problem = f"TeamAI {journal.old} is back in its place, but it does not start. {error}\n{kept}"
     for folder in folders:
-        _clean(sys, folder, journal.keep)
-    if not changed:  # a backup of what is still there
-        _delete_or_say(sys, _partial(backup))
-        _delete_or_say(sys, backup)
-    _trim_backups(sys, paths, backup)
+        _clean(sys, folder, journal.keep or bool(problem))
+    if _settings_since(backup).exists():
+        sys.say(f"The settings as they were then are kept in {_settings_since(backup)}.")
+    if not problem:
+        _trim_backups(sys, paths, backup)
+    elif changed:
+        _mark_as_kept(sys, backup)
     _forget(paths)
+    return problem
+
+
+def _mark_as_kept(sys: System, backup: Path) -> None:
+    try:
+        write_private(backup / _KEPT, "The old version did not start with this. Delete it when you do not need it.\n")
+    except StepFailed as error:
+        sys.say(f"{error} A later upgrade may delete that backup.")
 
 
 def _put_back(sys: System, paths: Paths, journal: Journal, folders: list[_Folder]) -> None:
@@ -407,6 +482,11 @@ def _put_back(sys: System, paths: Paths, journal: Journal, folders: list[_Folder
     service.stop(sys, paths)
     if paths.previous.exists():
         if paths.app.exists():
+            if journal.keep:  # the next download deletes app.next
+                since = _settings_since(Path(journal.backup))
+                _delete(since)  # one cut short
+                _copy_settings(sys, paths.app, since)
+                _sync(sys, since)
             os.rename(paths.app, paths.next)
         os.rename(paths.previous, paths.app)
         _sync_folder(paths.root)
@@ -452,6 +532,8 @@ def _do(sys: System, folder: _Folder, action: str) -> None:
     else:
         source, target = {"aside": (folder.path, folder.replaced), "back": (folder.copy, folder.path)}[action]
         os.rename(source, target)
+    if action in ("aside", "back"):  # the journal may be on another disk
+        _sync_folder(folder.work)
         _sync_folder(folder.path.parent)
 
 
@@ -459,7 +541,8 @@ def _clean(sys: System, folder: _Folder, keep: bool) -> None:
     if not folder.work.exists():
         return
     if keep and folder.replaced.exists():
-        sys.say(f"What was stored since the backup is kept in {folder.replaced}. Delete it when you do not need it.")
+        sys.say(f"What was in {folder.path} until now is kept in {folder.replaced}. Delete it when you do not "
+                "need it.")
         return
     if not folder.as_root:
         _delete_or_say(sys, folder.work)

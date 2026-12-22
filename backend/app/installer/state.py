@@ -62,6 +62,7 @@ class State:
     phone: Literal["", "yes", "no"] = ""  # whether TeamAI will be used from one
     restart_needed: bool = False  # .env changed and TeamAI still runs with the old one
     setup_pending: bool = False  # the Operator's user may not have what agents and owner_reads_home say
+    claude_copied: str = ""  # which of the person's Claude Code programs the Operator has a copy of
     unknown: dict = field(default_factory=dict)  # a newer version's keys, saved back as they were
 
     @classmethod

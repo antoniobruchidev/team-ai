@@ -279,6 +279,7 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     state.save()
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
               "--repo", str(paths.app)]
+    copies = claude_program() if "claude" in state.agents else ""
     if "claude" not in state.agents:
         script.append("--no-claude")
     if state.owner_reads_home:
@@ -289,8 +290,18 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
             _run_setup(sys, [*script, "--codex", str(program)])
     else:
         _run_setup(sys, script)
+    state.claude_copied = copies or state.claude_copied
     state.setup_pending = False
     state.save()
+
+
+def claude_program() -> str:
+    """The sha256 of the person's own Claude Code, or nothing without one."""
+    claude = Path.home() / ".local/bin/claude"
+    if not os.access(claude, os.X_OK):
+        return ""
+    with open(claude, "rb") as program:
+        return hashlib.file_digest(program, "sha256").hexdigest()
 
 
 def _run_setup(sys: System, script: list[str]) -> None:

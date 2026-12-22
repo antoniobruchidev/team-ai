@@ -40,6 +40,7 @@ class System:
         self.log = log
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
+        self.log_may_fail = False  # for work that a full disk must not leave half done
         self._hidden: set[str] = set()
         self._approved: set[tuple[str, ...]] = set()
 
@@ -204,6 +205,8 @@ class System:
                 os.fchmod(fd, 0o600)
                 log.write(entry)
         except OSError as error:
+            if self.log_may_fail:
+                return
             raise StepFailed(f"The log {self.log} cannot be written: {error.strerror}.") from error
 
 
