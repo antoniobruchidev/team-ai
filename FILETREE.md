@@ -274,7 +274,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
-- `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:4e5fd770-->
+- `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:09a16c17-->
 - `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:977daac0-->
 - `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:54185c56-->
 - `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:87fbd2e9-->
@@ -689,8 +689,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the installer tests. <!--hash:e69de29b-->
 - `conftest.py` — Fixtures that keep the installer's tests off this computer: a made-up system, program folder and local TeamAI. <!--hash:e8941eae-->
 - `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list, and made-up paths. <!--hash:1f4ad09c-->
-- `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:9190ca62-->
-- `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:61743903-->
+- `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:58baf4f5-->
+- `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:23a2163d-->
 - `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:fb63eae9-->
 - `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:5d5cf852-->
 - `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->
@@ -1571,7 +1571,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `cloud-setup-field.sh` — Paste-in cloud environment setup script that installs the toolchain and hands off to the checkout's cloud setup script. <!--hash:2a01da35-->
 - `cloud-setup.sh` — Idempotent dependency installer for cloud sessions, setting up the backend virtualenv and frontend packages in the checkout. <!--hash:3dccb57f-->
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
-- `install.sh` — The one-command installer's first stage: checks the computer, installs packages with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:6b568a7b-->
+- `install.sh` — The one-command installer's first stage: checks the computer, installs packages with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:950bbe89-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:bc77406a-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->

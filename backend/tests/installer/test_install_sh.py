@@ -636,6 +636,7 @@ def test_fresh_install_hands_over_from_app(tmp_path, machine):
     assert sorted(p.name for p in machine.opt.iterdir()) == ["app"]
     assert sorted(p.name for p in (machine.opt / "app").iterdir()) == ["backend", "frontend", "scripts"]
     clone = r.called("git")[0]
+    assert "-c init.defaultBranch=" in clone  # without it, Debian's git explains branch names for ten lines
     assert clone.endswith(f"clone --depth 1 --branch v{VERSION} https://github.com/antoniobruchidev/team-ai.git "
                           f"{machine.opt}/app.next")
     name = f"teamai-frontend-{VERSION}.tar.gz"

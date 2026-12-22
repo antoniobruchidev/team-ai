@@ -87,7 +87,7 @@ def _install(ctx: Ctx) -> int:
             raise StepFailed(f"There is no TeamAI in {ctx.paths.app} to upgrade.")
         upgrade.upgrade(ctx, service.installed_version(ctx.paths, ctx.paths.next))
         return 0
-    version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, False
+    version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, []
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
     left_out = False
     for step in STEPS:
@@ -107,11 +107,13 @@ def _install(ctx: Ctx) -> int:
                 ctx.sys.say(f"{state}: {step.name}.")
             continue
         _run(ctx, step)
-        ran = True
+        ran.append(step.name)
     ctx.state.finished = True
     ctx.state.save()
     if was_finished and not ran:
         ctx.sys.say(f"TeamAI {version} is already installed. To change a part of it, run: teamai setup")
+    elif "finish" in ran:  # its summary has said that TeamAI is installed
+        ctx.sys.say("To open TeamAI later, run: teamai open")
     else:
         ctx.sys.say(f"TeamAI {version} is installed. To open it, run: teamai open")
     return 0

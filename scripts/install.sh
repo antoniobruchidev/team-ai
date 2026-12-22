@@ -415,7 +415,7 @@ download() {
   local next="$OPT/app.next" name="teamai-frontend-$VERSION.tar.gz" files sum=""
   say "Downloading TeamAI $VERSION."
   rm -rf -- "$next"
-  GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
+  GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false -c init.defaultBranch=main clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
     die_resumable "TeamAI could not be downloaded. Check the internet connection."
 
   say "Downloading its web pages, already built, and comparing them with their published checksum."

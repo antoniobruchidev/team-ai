@@ -133,6 +133,8 @@ def test_the_whole_install(paths, teamai, system_root):
     state = State.load(paths)
     assert state.version == "0.4.0" and state.finished and state.skipped == ["subscription"]
     assert teamai.token not in system.output.getvalue()
+    assert system.output.getvalue().count("TeamAI 0.4.0 is installed") == 1
+    assert system.output.getvalue().rstrip().endswith("teamai open")
 
     # The computer itself is still as it was (nothing ran), so only that step is not done.
     again = Computer(["y"] * 2, running=True)
