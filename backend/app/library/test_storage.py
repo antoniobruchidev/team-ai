@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import stat
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -211,4 +212,7 @@ def remove_scratch(path: Path) -> None:
         except OSError:
             log.warning("could not remove the scratch entry %s: %s", entry, exc)
 
-    shutil.rmtree(root, onexc=retry)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(root, onexc=retry)
+    else:
+        shutil.rmtree(root, onerror=lambda func, entry, exc: retry(func, entry, exc[1]))

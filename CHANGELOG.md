@@ -15,6 +15,7 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Fixed
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
+- TeamAI runs on Python 3.11 again, so also on Debian 12.
 
 ## [0.3.0] - 2026-12-20
 
