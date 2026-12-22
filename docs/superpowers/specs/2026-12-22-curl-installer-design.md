@@ -81,6 +81,7 @@ Each step says in one plain sentence what it does and why. Enter picks the safe 
 ### 2. Install and start TeamAI
 
 - The program goes in `/opt/teamai`, owned by the installing user, readable by the Operator's user. A home folder would not work: Ubuntu keeps homes private, and the Operator's user must read `backend/app/operator/mcp_server.py`.
+- Its path stays the same across upgrades: Claude Code files each conversation under the folder it ran in, and the Operator runs in the program folder.
 - It is a git checkout of the release tag. The packager and the ticket check both read its commit.
 - The built frontend is downloaded from the GitHub release and checked against its published checksum, so Node is not needed to run TeamAI **(my call)**. Each release from now on carries that file.
 - Data goes in `~/.local/share/teamai` (`HARNESS_DATA_DIR`). Tokens and secrets stay in `~/.config/harness`, where TeamAI already keeps them.
@@ -97,7 +98,7 @@ Each step says in one plain sentence what it does and why. Enter picks the safe 
 - TeamAI accepts only Codex 0.169.x today (`SUPPORTED_MINOR` in `codex_config.py`). The installer downloads a fixed version that the release supports, checks its checksum, and uses it only for the Operator. The person's own Codex is neither used nor changed **(my call)**.
 - For Codex, it also tests Codex's own sandbox as the Operator's user. If that fails, it explains why and that Codex Operators are not safe to run here yet. It never sets `HARNESS_CODEX_SANDBOX_OK=false` by itself; the summary points to the guide **(my call)**.
 - When Claude Code is set up, asks: "May the super-operator read the Operators' conversations, so it can supervise them?" Yes is the default and passes `--owner-reads-home`. It says that this makes the conversations readable to the person's own account, while the Claude and Codex logins stay closed. The setup must verify that for both logins. The answer is remembered for upgrades and can be changed with `teamai setup`.
-- Opens the sign-in for the Operator's user in the same terminal: Claude Code with a note to type `/login` and then leave, or `codex login --device-auth`. It then checks that the sign-in exists; if not, it offers to try again or continue.
+- Opens the sign-in for the Operator's user in the same terminal: `claude auth login` or `codex login --device-auth`. It then checks that the sign-in exists; if not, it offers to try again or continue.
 - "Later" skips the step. The summary says the Operator cannot start yet and how to finish.
 
 ### 4. Phone: the VPN
