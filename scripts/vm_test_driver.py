@@ -253,19 +253,19 @@ from app.sandbox.systemd import SystemdSandbox
 def tool(n):
     return shutil.which(n) or next((p for p in ("/usr/sbin/" + n, "/sbin/" + n) if os.path.exists(p)), n)
 
-CODE = (
-    "import subprocess\n"
-    "caps = open('/proc/self/status').read().split('CapEff:')[1].split()[0]\n"
-    "print('CapEff', caps)\n"
-    "attempts = [('flush', [NFT, 'flush', 'ruleset']), ('unshare', [UNS, '-Ur', NFT, 'flush', 'ruleset'])]\n"
-    "for tag, cmd in attempts:\n"
-    "    try:\n"
-    "        r = subprocess.run(cmd, capture_output=True, timeout=10)\n"
-    "        print(tag, 'ok' if r.returncode == 0 else 'fail')\n"
-    "    except Exception:\n"
-    "        print(tag, 'error')\n"
-)
-CODE = ("NFT = %r\nUNS = %r\n" % (tool("nft"), tool("unshare"))) + CODE
+LINES = [
+    "import subprocess",
+    "caps = open('/proc/self/status').read().split('CapEff:')[1].split()[0]",
+    "print('CapEff', caps)",
+    "pairs = [('flush', [NFT, 'flush', 'ruleset']), ('unshare', [UNS, '-Ur', NFT, 'flush', 'ruleset'])]",
+    "for tag, cmd in pairs:",
+    "    try:",
+    "        r = subprocess.run(cmd, capture_output=True, timeout=10)",
+    "        print(tag, 'ok' if r.returncode == 0 else 'fail')",
+    "    except Exception:",
+    "        print(tag, 'error')",
+]
+CODE = "NFT = %r" % tool("nft") + chr(10) + "UNS = %r" % tool("unshare") + chr(10) + chr(10).join(LINES)
 
 async def main():
     sandbox = await SystemdSandbox.start(get_settings())

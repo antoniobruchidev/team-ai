@@ -1581,7 +1581,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
 - `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
 - `vm-test.sh` — Makes a throwaway virtual machine from an official cloud image, closed off from this computer, puts a scratch release in it and runs a scenario there. <!--hash:4a732b99-->
-- `vm_test_driver.py` — The scenarios of the virtual machine test: uses the installer through a real terminal, then checks service, sandbox, capabilities, files, AppArmor, secrets and restart. <!--hash:5173e310-->
+- `vm_test_driver.py` — The scenarios of the virtual machine test: uses the installer through a real terminal, then checks service, sandbox, capabilities, files, AppArmor, secrets and restart. <!--hash:5e44f7c5-->
 
 ## workflows/
 
