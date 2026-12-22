@@ -316,6 +316,32 @@ async def test_names_without_pastas_forwarding(make_sandbox):
         assert f"refused udp {server}" in out and "refused tcp" in out, out
 
 
+@pytest.mark.parametrize("network", [False, True])
+async def test_the_sandbox_has_no_capabilities(make_sandbox, network):
+    sb = await make_sandbox()
+    if network and not sb.network:
+        pytest.skip(sb.network_reason)
+    code = "print(open('/proc/self/status').read().split('CapEff:')[1].split()[0])"
+    spawned, out, err = await _run(sb, code, network=network)
+    assert spawned.proc.returncode == 0, err
+    assert out.strip() == "0000000000000000", out
+
+
+async def test_a_network_run_cannot_undo_its_own_block(make_sandbox):
+    """With full caps it could flush the nft block; the rules live in pasta's namespace, which a new user
+    namespace of the code does not own."""
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    for cmd in ("import os; os.system('nft flush ruleset 2>/dev/null')",
+                "import subprocess; subprocess.run(['unshare','-Ur','nft','flush','ruleset'])"):
+        code = (cmd + "\n" + f"import socket\n"
+                "try: socket.create_connection(('10.255.255.1', 80), 2); print('REACHED')\n"
+                "except OSError: print('blocked')\n")
+        spawned, out, err = await _run(sb, code, network=True)
+        assert "REACHED" not in out, (cmd, out, err)
+
+
 async def test_storage_full(make_sandbox, tmp_path, monkeypatch):
     """A node writing past its managed Storage cap is killed with the storage message."""
     from app.nodes.base import NodeError, StorageMount

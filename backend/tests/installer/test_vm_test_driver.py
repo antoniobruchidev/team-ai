@@ -195,6 +195,20 @@ def test_the_profiles_have_to_be_loaded_and_not_only_there(tmp_path, image, file
     assert "AppArmor" in machine.wrong()
 
 
+def caps(machine, shown):
+    machine.root = lambda script, **kw: shown
+    driver.look_at_capabilities(machine)
+    return machine.wrong()
+
+
+def test_capabilities_check_fails_unless_they_are_dropped_and_the_block_holds(machine):
+    assert not caps(machine, "CapEff 0000000000000000\nflush fail\nunshare fail\n")
+    assert "capabilities" in caps(machine, "CapEff 0000000000000001\nflush fail\nunshare fail\n")
+    assert "capabilities" in caps(machine, "CapEff 0000000000000000\nflush ok\nunshare fail\n")
+    assert "capabilities" in caps(machine, "CapEff 0000000000000000\nflush fail\nunshare ok\n")
+    assert "capabilities" in caps(machine, "a crash, no CapEff line\n")
+
+
 @pytest.mark.parametrize("loginctl, good", [
     ("echo ' 1 1000 tester - 900 manager - no -'", True), ("true", True),
     ("echo ' 1 1000 tester - 900 manager - no -'; echo ' 3 1000 tester pts/0 901 user pts/0 no -'", False),

@@ -243,6 +243,40 @@ async def main():
 asyncio.run(main())
 """
 
+CAPS = """\
+import asyncio, os, shutil, sys
+sys.path.insert(0, "/opt/teamai/app/backend")
+from app.config import get_settings
+from app.sandbox.core import Limits
+from app.sandbox.systemd import SystemdSandbox
+
+def tool(n):
+    return shutil.which(n) or next((p for p in ("/usr/sbin/" + n, "/sbin/" + n) if os.path.exists(p)), n)
+
+CODE = (
+    "import subprocess\n"
+    "caps = open('/proc/self/status').read().split('CapEff:')[1].split()[0]\n"
+    "print('CapEff', caps)\n"
+    "attempts = [('flush', [NFT, 'flush', 'ruleset']), ('unshare', [UNS, '-Ur', NFT, 'flush', 'ruleset'])]\n"
+    "for tag, cmd in attempts:\n"
+    "    try:\n"
+    "        r = subprocess.run(cmd, capture_output=True, timeout=10)\n"
+    "        print(tag, 'ok' if r.returncode == 0 else 'fail')\n"
+    "    except Exception:\n"
+    "        print(tag, 'error')\n"
+)
+CODE = ("NFT = %r\nUNS = %r\n" % (tool("nft"), tool("unshare"))) + CODE
+
+async def main():
+    sandbox = await SystemdSandbox.start(get_settings())
+    run = await sandbox.spawn([sys.executable, "-I", "-c", CODE], python=sys.executable, limits=Limits(),
+                              network=True, mounts=[], timeout_s=60)
+    out, err = await run.proc.communicate()
+    print(((err or b"") + out).decode())
+
+asyncio.run(main())
+"""
+
 YES_TO_SUDO = [Answer(r"Run them\? \[y/N\] ?$", "y"), Answer(r"Run it\? \[y/N\] ?$", "y")]
 PLAIN = [*YES_TO_SUDO,
          Answer(r"Which one do you want to connect\?[\s\S]*Choose \[\d+\]: ?$", "later", limit=1),
@@ -262,6 +296,7 @@ def install(m: Machine) -> None:
     m.fact("sudo commands shown", "\n".join(line for one in done.asked for line in one.text.split("\n")
                                               if line.lstrip().startswith("sudo ")))
     look_at_teamai(m)
+    look_at_capabilities(m)
     look_at_files(m)
     look_at_apparmor(m)
     look_for_secrets(m, done.text)
@@ -331,6 +366,20 @@ runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS HOME=/home/tester XDG_RUNTI
     m.fact(f"a fetch from the sandbox {when}", fetched)
     m.check(f"code in the sandbox fetches a web page by its name, {when}", "status 200" in fetched,
             fetched.strip().split("\n")[-1])
+
+
+def look_at_capabilities(m: Machine) -> None:
+    """Code with network must hold no capabilities: with them it could flush the sandbox's own nft block
+    or delete a blackhole route. A new user namespace (unshare -Ur) grants caps only over itself."""
+    shown = m.root("""cat >/tmp/caps.py <<'PY'
+""" + CAPS + """PY
+runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1000 \\
+  HARNESS_DATA_DIR=/home/tester/.local/share/teamai PATH=/usr/local/bin:/usr/bin:/bin \\
+  sh -c 'cd /opt/teamai/app/backend && .venv/bin/python /tmp/caps.py' 2>&1""", check=False)
+    m.fact("capabilities of a network run", shown)
+    m.check("code with network holds no capabilities and cannot flush the block",
+            "CapEff 0000000000000000" in shown and "flush ok" not in shown and "unshare ok" not in shown,
+            " | ".join(shown.split("\n")[-4:]))
 
 
 def look_at_files(m: Machine) -> None:

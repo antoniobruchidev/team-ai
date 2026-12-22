@@ -12,6 +12,10 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Operator can be set up with Codex alone, without Claude Code.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
 
+### Security
+
+- Code in a workflow's sandbox now runs with no Linux capabilities, so a network node cannot switch off the limits that keep it off your home network.
+
 ### Fixed
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.

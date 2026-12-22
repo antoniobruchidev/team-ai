@@ -161,8 +161,11 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
                 "-t", inbound, "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
                 "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, rules, *routes, "--"]
+    # --cap-drop ALL: in a network run the code shares pasta's namespaces, where it is uid 0; without this it
+    # keeps CAP_NET_ADMIN and could flush the nft block or delete a blackhole route. A new user namespace
+    # (unshare -Ur) only grants caps over that child namespace, never over pasta's, so the block holds.
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
-            "--clearenv"]
+            "--cap-drop", "ALL", "--clearenv"]
     if not shared_ns:
         cmd.append("--unshare-net")
     cmd += ["--ro-bind", "/usr", "/usr"]
