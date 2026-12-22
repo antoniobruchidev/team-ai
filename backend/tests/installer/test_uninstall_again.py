@@ -159,7 +159,7 @@ def test_what_was_edited_after_a_reinstall_is_never_deleted(ready, setup, way, c
         box = Computer(ready, ["subscription", "y", "y", "nothing"])
         assert setup(box, "setup") == 0, box.shown
         assert lib(ready, "harness/operator/flow/memory/MEMORY.md").read_text() == "notes"
-        assert "earlier sign-ins" in box.shown
+        assert "sign-ins" in box.shown
         assert all(str(folder.parent) in box.shown for folder in kept(ready))
     else:
         box = Computer(ready, running=False)
@@ -337,6 +337,26 @@ def test_the_setup_in_every_state(ready, setup, row):
     assert state.to_restore == [archive.name for archive in archives(ready)]
     if result == "restored":
         assert lib(ready, "harness/repos/tool/main.py").read_text() == "code"
+    asks, *after = box.shown.split("Allow these commands?")
+    moves = [str(folder.parent) for folder in kept(ready)]
+    assert ("may be newer than" in asks) == bool(moves) and all(name in asks for name in moves)
+    assert "left from an uninstall" not in box.shown
+    if moves and to_restore:  # also when the copy could not be read
+        end = after[-1]
+        assert "may be newer than" in end and all(name in end for name in moves)
+        assert ("has to sign in again" in end) == (result == "restored")
+
+
+@pytest.mark.parametrize("row", ["cut after userdel"], indirect=True)
+def test_the_folders_are_named_after_a_later_restore_too(ready, setup, row):
+    """The script failed after they were moved, so another run puts the copy back."""
+    setup.script.late_problem = StepFailed("no network")
+    assert setup(Computer(ready, ["y"])) == 1
+    setup.script.late_problem = None
+    box = Computer(ready, ["y"])
+    assert setup(box) == 0, box.shown
+    end = box.shown.split("Allow these commands?")[-1]
+    assert "may be newer than" in end and all(str(folder.parent) in end for folder in kept(ready))
 
 
 def test_the_uninstall_in_every_state(ready, row):
@@ -352,11 +372,65 @@ def test_the_uninstall_in_every_state(ready, row):
     assert state.archived == "" and state.to_restore == [archive.name for archive in archives(ready)]
 
 
+def test_what_the_uninstall_says_in_every_state(ready, row):
+    """What goes, and above all where the files are at the end."""
+    user, archived, to_restore, folders, group, *_, result = row
+    box = Computer(ready, running=False)
+    assert run(box) == 0, box.shown
+    listed, end = box.shown.split("Remove TeamAI from")[0], box.shown.split("TeamAI is removed. ")[1]
+    goes, asks = listed.split("\n\n")[0], box.shown.split("Your data stays.")[1].split("type delete. ")[0]
+    # `delete` takes the copies along
+    assert ("without a copy" in asks) == (user == "there" or archived == "good" or result == "aside")
+    assert (f"the Operator's user, {USER}, with its group" in goes) == ("are first copied" in goes) == (user == "there")
+    assert (f"the Operator's group, {USER}" in goes) == (user == "absent" and group != "none")
+    assert ("Removing the Operator's user." in box.shown) == (user == "there")
+    asks = box.shown[:box.shown.index("Allow these commands?")].splitlines()
+    [reasons] = [line for line in asks if "These commands need administrator rights" in line]
+    parts = reasons.split("remove the Operator's sudo rule")[1].split("remove what else")[0]
+    assert (" user" in parts) == (user == "there")
+    assert ("move its folders aside" in reasons) == (result == "aside")
+    current = user == "there" or archived == "good"  # in a tar file that this run made, or could rely on
+    assert ("The Operator's files are in the tar files" in end) == current
+    assert ("The Operator's current files are in" in end) == (result == "aside")
+    assert ("Earlier copies of the Operator's files" in end) == (to_restore and not current and result != "aside")
+    if result == "aside":
+        asides = [str(folder.parent) for folder in kept(ready)]
+        first = end.index("The Operator's current files are in")
+        assert asides and all(name in end[first:] and name in listed for name in asides)
+        assert "does not put them back" in end and "the only current copy" in end and "deleting them is final" in end
+        assert "sudo rm" not in end and "teamai uninstall" not in end
+        assert ("may not be readable" in end[first:]) == to_restore and "tar files" not in end[:first]
+    assert "kept-" not in end or result == "aside"
+
+
+@pytest.mark.parametrize("row", ["cut after userdel, Later", "damaged"], indirect=True)
+@pytest.mark.parametrize("moves", [1, 2])
+def test_files_that_a_cut_uninstall_moved_aside_are_still_the_current_ones(ready, row, moves):
+    """The next run did not move them itself, and made no copy of them."""
+    class Cut(Computer):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if len(ran(self, "sudo mv")) == moves:
+                raise PowerCut
+            return result
+    with pytest.raises(PowerCut):
+        run(Cut(ready, running=False))
+    assert len(kept(ready)) == moves
+    box = Computer(ready, allow(ready), running=False)
+    assert run(box) == 0, box.shown
+    end = box.shown.split("TeamAI is removed. ")[1]
+    assert len(kept(ready)) == 2 and all(str(folder.parent) in end for folder in kept(ready))
+    assert "sudo rm" not in end and "They may be the current ones, so deleting them is final" in end
+    assert "The Operator's files are in the tar files" not in end
+
+
 def test_the_uninstall_with_delete_in_every_state(ready, row):
     box = Computer(ready, ["y", "delete", "y"], running=False)
     assert run(box) == 0, box.shown
     assert_removed(ready)
     assert kept(ready) == [] and not ready.data.exists()
+    assert "superseded" not in box.shown  # it would be gone
+    assert "tar files" not in box.shown.split("type delete. ")[1]
 
 
 def test_the_install_in_every_state(ready, row):

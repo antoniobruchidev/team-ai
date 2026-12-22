@@ -648,6 +648,7 @@ def test_folders_of_a_user_that_was_removed_by_hand_are_moved_aside(ready):
     for folder in kept(ready):
         assert str(folder.parent) in asked and str(folder.parent) in end
     assert "no copy" in asked and "sign-ins" in end and ran(box, "sudo rm -rf") == []
+    assert "sudo rm" not in end.split("TeamAI is removed")[1]
 
 
 def test_with_delete_they_go(ready):
@@ -655,7 +656,7 @@ def test_with_delete_they_go(ready):
     box = Computer(ready, ["y", "delete", "y"])
     assert run(box) == 0, box.shown
     assert_removed(ready)
-    assert "without a copy" in box.shown[:box.shown.index("type delete")]
+    assert "without a copy" in box.shown[:box.shown.index("type delete. ")]
 
 
 def test_a_cut_between_the_user_and_its_folders_is_told_apart(ready):
@@ -708,8 +709,13 @@ def test_folders_moved_aside_earlier_stay_and_are_named_as_secrets(ready, aside)
     for folder in aside:
         assert folder.exists() and str(folder) in end
         [line] = [line for line in listed.splitlines() if line.startswith(f"  {folder} (")]
-        assert re.search(r"\(\d+\.\d KB\)", line) and "sign-ins" in line
-    assert "sign-ins" in end and "sudo rm -rf" in end and "kept-mine" not in box.shown
+        assert re.search(r"\(\d+\.\d KB\)", line)
+    uses, own = listed.split("Folders of the Operator that were moved aside")
+    assert "A later install uses" in uses and "kept-2026" not in uses[uses.index("A later install uses"):]
+    assert "Nothing uses them" in own and "sign-ins" in own
+    # This run made a copy of the current files, so these may go.
+    assert "The Operator's files are in the tar files" in end and "sign-ins" in end and "sudo rm -rf" in end
+    assert "kept-mine" not in box.shown
 
 
 def test_their_size_is_not_needed(ready, aside):
@@ -744,7 +750,7 @@ def test_a_disk_that_cannot_be_moved_aside_stops_it(ready, tmp_path, monkeypatch
     box = Computer(ready, ["y", ""])
     assert run(box) == 1
     assert everything(tmp_path) == before and ran(box, "sudo", "systemctl") == []
-    assert str(place) in box.shown.split("type delete")[1] and "Nothing was changed" in box.shown
+    assert str(place) in box.shown.split("type delete. ")[1] and "Nothing was changed" in box.shown
     box = Computer(ready, ["y", "delete", "y"])
     box.disks = [place]
     assert run(box) == 0, box.shown
@@ -914,7 +920,7 @@ def test_delete(more):
     assert_removed(paths)
     assert left(paths) == {"backups/mine/notes", "other/file", ".local/bin/transcribe"}
     assert f"{program} token revoke teamai" in box.calls
-    question = box.shown.index("type delete")
+    question = box.shown.index("type delete. ")
     for place in (paths.data, paths.config, paths.tickets, paths.log, "settings-archive",
                   *paths.backups.glob("2026*"), ".data.teamai-20260101-000000-0.3.0",
                   ".harness.teamai-20260101-000000-0.3.0", "20260101-000000-0.3.0.settings"):
@@ -927,7 +933,7 @@ def test_delete_says_that_the_operators_files_go_without_a_copy(more):
     paths, _ = more
     box = Computer(paths, ["y", "", "n"])
     run(box)
-    asked = box.shown[:box.shown.index("type delete")]
+    asked = box.shown[:box.shown.index("type delete. ")]
     assert "repos" in asked and "without a copy" in asked
 
 
