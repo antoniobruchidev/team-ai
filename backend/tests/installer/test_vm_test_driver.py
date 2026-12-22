@@ -141,7 +141,7 @@ def test_a_command_that_fails_before_the_pipe_is_seen(tmp_path, monkeypatch):
     machine, used = Pretend(tmp_path), []
     machine._ssh = ["ssh"]
     monkeypatch.setattr(driver, "use_terminal",
-                        lambda command, *rest: used.append(command) or driver.Finished(0, ""))
+                        lambda command, *rest, **more: used.append(command) or driver.Finished(0, ""))
     machine.terminal("x", "false | true", [])
     remote = used[0][-1].replace("exec bash -lic", "exec bash -c")
     assert subprocess.run(["bash", "-c", remote]).returncode == 1
@@ -217,3 +217,83 @@ def test_nobody_logged_in_is_only_believed_from_a_loginctl_that_works(machine, l
     machine.program("loginctl", loginctl)
     driver.look_at_restart(machine, machine.root(driver.BOOT_PROBE))
     assert ("logged in" not in machine.wrong()) == good
+
+
+# --- stopping a program, and the later scenarios' checks ---
+
+def test_a_stop_happens_once_and_ctrl_c_reaches_the_program():
+    typed = []
+    stop = driver.Stop(lambda shown: "working" in shown, lambda type_: typed.append(type_(b"\x03")) and None)
+    done = run("trap 'echo stopped; exit 130' INT; echo working; for i in $(seq 60); do sleep 1; done", stop=stop)
+    assert done.code == 130 and "stopped" in done.text and typed == [1]
+
+
+def test_a_program_whose_computer_is_gone_is_not_waited_for():
+    began = time.monotonic()
+    done = run('read -p "Go on? [y/N] " a; echo working; sleep 60', Answer(r"Go on\?", "y"),
+               stop=driver.Stop(lambda shown: "working" in shown, lambda _: driver.GONE))
+    assert done.code == driver.GONE and len(done.asked) == 1 and time.monotonic() - began < 20
+
+
+def test_the_answer_to_a_menu_that_comes_back_can_be_another_one():
+    done = run('for i in 1 2; do read -p "Which? [y/N] " a; echo "got $a"; done',
+               Answer(r"Which\?", "y", limit=1), Answer(r"Which\?", "n", limit=1))
+    assert "got y" in done.text and "got n" in done.text
+
+
+@pytest.mark.parametrize("condition, code", [("True", 0), ("running('no-such-program-anywhere')", None), ("1/0", 1)],
+                         ids=["comes", "never", "fails"])
+def test_the_program_that_waits_for_a_moment_says_whether_it_came(condition, code):
+    script = driver.WATCH.replace("CONDITION", condition).replace("HOLD", "False").replace("+ 1800", "+ 0.2")
+    done = subprocess.run([sys.executable, "-"], input=script, capture_output=True, text=True)
+    assert (done.returncode == 0 and "seen" in done.stdout) == (code == 0), done
+
+
+def test_what_a_person_has_must_all_be_there_and_the_same(machine):
+    had = {"file": "a", "workflows": "example-loop made-by-the-person", "prices": "[7.77, 1.0]"}
+    driver.compare(machine, "the same", had, dict(had))
+    assert not machine.wrong()
+    for after in ({**had, "file": "b"}, {name: had[name] for name in ("workflows", "prices")}, {**had, "more": "c"}):
+        driver.compare(machine, "the same", had, after)
+        assert "the same" in machine.wrong()
+    empty = {**had, "workflows": "example-loop"}  # nothing of the person was there to compare
+    driver.compare(machine, "the same", empty, empty)
+    assert "the same" in machine.wrong()
+
+
+def test_operator_files_that_are_missing_or_have_other_rights_are_seen(machine):
+    had = {"run": "f 755 a:b", "closed": "f 600 a:b"}
+    for after, good in ((had, True), ({**had, "closed": "f 644 a:b"}, False), ({"run": had["run"]}, False)):
+        machine.root = lambda script, after=after, **kw: ""
+        driver_files, driver.operator_files = driver.operator_files, lambda m, after=after: after
+        try:
+            driver.compare_operator(machine, "now", had, wanted=2)
+        finally:
+            driver.operator_files = driver_files
+        assert (not machine.wrong()) == good
+
+
+def test_what_an_uninstall_leaves_is_seen(machine):
+    def look(names, others=""):
+        answers = iter(["\n".join(names), others])
+        machine.root = lambda script, **kw: next(answers)
+        driver.look_if_clean(machine, "now", {"/home/tester/.config/harness"})
+        return machine.wrong()
+
+    assert not look([]) and not look(["/home/tester/.config/harness"])
+    assert "only what" in look(["/etc/sudoers.d/harness-operator"])
+    assert "no user" in look([], "harness-operator:x:990:")
+
+
+def test_kept_folders_have_to_be_closed_to_the_old_number(machine):
+    def look(folders, modes, tried):
+        answers = iter([folders, modes, "someone", tried, "", ""] if folders else [folders, "someone", "", "", ""])
+        machine.root = lambda script, **kw: next(answers)
+        driver.look_at_kept(machine, "990", "now")
+        return machine.wrong()
+
+    one = "/var/lib/harness.kept-20261222-101010"
+    assert not look(one, "700 root:root", "ls: cannot open directory: Permission denied")
+    assert "kept" in look(one, "755 root:root", "ls: cannot open directory: Permission denied")
+    assert "kept" in look(one, "700 root:root", "operator repos")
+    assert "kept" in look("", "", "")

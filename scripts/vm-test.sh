@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Tries the installer on a clean, throwaway virtual machine:
 #
-#   scripts/vm-test.sh [--keep] [--with PACKAGE]... IMAGE SCENARIO
+#   scripts/vm-test.sh [--keep] [--with PACKAGE]... IMAGE SCENARIO...
 #
 #   IMAGE      ubuntu-24.04, ubuntu-26.04, debian-12 or debian-13 (amd64)
-#   SCENARIO   a scenario of scripts/vm_test_driver.py, such as install
+#   SCENARIO   one or more scenarios of scripts/vm_test_driver.py, such as install; they follow each other on
+#              the same machine
 #   --keep     leaves the machine running at the end, and says how to enter and stop it
 #   --with     first installs a system package that this image lacks and other computers may have
 #
 # The machine is made from the distribution's official cloud image, compared with its published
 # checksum, and installs the commit that is checked out here. That needs no public release: the script
-# makes one in a scratch copy, as version 0.4.0, and puts it in the machine. The rest (system packages,
-# Python libraries) comes from the internet.
+# makes them in a scratch copy and puts them in the machine: this commit as version 0.4.0, the same with a few
+# changes as 0.4.1, and as 0.4.2 one that spoils its data and does not start. The rest (system packages, Python
+# libraries) comes from the internet.
 #
 # The machine cannot reach this computer or its local network: QEMU runs in a network namespace of its
 # own, made by pasta, with a filter. No step here needs sudo or changes this computer.
@@ -23,7 +25,7 @@
 set -euo pipefail
 
 STORE="${VM_TEST_DIR:-/media/storage/teamai-vm}"
-VERSION=0.4.0
+VERSION=0.4.0 NEWER=0.4.1 BROKEN=0.4.2
 MEMORY_MB=4096 PROCESSORS=4 DISK=20G
 RELEASE_HOST=release.test # only the machine knows it: its own loopback
 FETCH=(curl -fsSL --proto '=https' --proto-redir '=https' --retry 3)
@@ -65,36 +67,89 @@ get_image() {
 
 # --- the release ---
 
-# Sets RELEASE to a folder with what GitHub and the site would serve for version 0.4.0 of this commit.
+# In the scratch copy: names VERSION in the three places that do, and makes the commit and its tag.
+commit_version() { # commit_version WORK VERSION
+  local as=(git -C "$1" -c user.name=tester -c user.email=tester@example.com -c commit.gpgsign=false -c tag.gpgsign=false)
+  sed -i "s/^VERSION=\".*\"\$/VERSION=\"$2\"/" "$1/scripts/install.sh"
+  sed -i "s/^version = \".*\"\$/version = \"$2\"/" "$1/backend/pyproject.toml"
+  sed -i "0,/^  \"version\": \".*\"/s//  \"version\": \"$2\"/" "$1/frontend/package.json"
+  if ! git -C "$1" diff --quiet; then "${as[@]}" commit -qam "scratch: version $2"; fi
+  "${as[@]}" tag -am "scratch" "v$2"
+}
+
+# What a newer release could bring: a model, another price, and another setup of the Operator's user.
+change_release() {
+  python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+models = Path(sys.argv[1], "config/models.yaml")
+text, count = re.subn(r"(- id: claude-opus-5-5\n    provider: anthropic\n    input_per_m: )[\d.]+", r"\g<1>4.44", models.read_text())
+assert count == 1 and text.count("\nmodels:\n") == 1
+models.write_text(text.replace("\nmodels:\n", "\nmodels:\n  - id: new-in-this-release\n    provider: anthropic\n    input_per_m: 1.00\n    output_per_m: 2.00\n"))
+with Path(sys.argv[1], "scripts/setup-operator-user.sh").open("a") as script:
+    script.write("echo 'scratch: the setup script of the newer release'\n")
+PY
+}
+
+# A release that imports well, so that only its start can show what is wrong. Before it fails it changes what
+# is stored, as a real one might.
+break_release() {
+  python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+main = Path(sys.argv[1], "backend/app/main.py")
+start = "    settings = app.state.settings\n    box = await sandbox_mod.start_sandbox(settings)"
+text = main.read_text()
+assert text.count(start) == 1
+main.write_text(text.replace(start, """    settings = app.state.settings
+    for folder in (settings.data_dir, settings.tokens_dir):
+        (folder / "written-by-the-broken-release").write_text("x")
+    for file in (settings.data_dir / "workflows").glob("*.json"):
+        file.write_text("{}")
+    raise RuntimeError("scratch: this release does not start")
+    box = await sandbox_mod.start_sandbox(settings)"""))
+PY
+}
+
+# Sets RELEASE to a folder with what GitHub and the site would serve for the three versions.
 make_release() {
-  local commit work served
+  local commit work served version name
   commit="$(git -C "$REPO" rev-parse HEAD)"
-  RELEASE="$STORE/release/${commit:0:12}"
-  if [ -f "$RELEASE/done" ]; then say "Release of ${commit:0:12}, made earlier"; return 0; fi
-  say "Making a release of ${commit:0:12} in a scratch copy"
+  # Also named after this script, which makes the changes in the later two.
+  RELEASE="$STORE/release/${commit:0:12}-$(sha256sum "${BASH_SOURCE[0]}" | cut -c1-6)"
+  if [ -f "$RELEASE/done" ]; then say "Releases of ${commit:0:12}, made earlier"; return 0; fi
+  say "Making releases of ${commit:0:12} in a scratch copy"
   work="$RELEASE.work"
   rm -rf -- "$RELEASE" "$work"
   mkdir -p "$RELEASE"
   git clone -q --no-hardlinks "$REPO" "$work"
   git -C "$work" checkout -q --detach "$commit"
   git -C "$work" tag -l | xargs -r git -C "$work" tag -d >/dev/null
-  sed -i "s/^version = \".*\"\$/version = \"$VERSION\"/" "$work/backend/pyproject.toml"
-  sed -i "0,/^  \"version\": \".*\"/s//  \"version\": \"$VERSION\"/" "$work/frontend/package.json"
-  local as=(git -C "$work" -c user.name=tester -c user.email=tester@example.com -c commit.gpgsign=false -c tag.gpgsign=false)
-  if ! git -C "$work" diff --quiet; then "${as[@]}" commit -qam "scratch: version $VERSION"; fi
-  "${as[@]}" tag -am "scratch" "v$VERSION"
+  commit_version "$work" "$VERSION"
   "$work/scripts/build-release.sh" "$VERSION" >"$RELEASE/build.log" 2>&1 ||
     die "the release could not be built: $RELEASE/build.log"
+  change_release "$work"
+  commit_version "$work" "$NEWER"
+  break_release "$work"
+  commit_version "$work" "$BROKEN"
 
-  # The program's folder on the web server is the version, as in GitHub's download addresses.
+  # The program's folder on the web server is the version, as in GitHub's download addresses. The web pages
+  # are the same in all three.
   served="$RELEASE/served"
-  mkdir -p "$served/v$VERSION"
-  mv -- "$work"/dist-release/teamai-frontend-* "$served/v$VERSION/"
-  git clone -q --bare --depth 1 --branch "v$VERSION" "file://$work" "$RELEASE/team-ai.git" 2>/dev/null
-  # Only the two addresses of the web pages change; git's is turned to the local copy by insteadOf.
-  sed "s|\"\$SOURCE/releases/download/|\"https://$RELEASE_HOST:8443/|" "$work/scripts/install.sh" >"$served/teamai.sh"
-  diff -u "$work/scripts/install.sh" "$served/teamai.sh" >"$RELEASE/install.sh.diff" || true
-  [ "$(grep -c '^+[^+]' "$RELEASE/install.sh.diff")" = 2 ] || die "install.sh no longer has the two addresses this expects"
+  git init -q --bare "$RELEASE/team-ai.git"
+  for version in "$VERSION" "$NEWER" "$BROKEN"; do
+    mkdir -p "$served/v$version"
+    name="teamai-frontend-$version.tar.gz"
+    cp -- "$work/dist-release/teamai-frontend-$VERSION.tar.gz" "$served/v$version/$name"
+    (cd "$served/v$version" && sha256sum "$name" >"$name.sha256")
+    git -C "$RELEASE/team-ai.git" fetch -q --depth 1 "file://$work" "refs/tags/v$version:refs/tags/v$version"
+    # Only the two addresses of the web pages change; git's is turned to the local copy by insteadOf.
+    git -C "$work" show "v$version:scripts/install.sh" >"$RELEASE/install.sh"
+    sed "s|\"\$SOURCE/releases/download/|\"https://$RELEASE_HOST:8443/|" "$RELEASE/install.sh" >"$served/v$version/teamai.sh"
+    diff -u "$RELEASE/install.sh" "$served/v$version/teamai.sh" >"$RELEASE/install.sh.diff" || true
+    [ "$(grep -c '^+[^+]' "$RELEASE/install.sh.diff")" = 2 ] || die "install.sh no longer has the two addresses this expects"
+  done
+  cp -- "$served/v$VERSION/teamai.sh" "$served/teamai.sh" # what the site has now; a scenario changes it
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$RELEASE_HOST" -addext "subjectAltName=DNS:$RELEASE_HOST" \
     -keyout "$RELEASE/key.pem" -out "$RELEASE/cert.pem" 2>/dev/null
   rm -rf -- "$work"
@@ -145,10 +200,23 @@ table inet fence {
 }
 RULES
 mount --bind "$RUN/resolv.conf" "$(readlink -f /etc/resolv.conf)"
-exec qemu-system-x86_64 -name teamai-vm-test -enable-kvm -cpu host -smp "$PROCESSORS" -m "$MEMORY_MB" \
+# The driver cuts the power with a file named `cut`, and gives it back with one named `on`.
+while :; do
+  qemu-system-x86_64 -name teamai-vm-test -enable-kvm -cpu host -smp "$PROCESSORS" -m "$MEMORY_MB" \
   -drive "file=$RUN/disk.qcow2,if=virtio,discard=unmap" -drive "file=$RUN/seed.iso,if=virtio,format=raw,readonly=on" \
   -netdev "user,id=net,ipv6=off,hostfwd=tcp:127.0.0.1:$PORT-:22" -device virtio-net-pci,netdev=net \
-  -device virtio-rng-pci -display none -monitor none -serial "file:$RUN/serial.log"
+  -device virtio-rng-pci -display none -monitor none \
+  -chardev "file,id=serial,path=$RUN/serial.log,append=on" -serial chardev:serial &
+  machine=$!
+  while kill -0 "$machine" 2>/dev/null; do
+    if [ -e "$RUN/cut" ]; then rm -f "$RUN/cut"; kill -KILL "$machine"; fi
+    sleep 0.1
+  done
+  wait "$machine" || echo "QEMU ended with $?"
+  touch "$RUN/off"
+  until [ -e "$RUN/on" ]; do sleep 0.2; done
+  rm -f "$RUN/on" "$RUN/off"
+done
 '
 
 start_machine() {
@@ -180,7 +248,7 @@ wait_for_machine() {
   local tries
   mapfile -t OPTIONS < <(ssh_options)
   for ((tries = 0; tries < 90; tries++)); do
-    kill -0 "$MACHINE" 2>/dev/null || die "the machine stopped: $RUN/machine.log"
+    kill -0 "$MACHINE" 2>/dev/null && [ ! -e "$RUN/off" ] || die "the machine stopped: $RUN/machine.log"
     if as_root true 2>/dev/null; then
       as_root 'cloud-init status --wait' >"$RUN/cloud-init.txt" 2>&1 || true # 2 = done, with warnings
       grep -q 'status: done' "$RUN/cloud-init.txt" || die "cloud-init failed: $RUN/cloud-init.txt"
@@ -281,12 +349,13 @@ main() {
       *) break ;;
     esac
   done
-  if [ $# -ne 2 ]; then usage >&2; exit 2; fi
-  local tool image="$1" scenario="$2"
+  if [ $# -lt 2 ]; then usage >&2; exit 2; fi
+  local tool image="$1"
+  shift
   for tool in qemu-system-x86_64 qemu-img cloud-localds pasta nft openssl; do
     command -v "$tool" >/dev/null || die "$tool is missing; see the top of this script"
   done
-  python3 "$HERE/vm_test_driver.py" --check "$scenario" || exit 2
+  python3 "$HERE/vm_test_driver.py" --check "$@" || exit 2
   mkdir -p "$STORE"/{images,release,runs,tmp}
   export TMPDIR="$STORE/tmp"
 
@@ -296,7 +365,7 @@ main() {
   make_release
   exec 8>&-
 
-  RUN="$(mktemp -d "$STORE/runs/$(date +%m%d-%H%M%S)-$image-$scenario.XXXX")"
+  RUN="$(mktemp -d "$STORE/runs/$(date +%m%d-%H%M%S)-$image-$1.XXXX")"
   trap clean_up EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
@@ -311,7 +380,7 @@ main() {
   fi
   give_release
   ssh_options >"$RUN/ssh_options"
-  python3 "$HERE/vm_test_driver.py" "$scenario" --image "$image" --run "$RUN" --port "$PORT" \
+  python3 "$HERE/vm_test_driver.py" "$@" --image "$image" --run "$RUN" --port "$PORT" \
     --url "https://$RELEASE_HOST:8443/teamai.sh"
 }
 

@@ -701,7 +701,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_uninstall.py` — Tests uninstalling and coming back with real folders and made-up system commands, with the power going at every command and rename. <!--hash:e05024c9-->
 - `test_uninstall_again.py` — Tests installing or uninstalling again after an uninstall that was cut off at any point: nothing left of the Operator is deleted. <!--hash:efe01698-->
 - `test_upgrade.py` — Tests upgrades, going back and recovery with real folders, with the power going at every command and rename. <!--hash:f2ff2ea1-->
-- `test_vm_test_driver.py` — Tests the virtual machine test: how it answers questions in a terminal, and that its checks fail when what they look at is broken. <!--hash:ad227a94-->
+- `test_vm_test_driver.py` — Tests the virtual machine test: how it answers and stops a program in a terminal, and that its checks fail when what they look at is broken. <!--hash:005ecb2b-->
 - `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:2e6d1778-->
 - `test_vpn.py` — Tests the phone step on a made-up Tailscale: which port, asking first, Funnel, giving up and the address check. <!--hash:8ee7c16a-->
 
@@ -1580,8 +1580,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers, temporary files kept off /tmp. <!--hash:f8d314c8-->
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
 - `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
-- `vm-test.sh` — Makes a throwaway virtual machine from an official cloud image, closed off from this computer, puts a scratch release in it and runs a scenario there. <!--hash:4a732b99-->
-- `vm_test_driver.py` — The scenarios of the virtual machine test: uses the installer through a real terminal, then checks service, sandbox, capabilities, files, AppArmor, secrets and restart. <!--hash:5e44f7c5-->
+- `vm-test.sh` — Makes a throwaway virtual machine from an official cloud image, closed off from this computer, puts three scratch releases in it (old, newer, broken) and runs scenarios there; its power can be cut. <!--hash:8bd3da7d-->
+- `vm_test_driver.py` — The scenarios of the virtual machine test: installs, stops, upgrades, uninstalls and power cuts through a real terminal, then checks service, data, sandbox, files, users, secrets and what is left. <!--hash:d13c3272-->
 
 ## workflows/
 
