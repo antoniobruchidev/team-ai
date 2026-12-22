@@ -59,6 +59,7 @@ class State:
     added_profiles: list[str] = field(default_factory=list)
     added_delegation: bool = False
     finished: bool = False
+    phone: Literal["", "yes", "no"] = ""  # whether TeamAI will be used from one
     unknown: dict = field(default_factory=dict)  # a newer version's keys, saved back as they were
 
     @classmethod
@@ -86,7 +87,7 @@ class State:
         record = asdict(self)
         del record["path"]
         record = {**record.pop("unknown"), **record}
-        _write_private(self.path, json.dumps(record, indent=2) + "\n")
+        write_private(self.path, json.dumps(record, indent=2) + "\n")
 
 
 def _fits(key: str, value: object) -> bool:
@@ -98,10 +99,12 @@ def _fits(key: str, value: object) -> bool:
         return value is None or type(value) is int
     if key == "voice":
         return value in ("", "local", "remote")
+    if key == "phone":
+        return value in ("", "yes", "no")
     return isinstance(value, str)
 
 
-def _write_private(path: Path, text: str) -> None:
+def write_private(path: Path, text: str) -> None:
     """Replaces the file in one step, mode 600. A folder that was missing is made, mode 700."""
     path = Path(os.path.realpath(path))  # a link stays a link
     temporary = None
@@ -179,7 +182,7 @@ def env_set(path: Path, values: dict[str, str | None]) -> None:
             entries[place] = line
             entries = [entry for i, entry in enumerate(entries) if i == place or i not in found]
     if entries or path.exists():  # removing from a file that is not there makes none
-        _write_private(path, "".join(entries))
+        write_private(path, "".join(entries))
 
 
 def _entries(path: Path) -> list[str]:

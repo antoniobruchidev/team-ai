@@ -1,0 +1,348 @@
+"""Preparing the computer, the systemd service and talking to TeamAI. Commands are FakeSystem's, the
+computer's own files are under a temporary folder and TeamAI is a small local server."""
+import os
+import pwd
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.installer import service
+from app.installer.state import Paths, State, env_get
+from app.installer.system import Declined, Result, StepFailed
+
+from .fakes import FakeSystem
+
+BACKEND = Path(__file__).resolve().parents[2]
+USER = pwd.getpwuid(os.getuid()).pw_name
+UNIT = """\
+[Unit]
+Description=TeamAI
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/teamai/app/backend
+Environment=HARNESS_DATA_DIR=%h/.local/share/teamai
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/teamai/app/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 7440
+Restart=on-failure
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+class Computer(FakeSystem):
+    """`sudo bash -s` leaves behind the files that the script would write, and ends with `code`."""
+
+    def __init__(self, root: Path, answers, code: int = 0, writes=("teamai-bwrap", "teamai-delegate.conf")):
+        super().__init__(answers, {"sudo bash -s": Result(code, "", "parser broke\n" if code else "")})
+        self.root, self.writes = root, writes
+
+    def run(self, argv, **kwargs):
+        if argv == ["sudo", "bash", "-s"]:
+            for name in self.writes:
+                folder = "etc/systemd/system/user@.service.d" if name.endswith(".conf") else "etc/apparmor.d"
+                (self.root / folder).mkdir(parents=True, exist_ok=True)
+                (self.root / folder / name).write_text(service.DELEGATION if name.endswith(".conf") else "")
+        elif argv[:3] == ["sudo", "loginctl", "enable-linger"]:
+            (self.root / "var/lib/systemd/linger").mkdir(parents=True)
+            (self.root / "var/lib/systemd/linger" / argv[3]).touch()
+        return super().run(argv, **kwargs)
+
+
+# --- the unit ---
+
+def test_the_unit_for_the_real_paths():
+    assert service.unit_text(Paths.default()) == UNIT
+
+
+# --- files ---
+
+def test_the_data_folder_and_the_settings_are_private(paths):
+    service.prepare_files(paths)
+    assert mode(paths.data) == 0o700
+    assert (paths.app / ".env").read_text() == "OPENAI_API_KEY=\n"
+    assert mode(paths.app / ".env") == 0o600
+    assert mode(paths.app / "workflows") == 0o750
+
+
+def test_parents_that_had_to_be_made_are_private_and_others_stay(paths, tmp_path):
+    from dataclasses import replace
+    (tmp_path / "home/.local").mkdir(mode=0o755)
+    paths = replace(paths, data=tmp_path / "home/.local/share/teamai")
+    service.prepare_files(paths)
+    assert [mode(p) for p in (paths.data, paths.data.parent, paths.data.parent.parent)] == [0o700, 0o700, 0o755]
+
+
+def test_existing_settings_and_data_are_kept_and_closed(paths):
+    (paths.app / ".env").write_text("OPENAI_API_KEY=mine\n")
+    (paths.app / ".env").chmod(0o644)
+    paths.data.mkdir(mode=0o755)
+    (paths.data / "runs.sqlite").write_text("runs")
+    service.prepare_files(paths)
+    assert env_get(paths.app / ".env", "OPENAI_API_KEY") == "mine" and mode(paths.app / ".env") == 0o600
+    assert (paths.data / "runs.sqlite").read_text() == "runs" and mode(paths.data) == 0o700
+
+
+# --- the computer ---
+
+def test_one_sudo_call_for_the_sandbox_and_one_for_lingering(paths, system_root):
+    system, state = Computer(system_root, ["y", "y"]), State.load(paths)
+    service.prepare_host(system, paths, state)
+    assert system.calls == ["sudo bash -s", f"sudo loginctl enable-linger {USER}"]
+    script = system.inputs[0]
+    assert script in system.output.getvalue()  # what is shown is what runs
+    assert "teamai-bwrap" in script and "teamai-delegate.conf" in script
+    assert "\nID=ubuntu\nVERSION_ID=24.04\n" in script
+    assert subprocess.run(["bash", "-n"], input=script, text=True).returncode == 0
+    assert state.added_profiles == ["teamai-bwrap"] and state.added_delegation
+    saved = State.load(paths)
+    assert saved.added_profiles == ["teamai-bwrap"] and saved.added_delegation
+    assert service.host_ready()
+
+
+def test_debian_gets_no_apparmor_profile(paths, system_root):
+    (system_root / "etc/os-release").write_text("ID=debian\nVERSION_ID=\"12\"\n")
+    system, state = Computer(system_root, ["y", "y"], writes=("teamai-delegate.conf",)), State.load(paths)
+    service.prepare_host(system, paths, state)
+    assert "apparmor" not in system.inputs[0]
+    assert state.added_profiles == [] and state.added_delegation
+    assert service.host_ready()
+
+
+def test_nothing_is_asked_when_everything_is_in_place(paths, system_root):
+    service.prepare_host(Computer(system_root, ["y", "y"]), paths, State.load(paths))
+    again = FakeSystem([])
+    service.prepare_host(again, paths, State.load(paths))
+    assert again.calls == []
+
+
+def test_files_that_were_there_before_are_not_recorded_as_added(paths, system_root):
+    (system_root / "etc/apparmor.d/teamai-bwrap").write_text("")
+    system, state = Computer(system_root, ["y", "y"]), State.load(paths)
+    service.prepare_host(system, paths, state)
+    assert state.added_profiles == [] and state.added_delegation
+
+
+def test_our_profile_beside_the_systems_own_is_run_again_and_forgotten(paths, system_root):
+    service.prepare_host(Computer(system_root, ["y", "y"]), paths, State.load(paths))
+    (system_root / "etc/apparmor.d/bwrap-userns-restrict").write_text(
+        "profile bwrap /usr/bin/bwrap flags=(unconfined) {\n}\n")
+    assert not service.host_ready()
+
+    class Removes(FakeSystem):
+        def run(self, argv, **kwargs):
+            (system_root / "etc/apparmor.d/teamai-bwrap").unlink()
+            return super().run(argv, **kwargs)
+
+    system, state = Removes(["y"]), State.load(paths)
+    service.prepare_host(system, paths, state)
+    assert system.calls == ["sudo bash -s"]
+    assert state.added_profiles == [] and state.added_delegation and service.host_ready()
+
+
+def test_a_script_that_failed_half_way_is_recorded_and_runs_again(paths, system_root):
+    system = Computer(system_root, ["y"], code=1, writes=("teamai-bwrap",))
+    with pytest.raises(StepFailed, match="parser broke"):
+        service.prepare_host(system, paths, State.load(paths))
+    assert State.load(paths).added_profiles == ["teamai-bwrap"]
+    assert not State.load(paths).added_delegation
+    assert not service.host_ready()
+
+
+def test_a_no_changes_and_records_nothing(paths, system_root):
+    with pytest.raises(Declined):
+        service.prepare_host(FakeSystem([""]), paths, State.load(paths))
+    assert State.load(paths).added_profiles == [] and not State.load(paths).added_delegation
+
+
+# --- start and stop ---
+
+def recorded(paths, **values) -> State:
+    state = State.load(paths)
+    for key, value in values.items():
+        setattr(state, key, value)
+    state.save()
+    return state
+
+
+def with_token(paths, teamai):
+    paths.config.mkdir(parents=True, exist_ok=True)
+    (paths.config / "owner_token").write_text(teamai.token + "\n")
+
+
+def test_start_writes_the_unit_and_restarts(paths, teamai):
+    recorded(paths)
+    with_token(paths, teamai)
+    system = FakeSystem()
+    service.start(system, paths)
+    assert paths.unit.read_text() == service.unit_text(paths)
+    assert system.calls == ["systemctl --user daemon-reload", "systemctl --user enable teamai",
+                            "systemctl --user restart teamai"]
+    assert [r[1] for r in teamai.requests][-2:] == ["/healthz", "/api/sandbox"]
+
+
+@pytest.mark.parametrize("change, verb", [
+    (lambda paths, teamai: None, "start"),
+    (lambda paths, teamai: paths.unit.write_text("old"), "restart"),
+    (lambda paths, teamai: recorded(paths, version="0.3.9"), "restart"),
+    # It looks at the sandbox only when it starts, so a repaired one needs that.
+    (lambda paths, teamai: teamai.sandbox.update(available=False, reason="no bwrap"), "restart"),
+])
+def test_start_restarts_only_for_a_reason(paths, teamai, change, verb):
+    recorded(paths, version="0.4.0")
+    with_token(paths, teamai)
+    service.start(FakeSystem(), paths)
+    change(paths, teamai)
+    system = FakeSystem()
+    service.start(system, paths)
+    assert system.calls[-1] == f"systemctl --user {verb} teamai"
+
+
+def test_the_first_start_makes_the_owner_token_and_hides_it(paths, teamai):
+    recorded(paths)
+    system = FakeSystem()
+    with pytest.raises(StepFailed):  # the stand-in has another token
+        service.start(system, paths)
+    token = (paths.config / "owner_token").read_text()
+    assert len(token) == 64 and mode(paths.config / "owner_token") == 0o600
+    system.say(token)
+    assert token not in system.log.read_text()
+
+
+def test_not_healthy_shows_the_end_of_the_journal_without_tokens(paths):
+    recorded(paths)
+    (paths.config / "operators").mkdir()
+    (paths.config / "owner_token").write_text("owner-secret\n")
+    (paths.config / "operators/flow").write_text("operator-secret")
+    lines = [f"line {n}." for n in range(30)] + ["GET /login?token=other-secret&pair=pair-secret HTTP/1.1",
+                                                      "Main process exited, code=exited",
+                                                      "owner-secret operator-secret"]
+    system = FakeSystem(results={"journalctl": Result(0, "\n".join(lines) + "\n", "")})
+    with pytest.raises(StepFailed) as failed:
+        service.start(system, paths)
+    text = str(failed.value)
+    assert system.calls[-1].startswith("journalctl --user -u teamai")
+    assert "line 13." in text and "line 12." not in text and "secret" not in text
+    assert "code=exited" in text
+
+
+def test_a_service_that_systemd_refuses(paths):
+    recorded(paths)
+    system = FakeSystem(results={"systemctl --user enable": Result(1, "", "Unit is masked.\n")})
+    with pytest.raises(StepFailed, match="Unit is masked"):
+        service.start(system, paths)
+
+
+def test_stop(paths):
+    system = FakeSystem()
+    service.stop(system, paths)
+    assert system.calls == []  # there is no service yet
+    paths.unit.write_text("")
+    service.stop(system, paths)
+    assert system.calls == ["systemctl --user stop teamai"]
+    with pytest.raises(StepFailed, match="busy"):
+        service.stop(FakeSystem(results={"systemctl": Result(1, "", "busy")}), paths)
+
+
+# --- the sandbox ---
+
+def test_a_working_sandbox_asks_nothing(paths, teamai):
+    with_token(paths, teamai)
+    state = recorded(paths, skipped=["sandbox", "voice"])
+    service.check_sandbox(FakeSystem(), paths, state)
+    assert state.skipped == ["voice"]
+
+
+@pytest.mark.parametrize("sandbox, reason", [
+    ({"available": False, "network": False, "reason": "bwrap is missing", "network_reason": "bwrap is missing"},
+     "bwrap is missing"),
+    ({"available": True, "network": False, "reason": None, "network_reason": "pasta failed"}, "pasta failed"),
+])
+def test_a_broken_sandbox_shows_why_and_asks(paths, teamai, sandbox, reason):
+    with_token(paths, teamai)
+    teamai.sandbox = sandbox
+    state = State.load(paths)
+    with pytest.raises(StepFailed):
+        service.check_sandbox(FakeSystem([""]), paths, state)
+    assert state.skipped == []
+    system = FakeSystem(["y", "y"])
+    service.check_sandbox(system, paths, state)
+    service.check_sandbox(system, paths, state)
+    assert reason in system.output.getvalue() and state.skipped == ["sandbox"]
+
+
+# --- talking to TeamAI ---
+
+def test_owner_api_sends_the_token_and_the_body_past_any_proxy(paths, teamai, monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    with_token(paths, teamai)
+    teamai.answers["/api/x"] = {"id": 3}
+    assert service.owner_api(paths, "POST", "/api/x", {"a": 1}) == {"id": 3}
+    assert teamai.requests == [("POST", "/api/x", "owner-token-1", {"a": 1})]
+    assert service.wait_healthy(0)
+
+
+@pytest.mark.parametrize("token", [None, "", "wrong-token", "wrong\nto\u20acken"])
+def test_owner_api_failures_do_not_hold_the_token(paths, teamai, token):
+    paths.config.mkdir(parents=True)
+    if token is not None:
+        (paths.config / "owner_token").write_text(token)
+    with pytest.raises(StepFailed) as failed:
+        service.owner_api(paths, "GET", "/api/sandbox")
+    assert "wrong" not in str(failed.value) and failed.value.__context__ is None
+
+
+def test_owner_api_when_teamai_is_stopped(paths, teamai, monkeypatch):
+    with_token(paths, teamai)
+    monkeypatch.setattr(service, "BASE", "http://127.0.0.1:1")
+    with pytest.raises(StepFailed, match="does not answer"):
+        service.owner_api(paths, "GET", "/api/sandbox")
+    assert not service.wait_healthy(0)
+
+
+# --- the teamai command ---
+
+def test_the_command_is_shown_and_installed_with_one_sudo_call(paths):
+    system = FakeSystem(["y"])
+    service.install_command(system, paths)
+    source = paths.app / "teamai-command"
+    assert system.calls == [f"sudo install -D -o root -g root -m 755 {source} {paths.command}"]
+    assert service.command_text(paths) in system.output.getvalue()
+    assert not source.exists()
+    assert len(service.command_text(paths).splitlines()) == 4
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_command_runs_the_program_or_says_how_to_repair_it(paths, works):
+    python = paths.app / "backend/.venv/bin/python"
+    if works:
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\n[ "$1" = -c ] || echo "$PWD: $*"\n')
+        python.chmod(0o755)
+    done = subprocess.run(["sh", "-c", service.command_text(paths), "teamai", "status"],
+                          capture_output=True, text=True)
+    if works:
+        assert (done.returncode, done.stdout) == (0, f"{paths.app}/backend: -m app.installer status\n")
+    else:
+        assert done.returncode == 1
+        assert done.stderr.splitlines()[-1] == (
+            "TeamAI does not work. To repair it, run: "
+            "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash")
+
+
+def test_the_commands_need_only_the_standard_library():
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys, app.installer.cli, app.installer.service\n"
+         "print([m for m in ('yaml', 'httpx', 'dotenv', 'pydantic', 'fastapi') if m in sys.modules])"],
+        cwd=BACKEND, capture_output=True, text=True, timeout=30)
+    assert done.stdout == "[]\n", done.stderr

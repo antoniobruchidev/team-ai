@@ -79,6 +79,19 @@ def test_a_typed_secret_is_hidden_without_its_surrounding_spaces_too():
     assert "pasted-token" not in system.log.read_text()
 
 
+def test_a_secret_read_with_its_newline_is_hidden_after_trimming_too():
+    system = FakeSystem()
+    system.hide("filed-token\n")
+    system.hide(" \n")  # nothing is left of it, and an empty value would mask everything
+    system.say("got filed-token here")
+    assert "got *** here" in system.log.read_text()
+
+
+def test_ctrl_c_that_only_reached_a_captured_sudo_command_still_stops():
+    with pytest.raises(KeyboardInterrupt):
+        FakeSystem(["y"], {"sudo x": Result(130, "", "")}).sudo("why", ["x"], input="text")
+
+
 # --- questions ---
 
 def test_enter_returns_the_default():

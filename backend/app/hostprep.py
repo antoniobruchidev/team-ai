@@ -1,8 +1,20 @@
 """Bash text, run as root, that prepares a machine for the package sandbox. The deployer's setup
-script embeds it, and the installer is to reuse it. Standard library only.
+script embeds it, and the installer runs it. Standard library only.
 
 Both blocks need `ID` and `VERSION_ID` (from /etc/os-release) set by the caller.
 """
+import re
+
+# The start of a line that opens an AppArmor profile attached to a program, before and after the
+# program's path, for grep -E.
+_HEADER = r'''^(profile[[:space:]]+(([^[:space:]"]+|"[^"]*")[[:space:]]+)?)?"?'''
+_OPENING = r'''(\.avx2|\{[^}[:space:]]*\})?"?([[:space:]]+([a-z]+[[:space:]]*=[[:space:]]*)?\([^)]*\))*[[:space:]]*\{[[:space:]]*(#.*)?$'''
+
+
+def opens_profile(program: str) -> re.Pattern:
+    """APPARMOR_BLOCK's test for a line that opens a profile attached to `program`, for Python."""
+    return re.compile((_HEADER + re.escape(program) + _OPENING).replace("[:space:]", r"\s"))
+
 
 DELEGATE_BLOCK = """\
 # Let user services limit their own CPU, memory, IO and process count (cgroup delegation).
@@ -21,8 +33,8 @@ if [ "$ID" = ubuntu ] && dpkg --compare-versions "$VERSION_ID" ge 24.04; then
   # Another profile for one of these binaries is a line that opens a profile attached to it, such
   # as `profile name /usr/bin/x flags=(...) {`: not a rule or a comment that only names it.
   # (A child profile is indented and does not attach system-wide.)
-  header='^(profile[[:space:]]+(([^[:space:]"]+|"[^"]*")[[:space:]]+)?)?"?'
-  opening='(\\.avx2|\\{[^}[:space:]]*\\})?"?([[:space:]]+([a-z]+[[:space:]]*=[[:space:]]*)?\\([^)]*\\))*[[:space:]]*\\{[[:space:]]*(#.*)?$'
+  header='@HEADER@'
+  opening='@OPENING@'
   # A distro that ships its own bwrap profile (Ubuntu 26.04) keeps it, for the same reason as
   # pasta's below; ours, from an earlier run, is then taken out.
   other_bwrap=
@@ -64,4 +76,4 @@ EOF
     apparmor_parser -r /etc/apparmor.d/teamai-pasta
   fi
 fi
-"""
+""".replace("@HEADER@", _HEADER).replace("@OPENING@", _OPENING)

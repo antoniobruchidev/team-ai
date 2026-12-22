@@ -1,0 +1,200 @@
+"""The `teamai` command, and the installer's steps in their order.
+
+To add a step, add a line to STEPS; for `teamai setup` to offer it, its name must be in SETUP. To add
+a command, add a line to COMMANDS."""
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import service
+from .service import COMMAND
+from .state import Paths, State, env_get
+from .system import Declined, StepFailed, System, hold_lock
+
+PROGRAM = Path(__file__).resolve().parents[3]  # the folder this program runs from
+
+
+@dataclass
+class Ctx:
+    sys: System
+    paths: Paths
+    state: State
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    done: Callable[[Ctx], bool]  # from the computer's real state, not from the record alone
+    run: Callable[[Ctx], None]
+    needs_phone: bool = False
+
+
+@dataclass(frozen=True)
+class Command:
+    run: Callable[[Ctx], int]
+    help: str = ""  # without it, the command is not listed
+    locks: bool = True
+
+
+# --- the steps ---
+
+def _start(ctx: Ctx) -> None:
+    service.start(ctx.sys, ctx.paths)
+    ctx.state.version = service.installed_version(ctx.paths)  # only now: it has been healthy
+    service.check_sandbox(ctx.sys, ctx.paths, ctx.state)
+
+
+STEPS: list[Step] = [
+    Step("data folder and settings", lambda c: service.files_ready(c.paths), lambda c: service.prepare_files(c.paths)),
+    Step("sandbox permissions and start at boot", lambda c: service.host_ready(),
+         lambda c: service.prepare_host(c.sys, c.paths, c.state)),
+    Step("TeamAI running", lambda c: service.is_current(c.paths, c.state), _start),
+    Step("the teamai command", lambda c: service.command_ready(c.paths),
+         lambda c: service.install_command(c.sys, c.paths)),
+]
+
+# The names of the steps that `teamai setup` offers, once they are in STEPS.
+SETUP = {
+    "subscription": "Claude or Codex for the Operator",
+    "phone": "TeamAI on your phone",
+    "voice": "Voice commands",
+    "password": "The terminal password",
+}
+
+
+# --- the commands ---
+
+def _install(ctx: Ctx) -> int:
+    if PROGRAM == ctx.paths.next:
+        raise StepFailed("This version of the installer cannot upgrade a TeamAI yet.")
+    version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, False
+    ctx.state.save()  # from here on, a stopped install is known as the installer's own
+    for step in STEPS:
+        if step.needs_phone and not _uses_phone(ctx):
+            continue
+        if step.done(ctx):
+            if not was_finished:
+                ctx.sys.say(f"Already done: {step.name}.")
+            continue
+        _run(ctx, step)
+        ran = True
+    ctx.state.finished = True
+    ctx.state.save()
+    if was_finished and not ran:
+        ctx.sys.say(f"TeamAI {version} is already installed. To change a part of it, run: teamai setup")
+    else:
+        ctx.sys.say(f"TeamAI {version} is installed. To open it, run: teamai open")
+    return 0
+
+
+def _run(ctx: Ctx, step: Step) -> None:
+    try:
+        step.run(ctx)
+    finally:
+        ctx.state.save()  # also what a step did before it stopped
+
+
+def _uses_phone(ctx: Ctx) -> bool:
+    if not ctx.state.phone:
+        ctx.state.phone = "yes" if ctx.sys.yes("Will you use TeamAI from a phone?", default=False) else "no"
+        ctx.state.save()
+    return ctx.state.phone == "yes"
+
+
+def _setup(ctx: Ctx) -> int:
+    if not ctx.state.version:
+        raise StepFailed(f"TeamAI is not fully installed yet. To go on, run: {COMMAND}")
+    steps = {step.name: step for step in STEPS if step.name in SETUP}
+    if not steps:
+        ctx.sys.say("There is nothing to set up in this version.")
+        return 0
+    while True:
+        options = [(name, SETUP[name] + (" (skipped)" if name in ctx.state.skipped else "")) for name in steps]
+        name = ctx.sys.choose("What do you want to set up?", [*options, ("nothing", "Nothing else")], "nothing")
+        if name == "nothing":
+            return 0
+        if steps[name].needs_phone:
+            ctx.state.phone = "yes"
+        _run(ctx, steps[name])
+
+
+def _open(ctx: Ctx) -> int:
+    if not service.wait_healthy(0):
+        raise StepFailed("TeamAI is not running. To start it, run: systemctl --user start teamai")
+    service.hide_tokens(ctx.sys, ctx.paths)
+    python = ctx.paths.app / "backend/.venv/bin/python"
+    made = ctx.sys.run([str(python), "-m", "app.tokens", "url", "--port", str(service.PORT)])
+    link = made.out.strip()
+    if made.code or not link:
+        raise StepFailed("The sign-in link could not be made. The reason is in the installer's log.")
+    ctx.sys.hide(link)  # the terminal shows it, the log does not
+    ctx.sys.say(f"Open this link in a browser on this computer. It signs you in, so keep it to yourself:\n{link}")
+    return 0
+
+
+def _status(ctx: Ctx) -> int:
+    """0 when TeamAI runs. It counts as running only when it knows the owner's token."""
+    running = service.wait_healthy(0)
+    sandbox = "not known while TeamAI is stopped"
+    if running:
+        try:
+            sandbox = service.sandbox_problem(ctx.paths) or "works"
+        except StepFailed as error:
+            running, sandbox = False, f"not known. Port {service.PORT} answers, but: {error}"
+    address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
+    ctx.sys.say(f"TeamAI {service.installed_version(ctx.paths)}\n"
+                f"Running: {'yes' if running else 'no'}\n"
+                f"Sandbox: {sandbox}\n"
+                f"Phone address: {address or 'not set up'}")
+    return 0 if running else 1
+
+
+def _uninstall(ctx: Ctx) -> int:
+    ctx.sys.say("`teamai uninstall` is not available yet. Nothing was changed.")
+    return 1
+
+
+COMMANDS: dict[str, Command] = {
+    "open": Command(_open, "opens TeamAI, signed in", locks=False),
+    "setup": Command(_setup, "sets up or changes a part: subscription, phone, voice, password"),
+    "status": Command(_status, "shows the version, and whether TeamAI and its sandbox work", locks=False),
+    "uninstall": Command(_uninstall, "removes TeamAI and keeps your data"),
+    "install": Command(_install),
+}
+
+
+def main(argv: list[str], sys: System | None = None, paths: Paths | None = None) -> int:
+    paths = paths or Paths.default()
+    sys = sys or System(paths.log)
+    try:
+        if len(argv) != 1 or argv[0] not in COMMANDS:
+            sys.say("\n".join(f"teamai {name:<10} {c.help}" for name, c in COMMANDS.items() if c.help))
+            return 0 if argv in (["-h"], ["--help"], ["help"]) else 2
+        command = COMMANDS[argv[0]]
+        if command.locks:
+            hold_lock(Path.home())
+        state = State.load(paths)
+        if not state.path.exists() and (argv[0] != "install" or paths.config.exists()):
+            raise StepFailed("There is no TeamAI from this installer in your account. One that was set up by "
+                             "hand is left alone.")
+        return command.run(Ctx(sys, paths, state))
+    except KeyboardInterrupt:
+        _tell(sys, f"\nStopped.{_how_to_go_on(argv[0])}")
+        return 130
+    except Declined as declined:
+        _tell(sys, f"Stopped, because this was not allowed to run: {declined}{_how_to_go_on(argv[0])}")
+    except (StepFailed, OSError) as error:
+        _tell(sys, f"{error}{_how_to_go_on(argv[0])}")
+    return 1
+
+
+def _how_to_go_on(command: str) -> str:
+    again = {"install": COMMAND, "setup": "teamai setup"}.get(command)
+    return f"\nTo continue, run the same command again:\n  {again}" if again else ""
+
+
+def _tell(sys: System, text: str) -> None:
+    try:
+        sys.say(text)
+    except StepFailed:
+        pass  # the log cannot be written; the terminal has shown it

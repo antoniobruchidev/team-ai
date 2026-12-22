@@ -1,0 +1,362 @@
+"""TeamAI on this computer: its private files, the permissions its sandbox needs, the systemd user
+service, and talking to it once it runs.
+
+Standard library only, plus app.hostprep: an upgrade runs this while the Python environment's files
+move."""
+import http.client
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK, opens_profile
+
+from .state import Paths, State, write_private
+from .system import Result, StepFailed, System
+
+COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
+PORT = 7440
+# The tests point these elsewhere.
+BASE = f"http://127.0.0.1:{PORT}"
+SYSTEM_ROOT = Path("/")
+START_TIMEOUT_S = 90.0
+POLL_S = 0.5
+
+DELEGATION = "[Service]\nDelegate=cpu cpuset io memory pids\n"  # as DELEGATE_BLOCK writes it
+SANDBOXED = {"teamai-bwrap": "/usr/bin/bwrap", "teamai-pasta": "/usr/bin/pasta"}  # profile: program
+_TOKEN_FILES = ("owner_token", "remote_token", "super/token", "operators/*", "boxes/*/*")
+
+
+def installed_version(paths: Paths) -> str:
+    """The version of the program in paths.app."""
+    file = paths.app / "backend/pyproject.toml"
+    try:
+        return tomllib.loads(file.read_text(encoding="utf-8"))["project"]["version"]
+    except (OSError, ValueError, KeyError) as error:
+        raise StepFailed(f"TeamAI's version cannot be read from {file}: {error}") from error
+
+
+# --- its files ---
+
+def prepare_files(paths: Paths) -> None:
+    """The data folder and .env, closed to other users. What is there already is kept."""
+    _private_folder(paths.data)
+    settings = paths.app / ".env"
+    if settings.exists():
+        settings.chmod(0o600)
+    else:
+        write_private(settings, (paths.app / ".env.example").read_text(encoding="utf-8"))
+    examples = paths.app / "workflows"
+    examples.chmod(examples.stat().st_mode & 0o770)
+
+
+def files_ready(paths: Paths) -> bool:
+    settings, examples = paths.app / ".env", paths.app / "workflows"
+    return (paths.data.is_dir() and not paths.data.stat().st_mode & 0o077
+            and settings.is_file() and not settings.stat().st_mode & 0o077
+            and not examples.stat().st_mode & 0o007)
+
+
+def _private_folder(folder: Path) -> None:
+    if not folder.parent.is_dir():
+        _private_folder(folder.parent)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    folder.chmod(0o700)
+
+
+# --- the computer ---
+
+def prepare_host(sys: System, paths: Paths, state: State) -> None:
+    """Lets the sandbox work and the service run without a login. Asks only for what is missing."""
+    if not _sandbox_allowed():
+        _allow_sandbox(sys, state)
+    if not _lingering().exists():
+        done = sys.sudo("This lets TeamAI start with the computer, before you log in.",
+                        ["loginctl", "enable-linger", _account()])
+        _check(done, "TeamAI could not be allowed to start with the computer")
+
+
+def host_ready() -> bool:
+    return _sandbox_allowed() and _lingering().exists()
+
+
+def _allow_sandbox(sys: System, state: State) -> None:
+    added = {name: _profile(name) for name in SANDBOXED if not _profile(name).exists()}
+    new_delegation = not _delegation().exists()
+    script = _root_script()
+    sys.say("TeamAI runs the code of your workflows in a sandbox, closed off from your files. For that, "
+            f"this computer has to allow a few things. The script that sets them, run as root:\n\n{script}")
+    # Written down before it runs, so that an uninstall removes them whatever stops this.
+    state.added_profiles += [name for name in added if name not in state.added_profiles]
+    state.added_delegation = state.added_delegation or new_delegation
+    state.save()
+    try:
+        done = sys.sudo("This command runs the script above.", ["bash", "-s"], input=script)
+    finally:
+        state.added_profiles = [name for name in state.added_profiles if _profile(name).exists()]
+        state.added_delegation = state.added_delegation and _delegation().exists()
+        state.save()
+    _check(done, "The sandbox could not be allowed")
+
+
+def _root_script() -> str:
+    system, version = _distribution()
+    # The delegation goes last: its file then says that the rest worked.
+    blocks = [APPARMOR_BLOCK, DELEGATE_BLOCK] if _restricts_namespaces() else [DELEGATE_BLOCK]
+    return "\n".join(["set -euo pipefail\n"
+                      f"ID={shlex.quote(system)}\nVERSION_ID={shlex.quote(version)}\n", *blocks])
+
+
+def _sandbox_allowed() -> bool:
+    if _read(_delegation()) != DELEGATION:
+        return False
+    if not _restricts_namespaces():
+        return True
+    bwrap, pasta = ((_profile(name).exists(), _has_other_profile(name)) for name in SANDBOXED)
+    # Two profiles for one program conflict; for bwrap the script then takes ours out.
+    return bwrap[0] != bwrap[1] and any(pasta)
+
+
+def _has_other_profile(name: str) -> bool:
+    opening = opens_profile(SANDBOXED[name])
+    others = (file for file in _profile(name).parent.glob("*") if file.is_file() and file.name != name)
+    return any(opening.search(line) for file in others for line in (_read(file) or "").split("\n"))
+
+
+def _restricts_namespaces() -> bool:
+    system, version = _distribution()
+    number = re.match(r"(\d+)\.(\d+)", version)
+    return system == "ubuntu" and bool(number) and (int(number[1]), int(number[2])) >= (24, 4)
+
+
+def _distribution() -> tuple[str, str]:
+    """ID and VERSION_ID of /etc/os-release."""
+    values = {}
+    for line in (_read(SYSTEM_ROOT / "etc/os-release") or "").splitlines():
+        key, _, value = line.partition("=")
+        values[key] = value.strip().strip("\"'")
+    return values.get("ID", ""), values.get("VERSION_ID", "")
+
+
+def _profile(name: str) -> Path:
+    return SYSTEM_ROOT / "etc/apparmor.d" / name
+
+
+def _delegation() -> Path:
+    return SYSTEM_ROOT / "etc/systemd/system/user@.service.d/teamai-delegate.conf"
+
+
+def _lingering() -> Path:
+    return SYSTEM_ROOT / "var/lib/systemd/linger" / _account()
+
+
+def _account() -> str:
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+# --- the service ---
+
+def unit_text(paths: Paths) -> str:
+    try:
+        data = f"%h/{paths.data.relative_to(Path.home())}"
+    except ValueError:
+        data = str(paths.data)
+    backend = paths.app / "backend"
+    return f"""\
+[Unit]
+Description=TeamAI
+After=network-online.target
+
+[Service]
+WorkingDirectory={backend}
+Environment=HARNESS_DATA_DIR={data}
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart={backend}/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port {PORT}
+Restart=on-failure
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def start(sys: System, paths: Paths) -> None:
+    """Returns once TeamAI answers, also to the owner. The installer's record must be saved before."""
+    new_unit = _read(paths.unit) != unit_text(paths)
+    restart = new_unit or State.load(paths).version != installed_version(paths) or _sandbox_was_broken(paths)
+    _make_owner_token(paths)
+    hide_tokens(sys, paths)
+    if new_unit:
+        paths.unit.parent.mkdir(parents=True, exist_ok=True)
+        paths.unit.write_text(unit_text(paths), encoding="utf-8")
+    sys.say("Starting TeamAI in the background. The first start can take a minute.")
+    for command in (["daemon-reload"], ["enable", "teamai"], ["restart" if restart else "start", "teamai"]):
+        _check(sys.run(["systemctl", "--user", *command]), "TeamAI's service could not be started")
+    if not wait_healthy(START_TIMEOUT_S):
+        raise StepFailed(f"TeamAI did not start. The end of its log:\n{_journal(sys, paths)}")
+    owner_api(paths, "GET", "/api/sandbox")  # another program on the port would not know the token
+
+
+def stop(sys: System, paths: Paths) -> None:
+    if paths.unit.exists():
+        _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
+
+
+def wait_healthy(timeout_s: float = 90) -> bool:
+    """Whether TeamAI answers within that time. It is asked at least once."""
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            if _request(urllib.request.Request(f"{BASE}/healthz"), timeout=5) == {"ok": True}:
+                return True
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(POLL_S)
+
+
+def is_current(paths: Paths, state: State) -> bool:
+    """Whether the installed version runs, from this unit, with a sandbox that works or that the
+    person chose to go on without."""
+    if state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths) or not wait_healthy(0):
+        return False
+    try:
+        return "sandbox" in state.skipped or not sandbox_problem(paths)
+    except StepFailed:
+        return False
+
+
+def _journal(sys: System, paths: Paths) -> str:
+    hide_tokens(sys, paths)  # a start makes new ones
+    shown = sys.run(["journalctl", "--user", "-u", "teamai", "-n", "20", "--no-pager", "-o", "cat"])
+    text = "\n".join(shown.out.splitlines()[-20:]) or "(it is empty)"
+    return sys.mask(re.sub(r"((?:token|pair|unlock)=)[^\s&\"']+", r"\1***", text))
+
+
+# --- the sandbox ---
+
+def check_sandbox(sys: System, paths: Paths, state: State) -> None:
+    """Asks whether to go on when workflows cannot run code here."""
+    problem = sandbox_problem(paths)
+    state.skipped = [item for item in state.skipped if item != "sandbox"]
+    if not problem:
+        return
+    sys.say(f"TeamAI runs, but its sandbox does not fully work: {problem}")
+    if not sys.yes("Go on without it?", default=False):
+        raise StepFailed("The installer stopped, so that you can repair the sandbox first.")
+    state.skipped.append("sandbox")
+
+
+def sandbox_problem(paths: Paths) -> str:
+    """What does not work and why, or nothing. TeamAI looks only when it starts."""
+    status = owner_api(paths, "GET", "/api/sandbox")
+    if not status["available"]:
+        return f"code nodes will not run ({status['reason']})."
+    if not status["network"]:
+        return f"code nodes that use the network will not run ({status['network_reason']})."
+    return ""
+
+
+def _sandbox_was_broken(paths: Paths) -> bool:
+    try:
+        return bool(sandbox_problem(paths))
+    except StepFailed:
+        return False  # it does not run
+
+
+# --- talking to TeamAI ---
+
+def owner_api(paths: Paths, method: str, path: str, body: dict | None = None) -> Any:
+    """Asks TeamAI as its owner. The token is in no error."""
+    token = (_read(paths.config / "owner_token") or "").strip()
+    if not token:
+        raise StepFailed("TeamAI has no owner token yet: it has not been started.")
+    data = None if body is None else json.dumps(body).encode()
+    try:
+        request = urllib.request.Request(f"{BASE}{path}", data=data, method=method, headers={
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        return _request(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        problem = f"TeamAI refused {method} {path} (error {error.code})."
+    except (OSError, http.client.HTTPException):
+        problem = "TeamAI does not answer."
+    except ValueError:  # a token that cannot be sent, which the error quotes, or an answer that is not JSON
+        problem = f"TeamAI could not be asked for {method} {path}, or its answer could not be read."
+    raise StepFailed(problem)
+
+
+def hide_tokens(sys: System, paths: Paths) -> None:
+    """Keeps TeamAI's tokens out of the log. Call it before a command whose output may hold one."""
+    for pattern in _TOKEN_FILES:
+        for file in paths.config.glob(pattern):
+            sys.hide(_read(file) or "")
+
+
+def _make_owner_token(paths: Paths) -> None:
+    """TeamAI makes it at the first sign-in; the installer needs it before that."""
+    file = paths.config / "owner_token"
+    if not (_read(file) or "").strip():
+        write_private(file, secrets.token_hex(32))
+
+
+def _request(request: urllib.request.Request, timeout: float) -> Any:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: never a proxy
+    with opener.open(request, timeout=timeout) as response:
+        text = response.read()
+    return json.loads(text) if text else None
+
+
+# --- the teamai command ---
+
+def command_text(paths: Paths) -> str:
+    repair = f"TeamAI does not work. To repair it, run: {COMMAND}"
+    return f"""\
+#!/bin/sh
+cd {paths.app}/backend && .venv/bin/python -c 'import app.installer.cli' ||
+  {{ echo '{repair}' >&2; exit 1; }}
+exec .venv/bin/python -m app.installer "$@"
+"""
+
+
+def install_command(sys: System, paths: Paths) -> None:
+    text, source = command_text(paths), paths.app / "teamai-command"
+    sys.say(f"The command `teamai` opens, checks and changes TeamAI. It is this small file, {paths.command}:"
+            f"\n\n{text}")
+    if paths.command.exists():
+        sys.say(f"It takes the place of the {paths.command} that is there now.")
+    try:
+        source.write_text(text, encoding="utf-8")
+        done = sys.sudo("This puts it there.", ["install", "-D", "-o", "root", "-g", "root", "-m", "755",
+                                                str(source), str(paths.command)])
+    finally:
+        source.unlink(missing_ok=True)
+    _check(done, "The command could not be installed")
+
+
+def command_ready(paths: Paths) -> bool:
+    return _read(paths.command) == command_text(paths)
+
+
+# --- helpers ---
+
+def _check(result: Result, problem: str) -> None:
+    if result.code:
+        why = (result.err.strip() or result.out.strip() or f"error {result.code}")
+        raise StepFailed(f"{problem}: {why}")
+
+
+def _read(path: Path) -> str | None:
+    """The text of a file, or None when there is none to read."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None

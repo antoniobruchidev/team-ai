@@ -10,13 +10,7 @@ from dotenv import dotenv_values
 from app.installer.state import Paths, State, env_get, env_set
 from app.installer.system import StepFailed
 
-
-def made_paths(tmp_path: Path) -> Paths:
-    root, home = tmp_path / "opt", tmp_path / "home"
-    return Paths(root=root, app=root / "app", next=root / "app.next", previous=root / "app.previous",
-                 data=home / "data", config=home / ".config" / "harness", tickets=home / "tickets",
-                 backups=home / "backups", log=home / "install.log", unit=home / "teamai.service",
-                 command=tmp_path / "teamai", operator_files=tmp_path / "operator", journal=root / "upgrade.json")
+from .fakes import made_paths
 
 
 def mode(path: Path) -> int:
@@ -77,7 +71,8 @@ def test_keys_of_a_newer_version_are_kept(tmp_path):
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"\xff", b'{"agents": "claude"}', b'{"serve_port": "443"}',
-                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"skipped": [1]}'])
+                                     b'{"voice": "loud"}', b'{"finished": 1}', b'{"skipped": [1]}',
+                                     b'{"phone": "maybe"}'])
 def test_an_unreadable_record_is_named(tmp_path, content):
     paths = made_paths(tmp_path)
     paths.config.mkdir(parents=True)

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TextIO
 
 LOCK_FD = 9  # the descriptor scripts/install.sh locks the home folder on
-NOT_STARTED, TIMED_OUT = 127, 124
+NOT_STARTED, TIMED_OUT, INTERRUPTED = 127, 124, 128 + signal.SIGINT
 SUDO_TIMEOUT = 600  # a captured sudo command may wait for a password first
 
 
@@ -67,9 +67,7 @@ class System:
         except OSError as failure:
             code, error = NOT_STARTED, str(failure)
         self._log_command(argv, Result(code, "", error))
-        # sudo gives its command a terminal of its own, so Ctrl-C may reach only the child.
-        if code == 128 + signal.SIGINT:
-            raise KeyboardInterrupt
+        _stop_if_interrupted(code)
         return code
 
     def sudo(self, why: str, argv: list[str], *, attach: bool = False, input: str | None = None) -> Result:
@@ -80,10 +78,12 @@ class System:
         self.say(why)
         self.say(f"    {shlex.join(command)}")
         if not self.yes("Run it?", default=False):
-            raise Declined(self._mask(shlex.join(command)))
+            raise Declined(self.mask(shlex.join(command)))
         if attach:
             return Result(self.attach(command), "", "")
-        return self.run(command, input=input, timeout=SUDO_TIMEOUT)
+        result = self.run(command, input=input, timeout=SUDO_TIMEOUT)
+        _stop_if_interrupted(result.code)
+        return result
 
     # --- the person ---
 
@@ -123,12 +123,11 @@ class System:
         with self._without_echo():
             answer = self._answer(f"{question} ")
         self.hide(answer)
-        self.hide(answer.strip())  # a caller may trim a pasted token before using it
         return answer
 
     def hide(self, value: str) -> None:
-        if value:
-            self._hidden.add(value)
+        """Also without the spaces and newline around it: a caller may trim it, and output is trimmed."""
+        self._hidden.update(form for form in (value, value.strip()) if form)
 
     def _show(self, text: str) -> None:
         self.stdout.write(text)
@@ -159,7 +158,7 @@ class System:
 
     # --- the log ---
 
-    def _mask(self, text: str) -> str:
+    def mask(self, text: str) -> str:
         # Also as shlex quotes it, which is how a command is shown.
         forms = self._hidden | {value.replace("'", """'"'"'""") for value in self._hidden}
         for form in sorted(forms, key=len, reverse=True):
@@ -173,7 +172,7 @@ class System:
         self._write_log(entry)
 
     def _write_log(self, text: str) -> None:
-        entry = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {self._mask(text)}\n"
+        entry = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {self.mask(text)}\n"
         try:
             self.log.parent.mkdir(parents=True, exist_ok=True)
             self.log.parent.chmod(0o700)
@@ -188,6 +187,12 @@ class System:
 def _environment(extra: dict[str, str] | None) -> dict[str, str]:
     """C.UTF-8 so that output which is parsed is in English."""
     return {**os.environ, **(extra or {}), "LC_ALL": "C.UTF-8"}
+
+
+def _stop_if_interrupted(code: int) -> None:
+    """sudo gives its command a terminal of its own, so Ctrl-C may reach only the child."""
+    if code == INTERRUPTED:
+        raise KeyboardInterrupt
 
 
 def _code(returncode: int) -> int:
