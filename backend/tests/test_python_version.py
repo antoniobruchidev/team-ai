@@ -15,6 +15,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 OLDEST = (3, 11)
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 12), reason="this Python refuses such code by itself")
 
 # New in 3.12 or later. Names that other things have too, such as Path.walk (ast.walk), cannot be listed.
 NEWER_KEYWORDS = {"onexc", "walk_up", "delete_on_close", "case_sensitive", "recurse_symlinks", "eager_start"}
@@ -85,7 +86,6 @@ def shipped() -> list[Path]:
     return [REPO / name for name in names if name and "/tests/" not in name and (REPO / name).is_file()]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="this Python refuses such code by itself")
 def test_the_code_that_ships_runs_on_python_3_11():
     files = shipped()
     assert len(files) > 200
@@ -94,7 +94,6 @@ def test_the_code_that_ships_runs_on_python_3_11():
     assert not found, "\n" + "\n".join(found)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="this Python refuses such code by itself")
 @pytest.mark.parametrize("source", [
     '''f"{d["a"]}"''', '''f"{f"{x}"}"''', """f'{d['a']}'""", r'''f"{'\n'.join(x)}"''', 'f"""{x # why\n}"""',
     'f"{\nx}"', '''f"{x:{d["a"]}}"''', '''rf"{d["a"]}"''', '''f\'\'\'{\'\'\'a\'\'\'}\'\'\'''',
