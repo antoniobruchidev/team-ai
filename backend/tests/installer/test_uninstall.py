@@ -28,6 +28,7 @@ BACKEND = Path(__file__).resolve().parents[2]
 USER = "harness-operator"
 AS_OPERATOR = f"sudo -u {USER} -H "
 REAL = {"cp", "git", "sync", "tar", "du", "sh", "chmod"}
+UNPACK = str(BACKEND / "app/installer/unpack.py")
 SERVED = {"TCP": {"443": {"HTTPS": True}},
           "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7440"}}}}}
 ALL = ("y", "", "y")  # remove it, keep the data, allow the commands
@@ -42,6 +43,7 @@ class Computer(ServiceSystem):
         self.paths, self.top, self.cut = paths, paths.root.parent, cut
         self.processes = True  # the Operator's user has some
         self.as_root: list[list[str]] = []  # what ran through sudo
+        self.disks: list[Path] = []
 
     def moment(self) -> None:
         if self.cut is not None:
@@ -69,6 +71,17 @@ class Computer(ServiceSystem):
             while plain[0].startswith("-"):
                 plain = plain[2:] if plain[0] in ("-u", "-g") else plain[1:]
         name, etc = plain[0], self.top / "system/etc"
+        if name == "/usr/bin/python3":
+            assert plain[1:3] == ["-I", UNPACK] and argv[:2] in (["sudo", "-u"], ["sudo", "sudo"])
+            self.inside(plain[3:])
+            return System.run(self, [sys.executable, *plain[1:]], **kwargs)
+        if name == "find":
+            self.inside([word for word in plain if word not in ("/", "!")])
+            if argv[:4] == ["sudo", "-u", USER, "-H"]:
+                return System.run(self, plain, **kwargs)
+            if plain[-1] == "-delete":
+                self.empty(Path(plain[1]), {Path(plain[i + 1]) for i, word in enumerate(plain) if word == "-path"})
+            return Result(0, "", "")
         if name in REAL:
             assert argv[0] != "sudo" or " ".join(argv).startswith((AS_OPERATOR, "sudo sudo -u ")), argv
             self.inside([word for word in plain[1:] if word != plain[2]] if name == "sh" else plain)
@@ -92,11 +105,18 @@ class Computer(ServiceSystem):
                 if name == "rmdir":
                     path.rmdir()
                 elif path.is_dir() and not path.is_symlink():
-                    assert "-rf" in plain
+                    assert "-rf" in plain and not any(disk.is_relative_to(path) for disk in self.disks)
                     shutil.rmtree(path)
                 else:
                     path.unlink()
         return Result(0, "", "")
+
+    def empty(self, folder: Path, stays: set[Path]) -> None:
+        for path in folder.glob("lost+found"):
+            path.chmod(0o700)
+        for path in sorted(folder.rglob("*"), reverse=True):
+            if path not in stays and not any(path.is_relative_to(other) for other in self.disks if other != folder):
+                path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
 
     @property
     def shown(self) -> str:
@@ -171,7 +191,10 @@ def operator_parts(system: Path) -> None:
     harness, home = system / "var/lib/harness", system / "var/lib/harness-operator"
     write(harness / "repos/tool/main.py", "code")
     write(harness / "repos/tool/auth.json", "a file of the project")
-    write(harness / "repos/tool/.codex/deep/er/auth.json", "LOGIN")
+    write(harness / "repos/tool/.codex/deep/er/auth.json", "ordinary")
+    write(harness / "repos/tool/.codex/auth.json", "LOGIN")
+    write(harness / "repos/tool/.claude/x/.credentials.json", "LOGIN")
+    write(harness / "repos/tool/.credentials.json", "ordinary too")
     (harness / "repos/tool/etc").symlink_to("/etc")
     (harness / "repos/tool/up").symlink_to("../../../../..")
     write(harness / "repos/tool/--checkpoint-action=exec=sh\n", "odd name")
@@ -182,7 +205,7 @@ def operator_parts(system: Path) -> None:
     write(home / ".claude/projects/.credentials.json", "LOGIN")
     write(home / ".claude/.credentials.json", "LOGIN")
     write(home / ".codex/sessions/2026/two.jsonl", "codex talk")
-    write(home / ".codex/sessions/auth.json", "LOGIN")
+    write(home / ".codex/sessions/auth.json", "ordinary")
     write(home / ".codex/auth.json", "LOGIN")
 
 
@@ -404,16 +427,23 @@ def test_the_archive(ready):
     for name, text in {"repos/tool/main.py": "code", "operator/flow/memory/MEMORY.md": "notes",
                        "operator/flow/private.json": "of the person, closed",
                        ".claude/projects/-opt/one.jsonl": "talk", ".codex/sessions/2026/two.jsonl": "codex talk",
-                       "repos/tool/auth.json": "a file of the project"}.items():
+                       "repos/tool/auth.json": "a file of the project",
+                       "repos/tool/.codex/deep/er/auth.json": "ordinary",
+                       "repos/tool/.credentials.json": "ordinary too", ".codex/sessions/auth.json": "ordinary"}.items():
         assert held[name] == text
-    assert "LOGIN" not in held.values() and not any(name.endswith(".credentials.json") for name in held)
+    assert "LOGIN" not in held.values()
+    told = box.shown[:box.shown.index("Removing the Operator's user")]
+    for name in ("repos/tool/.codex/auth.json", "repos/tool/.claude/x/.credentials.json",
+                 ".claude/projects/.credentials.json"):
+        assert name in told  # what the copy lacks, before it is deleted
+    assert "deep/er/auth.json" not in told
     assert stat.S_IMODE(archive.stat().st_mode) == 0o600 and archive.stat().st_uid == os.getuid()
     assert stat.S_IMODE(archive.parent.stat().st_mode) == stat.S_IMODE(ready.data.stat().st_mode) & 0o700 == 0o700
     with tarfile.open(archive) as tar:
         assert tar.getmember("repos/tool/etc").issym()  # not followed
     assert not any(name.startswith("repos/tool/etc/") for name in held)
     reads = ran(box, AS_OPERATOR)
-    assert len(reads) == 3 and not any("tar" in call.split() for call in box.calls if not call.startswith(AS_OPERATOR))
+    assert len(reads) == 4 and not any("tar" in call.split() for call in box.calls if not call.startswith(AS_OPERATOR))
 
 
 def test_what_going_back_from_an_upgrade_kept_is_in_the_archive_too(ready):
@@ -529,6 +559,127 @@ def test_a_new_archive_leaves_an_earlier_one(ready):
     assert "sk-mine" in (ready.data / "settings-archive/.env").read_text()
     [aside] = ready.data.glob("settings-archive.earlier-*")
     assert (aside / ".env").read_text() == "EARLIER=1\n"
+
+
+def user_gone(paths) -> None:
+    write(etc(paths, "passwd"), "root:x:0:0::/root:/bin/sh\n")
+
+
+def test_folders_of_a_user_that_was_removed_by_hand_are_not_deleted_unseen(ready):
+    user_gone(ready)
+    before = tree(lib(ready))
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert tree(lib(ready)) == before and archives(ready) == []
+    asked, end = box.shown.split("Allow these commands?")
+    for said in (asked, end):
+        assert f"{lib(ready, USER)}" in said and f"{lib(ready, 'harness')}" in said and "no copy" in said
+    assert not ready.root.exists()
+
+
+def test_with_delete_they_go(ready):
+    user_gone(ready)
+    box = Computer(ready, ["y", "delete", "y"])
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+    assert "without a copy" in box.shown[:box.shown.index("type delete")]
+
+
+def test_a_cut_between_the_user_and_its_folders_is_told_apart(ready):
+    first = Computer(ready, results={"sudo rm -rf": Result(1, "", "cut")})
+    assert run(first) == 1 and USER not in etc(ready, "passwd").read_text()
+    [name] = State.load(ready).archived
+    assert (ready.data / "operator-archive" / name).exists()
+    box = Computer(ready, running=False)
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+    assert len(archives(ready)) == 1
+
+
+def test_an_archive_on_record_that_is_gone_does_not_count(ready):
+    assert run(Computer(ready, results={"sudo rm -rf": Result(1, "", "cut")})) == 1
+    archives(ready)[0].unlink()
+    before = tree(lib(ready))
+    assert run(Computer(ready, running=False)) == 0
+    assert tree(lib(ready)) == before
+
+
+def test_empty_folders_without_the_operators_home_are_not_measured(ready):
+    shutil.rmtree(lib(ready, USER))
+    shutil.rmtree(lib(ready, "harness"))
+    lib(ready, "harness").mkdir()
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert ran(box, f"{AS_OPERATOR}du", f"{AS_OPERATOR}tar") == []
+    assert_removed(ready)
+
+
+@pytest.mark.parametrize("disk", ["harness", "harness/repos", USER])
+def test_a_disk_of_its_own_is_emptied_and_stays(ready, monkeypatch, disk):
+    place = lib(ready, disk)
+    write(place / "on-the-disk", "x")
+    write(place / "lost+found/part", "only root reads it").parent.chmod(0)
+    monkeypatch.setattr(uninstall, "_mounts", lambda: [Path("/"), place])
+    box = Computer(ready)
+    box.disks = [place]
+    assert run(box) == 0, box.shown
+    assert place.is_dir() and list(place.iterdir()) == []
+    assert disk == USER or not lib(ready, USER).exists()
+    assert not lib(ready, "harness/operator").exists() and str(place) in box.shown.split("Allow these commands?")[1]
+    assert not ready.root.exists() and State.load(ready).agents == []
+
+
+def test_something_mounted_among_the_files_stops_it(ready, tmp_path, monkeypatch):
+    place = lib(ready, "harness/repos/tool/photos")
+    monkeypatch.setattr(uninstall, "_mounts", lambda: [Path("/"), place])
+    before = everything(tmp_path)
+    box = Computer(ready)
+    assert run(box) == 1
+    assert everything(tmp_path) == before and str(place) in box.shown and ran(box, "sudo", "systemctl") == []
+
+
+def test_mounts_are_read_with_their_odd_names(tmp_path, monkeypatch):
+    table = write(tmp_path / "mountinfo", "22 1 8:1 / / rw - ext4 /dev/a rw\n"
+                  "23 22 8:2 / /var/lib/with\\040space rw - ext4 /dev/b rw\n")
+    monkeypatch.setattr(uninstall, "MOUNTS", table)
+    assert uninstall._mounts() == [Path("/"), Path("/var/lib/with space")]
+
+
+def test_deleting_by_hand_is_not_advised_before_the_settings_are_saved(ready):
+    ready.command.unlink()  # so `teamai uninstall` cannot be what it says
+    box = Computer(ready, results={"systemctl --user disable": Result(1, "", "no bus")})
+    assert run(box) == 1
+    assert "sudo rm -rf -- " + str(ready.root) not in box.shown and service.COMMAND in box.shown
+
+
+@pytest.mark.parametrize("url, revoked", [("http://127.0.0.1:7390", True), ("http://localhost:7390", True),
+                                          ("https://other.example", False)])
+def test_a_token_that_the_record_does_not_know_is_revoked_too(more, url, revoked):
+    """As after an uninstall that kept the data and a new install."""
+    paths, program = more
+    record(paths, voice="")
+    (paths.app / ".env").write_text(f"HARNESS_VOICE_SERVICE_URL='{url}'\nHARNESS_VOICE_SERVICE_TOKEN='t'\n")
+    box = Computer(paths, ["y", "delete", "y"])
+    assert run(box) == 0
+    assert (f"{program} token revoke teamai" in box.calls) == revoked
+
+
+@pytest.mark.parametrize("url, voice_is", [("http://127.0.0.1:7390", "local"), ("https://other.example", "remote")])
+def test_a_new_install_records_the_voice_that_the_kept_settings_have(ready, url, voice_is):
+    from app.installer import voice
+    record(ready, voice="")
+    (ready.app / ".env").write_text(f"HARNESS_VOICE_SERVICE_URL='{url}'\nHARNESS_VOICE_SERVICE_TOKEN='t'\n")
+    ctx = Ctx(Computer(ready, ()), ready, State.load(ready))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(voice, "_health", lambda address: ({}, ""))
+        assert voice.done(ctx)
+    assert ctx.state.voice == voice_is
+
+
+def test_reading_an_archive_does_not_keep_its_entries(tmp_path):
+    make(tmp_path / "a.tar", *[(f"repos/r/{n}", {}, "") for n in range(300)])
+    with tarfile.open(tmp_path / "a.tar") as tar:
+        assert sum(1 for _ in uninstall.entries(tar)) == 300 and len(tar.members) <= 1
 
 
 def test_a_failure_once_the_command_is_gone_says_how_to_finish(ready):
@@ -733,39 +884,200 @@ def test_the_operator_gets_its_files_back(gone):
     assert (memory / "MEMORY.md").stat().st_mode & 0o060 == 0o060  # the Operator can go on writing it
     assert "sign in" in box.shown and archives(gone) == [] and len(archives(gone, "*.tar.restored")) == 1
     # As the Operator, and in the folder that is the person's as the person with the Operator's group.
-    tars = [call for call in box.calls if " tar " in call]
-    assert [call.split(" tar ")[0] for call in tars] == [
-        f"sudo -u {USER} -H", f"sudo -u {USER} -H", f"sudo sudo -u {service.account()} -g {USER}"]
-    assert all("--file=-" in call for call in tars)
+    assert [call.split(" /usr/bin/python3 ")[0] for call in box.calls] == [
+        *[f"sudo -u {USER} -H"] * 3, f"sudo sudo -u {service.account()} -g {USER}"]
+    assert not list(lib(gone).rglob(".teamai-restore-*"))
     restore(gone, Computer(gone, []))  # nothing is left to do
 
 
-def test_what_is_there_already_is_not_overwritten(gone):
+def test_what_is_there_already_stays_whole_and_the_rest_is_named(gone):
     new_operator(gone)
     write(lib(gone, "harness/repos/tool/main.py"), "newer")
-    restore(gone, Computer(gone, ["y"]))
-    assert lib(gone, "harness/repos/tool/main.py").read_text() == "newer"
-    assert lib(gone, "harness/repos/tool/auth.json").exists()
-
-
-def test_several_archives_give_the_newest_of_each_file(gone):
-    [newest] = archives(gone)
-    older = newest.with_name("20200101-000000.tar")
-    with tarfile.open(older, "w") as tar:
-        for name, text in {"repos/tool/main.py": b"old", "repos/lost/only.py": b"only here"}.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(text)
-            tar.addfile(info, io.BytesIO(text))
-    new_operator(gone)
+    write(lib(gone, f"{USER}/.claude/projects/-opt/two.jsonl"), "newer talk")
+    write(lib(gone, f"{USER}/.codex/sessions/2026/three.jsonl"), "newer talk")
     box = Computer(gone, ["y"])
     restore(gone, box)
-    assert lib(gone, "harness/repos/tool/main.py").read_text() == "code"
+    assert [p.name for p in lib(gone, "harness/repos/tool").iterdir()] == ["main.py"]
+    assert lib(gone, "harness/repos/tool/main.py").read_text() == "newer"
+    assert [p.name for p in lib(gone, f"{USER}/.claude/projects/-opt").iterdir()] == ["two.jsonl"]
+    assert lib(gone, f"{USER}/.codex/sessions/2026/two.jsonl").exists()  # a session is a file of its own
+    assert lib(gone, "harness/operator/flow/memory/MEMORY.md").exists()
+    [archive] = archives(gone, "*.tar.restored")
+    assert "repos/tool" in box.shown and "projects/-opt" in box.shown and str(archive) in box.shown
+
+
+def git(repo, *argv) -> str:
+    return subprocess.run(["git", "-C", repo, "-c", "user.name=x", "-c", "user.email=x@example.com", *argv],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_repo_never_goes_back_to_an_older_commit(ready):
+    """Git deletes the file of a branch when it packs it. One from an older copy would win."""
+    repo = lib(ready, "harness/repos/tool")
+    git(repo, "init", "-qb", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "one")
+    assert (repo / ".git/refs/heads/main").exists()
+    assert run(Computer(ready, results={"sudo rm -f": Result(1, "", "no")})) == 1  # and is not tried again
+    git(repo, "commit", "-q", "--allow-empty", "-m", "two")
+    git(repo, "pack-refs", "--all")
+    (repo / "auth.json").unlink()
+    newest = git(repo, "rev-parse", "main")
+    assert run(Computer(ready, running=False)) == 0
+    [_] = archives(ready)
+    assert len(archives(ready, "*.superseded")) == 1
+    new_operator(ready)
+    restore(ready, Computer(ready, ["y"]))
+    assert git(repo, "rev-parse", "main") == newest and not (repo / "auth.json").exists()
+    assert not (repo / ".git/refs/heads/main").exists()
+
+
+@pytest.mark.parametrize("way", ["install", "setup"])
+def test_the_archive_of_an_uninstall_that_was_given_up_is_never_restored(ready, monkeypatch, way):
+    assert run(Computer(ready, results={"sudo userdel": Result(8, "", "busy")})) == 1
+    assert len(archives(ready)) == 1 and State.load(ready).setup_pending  # its sudo rule is gone
+    (lib(ready, "harness/repos/tool/main.py")).write_text("newer")
+    shutil.rmtree(lib(ready, "harness/operator/flow"))
+    if way == "install":
+        assert run(Computer(ready, answers=()), "install") == 0
+    else:
+        record(ready, agents=["claude"])  # Codex would be looked up
+        monkeypatch.setattr(subscription, "_run_setup", lambda sys, script: None)
+        subscription.operator_setup(Computer(ready, []), ready, State.load(ready))
+    assert archives(ready) == [] and len(archives(ready, "*.superseded")) == 1
+    assert State.load(ready).archived == [] and not lib(ready, "harness/operator/flow").exists()
+
+
+def make(archive: Path, *members) -> None:
+    """(name, what is different, text)"""
+    with tarfile.open(archive, "w") as tar:
+        for name, values, text in members:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(text), 0o644
+            for key, value in values.items():
+                setattr(info, key, value)
+            tar.addfile(info, io.BytesIO(text.encode()))
+
+
+FOLDER = {"type": tarfile.DIRTYPE, "mode": 0o755}
+
+
+def test_a_clone_that_shares_files_with_another_repo_is_whole_without_it(ready):
+    """`git clone` of a repo on the same disk makes hard links."""
+    one = write(lib(ready, "harness/repos/a/objects/1"), "shared")
+    (lib(ready, "harness/repos/b")).mkdir()
+    os.link(one, lib(ready, "harness/repos/b/1"))
+    assert run(Computer(ready)) == 0
+    new_operator(ready)
+    write(lib(ready, "harness/repos/a/new"), "newer")
+    restore(ready, Computer(ready, ["y"]))
+    assert lib(ready, "harness/repos/b/1").read_text() == "shared"
+
+
+def test_a_unit_that_would_lack_a_shared_file_is_not_put_back(gone):
+    make(archives(gone)[0], ("repos/a/1", {}, "shared"), ("repos/b/2", {}, "own"),
+         ("repos/b/1", {"type": tarfile.LNKTYPE, "linkname": "repos/a/1"}, ""))
+    new_operator(gone)
+    write(lib(gone, "harness/repos/a/new"), "newer")
+    box = Computer(gone, ["y"])
+    restore(gone, box)
+    assert not lib(gone, "harness/repos/b").exists() and "repos/b" in box.shown
+
+
+def test_links_among_the_persons_files_stay_inside(gone):
+    link = {"type": tarfile.SYMTYPE}
+    make(archives(gone)[0], ("operator/flow/a/in", {**link, "linkname": "../b"}, ""),
+         ("operator/flow/a/out", {**link, "linkname": "../../x"}, ""),
+         ("operator/flow/a/abs", {**link, "linkname": "/etc"}, ""),
+         ("operator/flow/a/round", {**link, "linkname": "in/../../x"}, ""),
+         ("operator/top", {**link, "linkname": "flow"}, ""), ("repos/r/abs", {**link, "linkname": "/etc"}, ""))
+    new_operator(gone)
+    restore(gone, Computer(gone, ["y"]))
+    assert [p.name for p in lib(gone, "harness/operator/flow/a").iterdir()] == ["in"]
+    assert lib(gone, "harness/repos/r/abs").is_symlink()
+
+
+def test_several_archives_give_the_newest_of_each_whole(gone):
+    [newest] = archives(gone)
+    make(newest.with_name("20200101-000000.tar"), ("repos/tool/lost.py", {}, "old"),
+         ("repos/lost/only.py", {}, "only here"))
+    new_operator(gone)
+    restore(gone, Computer(gone, ["y", "y"]))
+    assert not lib(gone, "harness/repos/tool/lost.py").exists()
     assert lib(gone, "harness/repos/lost/only.py").read_text() == "only here"
     assert archives(gone) == []
 
 
+def test_no_restored_file_keeps_extra_rights(gone, tmp_path):
+    [archive] = archives(gone)
+    write(tmp_path / "outside", "not to be linked")
+    trees = ("operator/flow", "repos/tool", ".claude/projects/-opt", ".codex/sessions/2026")
+    make(archive, *[member for tree in trees for member in [
+        (tree, {**FOLDER, "mode": 0o7777}, ""), (f"{tree}/shell", {"mode": 0o4755}, "x"),
+        (f"{tree}/group", {"mode": 0o2755}, "x"), (f"{tree}/both", {"mode": 0o6755}, "x"),
+        (f"{tree}/pipe", {"type": tarfile.FIFOTYPE}, ""), (f"{tree}/disk", {"type": tarfile.BLKTYPE}, ""),
+        (f"{tree}/terminal", {"type": tarfile.CHRTYPE}, ""),
+        (f"{tree}/same", {"type": tarfile.LNKTYPE, "linkname": f"{tree}/shell"}, ""),
+        (f"{tree}/out", {"type": tarfile.LNKTYPE, "linkname": str(tmp_path / "outside")}, ""),
+        (f"{tree}/up", {"type": tarfile.LNKTYPE, "linkname": f"{tree}/../../../../../../outside"}, "")]])
+    new_operator(gone)
+    box = Computer(gone, ["y"])
+    restore(gone, box)
+    for tree in trees:
+        folder = lib(gone, f"harness/{tree}" if tree[0] != "." else f"{USER}/{tree}")
+        assert sorted(p.name for p in folder.iterdir()) == ["both", "group", "same", "shell"]
+        for file in folder.iterdir():
+            assert stat.S_IMODE(file.stat().st_mode) == 0o755
+        assert bool(folder.stat().st_mode & stat.S_ISGID) == tree.startswith("operator")
+        assert not folder.stat().st_mode & (stat.S_ISUID | stat.S_ISVTX)
+        assert f"{tree}/pipe" in box.shown and f"{tree}/out" in box.shown
+
+
+@pytest.mark.parametrize("members", [
+    [("operator/flow/d", {"type": tarfile.SYMTYPE, "linkname": "{out}"}, ""), ("operator/flow/d/keys", {}, "evil")],
+    [("operator/flow/d", {"type": tarfile.SYMTYPE, "linkname": "{out}"}, ""),
+     ("operator/flow/d/keys", {"type": tarfile.SYMTYPE, "linkname": "x"}, "")],
+    [("operator/flow/keys", {"type": tarfile.SYMTYPE, "linkname": "{out}/keys"}, ""),
+     ("operator/flow/keys", {}, "evil")],
+    [("repos/r/d", {"type": tarfile.SYMTYPE, "linkname": "{out}"}, ""), ("repos/r/d/keys", {}, "evil")],
+    [("repos/r/keys", {"type": tarfile.SYMTYPE, "linkname": "{out}/keys"}, ""), ("repos/r/keys", {}, "evil")],
+    [("repos/r", {"type": tarfile.SYMTYPE, "linkname": "{out}"}, ""), ("repos/r/keys", {}, "evil")],
+    [("operator/../../../../../out/keys", {}, "evil")], [("operator/../../out/keys", {}, "evil")],
+    [("operator/flow", {"type": tarfile.SYMTYPE, "linkname": "{out}"}, ""), ("operator/flow/keys", {}, "evil")]])
+def test_an_altered_archive_writes_nothing_outside(gone, tmp_path, members):
+    out = tmp_path / "out"
+    out.mkdir()
+    make(archives(gone)[0], ("operator", FOLDER, ""), *[
+        (name, {k: v.format(out=out) if k == "linkname" else v for k, v in values.items()}, text)
+        for name, values, text in members])
+    new_operator(gone)
+    restore(gone, Computer(gone, ["y"]))
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("planted", ["harness/operator/flow", "harness/operator", "harness/repos",
+                                     f"{USER}/.claude", f"{USER}/.codex/sessions", f"{USER}/.codex/sessions/2026"])
+def test_a_link_at_the_destination_is_not_followed(gone, tmp_path, planted):
+    out = tmp_path / "out"
+    out.mkdir()
+    new_operator(gone)
+    link = lib(gone, planted)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_dir():
+        link.rmdir()
+    link.symlink_to(out)
+    restore(gone, Computer(gone, ["y"]))
+    assert list(out.iterdir()) == [] and link.is_symlink()
+
+
+def test_a_restore_that_was_cut_off_leaves_nothing_behind(gone):
+    new_operator(gone)
+    left = write(lib(gone, "harness/repos/.teamai-restore-abc/tool/main.py"), "half")
+    restore(gone, Computer(gone, ["y"]))
+    assert not left.parent.parent.exists() and lib(gone, "harness/repos/tool/main.py").read_text() == "code"
+
+
 @pytest.mark.parametrize("answers, results", [
-    ([""], {}), (["y"], {f"{AS_OPERATOR}tar": Result(2, "", "no space")})])
+    ([""], {}), (["y"], {f"{AS_OPERATOR}/usr/bin/python3": Result(1, "", "no space")})])
 def test_files_that_are_not_given_back_stay_for_the_next_time(gone, answers, results):
     new_operator(gone)
     box = Computer(gone, answers, results=results)

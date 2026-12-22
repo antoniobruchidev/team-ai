@@ -89,6 +89,7 @@ def _install(ctx: Ctx) -> int:
         return 0
     version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, False
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
+    uninstall.given_up(ctx.paths, ctx.state)
     left_out = False
     for step in STEPS:
         if step.needs_phone and not _uses_phone(ctx):

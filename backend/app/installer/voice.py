@@ -61,9 +61,24 @@ def done(ctx: "Ctx") -> bool:
     address = env_get(ctx.paths.app / ".env", URL)
     if not address:
         return SKIPPED in ctx.state.skipped
+    if not ctx.state.voice:  # the settings came back from before an uninstall, the record did not
+        ctx.state.voice = "local" if _is_here(address) else "remote"
+        ctx.state.save()
     if _health(address)[0] is None:
         ctx.sys.say(f"The voice service at {address} does not answer now, so voice does not work until it does.")
     return True
+
+
+def _is_here(address: str) -> bool:
+    try:
+        return urlsplit(address).hostname in ("127.0.0.1", "localhost", "::1")
+    except ValueError:
+        return False
+
+
+def has_token_here(settings: Path) -> bool:
+    """Whether this .env has a token of a service on this computer."""
+    return _is_here(env_get(settings, URL) or "") and bool(env_get(settings, TOKEN))
 
 
 def _configured(paths: Paths) -> bool:

@@ -275,7 +275,11 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     """Makes or updates the Operator's user with what `state` says, and asks only for the sudo command.
     Codex is downloaded when the Operator does not have this release's version; finding that out asks
     for the look-ups, unless they were allowed already. state.setup_pending stays until it succeeded."""
+    from . import cli, uninstall  # they load this module themselves
     state.setup_pending = True
+    state.save()
+    uninstall.given_up(paths, state)
+    state.archived = []  # from here on, the Operator's user is there again
     state.save()
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
               "--repo", str(paths.app)]
@@ -292,7 +296,6 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
         _run_setup(sys, script)
     state.claude_copied = copies or state.claude_copied
     if (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
-        from . import cli, uninstall  # they load this module themselves
         uninstall.restore_operator(cli.Ctx(sys, paths, state))
     state.setup_pending = False
     state.save()

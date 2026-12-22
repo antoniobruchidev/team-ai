@@ -2,16 +2,18 @@
 
 Everything that needs root is one list of commands, shown and allowed before the first change. The
 Operator's user runs what an AI writes, so what it owns may hold any name and any link: it is read as
-that user, never as root, into a tar file that is not unpacked until a new Operator's user does so.
+that user, never as root, into a tar file that only unpack.py unpacks, for a new Operator's user.
 
 Each part can be repeated, so a run that was cut off is finished by the next. The program deletes its
 own folder: everything is loaded before that, and the folder gets another name first, so that whatever
 is left of it is never taken for an installed TeamAI."""
+import json
 import os
 import re
 import stat
 import tarfile
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +22,7 @@ from . import phone, service, subscription, upgrade, voice, vpn
 from .state import Paths, State
 from .subscription import USER
 from .system import Declined, StepFailed, System
+from .unpack import entries
 
 if TYPE_CHECKING:
     from .cli import Ctx
@@ -28,7 +31,10 @@ ARCHIVE, SETTINGS = "operator-archive", "settings-archive"  # in the data folder
 WAIT_S = 10.0  # for the Operator's processes to end
 _ANYWHERE = "/"  # a working folder that the Operator's user can enter
 _TALKS = (".claude/projects", ".codex/sessions")  # in the Operator's home
-_LOGINS = (".credentials.json", ".codex/auth.json", ".codex/*/auth.json", ".claude/auth.json", ".claude/*/auth.json")
+# Codex keeps its sign-in in one place, Claude Code's may be anywhere in its folder. For tar and find.
+_LOGINS = (".codex/auth.json", ".claude/.credentials.json", ".claude/*/.credentials.json")
+MOUNTS = Path("/proc/self/mountinfo")
+_UNPACK = str(Path(__file__).with_name("unpack.py"))
 _FORGET = "The Operator's repos, files and conversations"
 
 # Run as the Operator's user, with its home and /var/lib/harness. It opens its own files to itself, so
@@ -54,6 +60,9 @@ class _Plan:
     operator: bool = False  # the installer made its user
     user: bool = False  # which is still there
     folders: list[Path] = field(default_factory=list)  # the Operator's
+    disks: list[Path] = field(default_factory=list)  # those of them that are mounted on their own
+    unsaved: bool = False  # the folders are there, but no user that could copy them, and no copy
+    leaving: bool = False  # only the program is left to remove
     serve: bool | None = False  # None: Tailscale does not say
     command: bool = False
     data: list[tuple[Path, str]] = field(default_factory=list)  # what is kept, and what it holds
@@ -80,6 +89,12 @@ def _listed(file: str, name: str) -> bool:
     """Whether the computer has that user (passwd) or group (group)."""
     lines = _system(f"/etc/{file}").read_text(encoding="utf-8", errors="replace").splitlines()
     return any(line.startswith(f"{name}:") for line in lines)
+
+
+def _mounts() -> list[Path]:
+    """Where something is mounted. The file writes odd characters as octal numbers."""
+    lines = MOUNTS.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    return [Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split(" ")[4])) for line in lines]
 
 
 def problem_with(path: Path) -> str:
@@ -120,7 +135,12 @@ def uninstall(ctx: "Ctx") -> None:
         _remove(ctx, plan)
     except (StepFailed, OSError, KeyboardInterrupt) as error:
         problem = "Stopped." if isinstance(error, KeyboardInterrupt) else error
-        again = "teamai uninstall" if paths.app.exists() and paths.command.exists() else _by_hand(paths, plan)
+        if paths.app.exists() and paths.command.exists():
+            again = "teamai uninstall"
+        elif plan.leaving:
+            again = _by_hand(paths, plan)
+        else:  # what is there may be needed still
+            again = f"{service.COMMAND}\nand then:\n  teamai uninstall"
         raise StepFailed(f"{problem}\nTeamAI is not completely removed. To go on, run:\n  {again}") from error
 
 
@@ -137,6 +157,13 @@ def _look(ctx: "Ctx") -> _Plan:
         plan.user, plan.folders = _listed("passwd", USER), folders
         if odd := [name for name in _harness_holds() if not re.fullmatch(r"[\w.][\w.-]*", name)]:
             raise StepFailed(f"{_harness()} holds {odd[0]!r}, which TeamAI did not make. Nothing was changed.")
+        plan.disks = [place for place in _mounts() if any(place.is_relative_to(folder) for folder in folders)]
+        ours = (_home(), _harness(), *(_harness() / name for name in ("repos", "operator")))
+        if other := [place for place in plan.disks if place not in ours]:
+            raise StepFailed(f"Something is mounted at {other[0]}, among the Operator's files, which would be deleted. "
+                             "Unmount it and try again. Nothing was changed.")
+        plan.unsaved = (not plan.user and any(map(_holds_something, folders))
+                        and not any(file.exists() for file in _on_record(paths, state)))
     if state.serve_port is not None:
         try:
             plan.serve = vpn.still_ours(sys, state.serve_port)
@@ -149,7 +176,18 @@ def _look(ctx: "Ctx") -> _Plan:
 
 
 def _harness_holds() -> list[str]:
-    return sorted(os.listdir(_harness())) if _harness().is_dir() else []
+    return sorted({*os.listdir(_harness())} - {"lost+found"}) if _harness().is_dir() else []
+
+
+def _holds_something(folder: Path) -> bool:
+    try:
+        return bool(os.listdir(folder))
+    except PermissionError:
+        return True
+
+
+def _on_record(paths: Paths, state: State) -> list[Path]:
+    return [paths.data / ARCHIVE / name for name in state.archived if re.fullmatch(r"[\d-]+\.tar", name)]
 
 
 def _data(paths: Paths) -> list[tuple[Path, str]]:
@@ -180,13 +218,18 @@ def _show(ctx: "Ctx", plan: _Plan) -> None:
         goes.append(f"the command, {paths.command}")
     if plan.operator:
         goes += [f"the Operator's user and group, {USER}, with its Claude and Codex sign-ins",
-                 f"its folders, {_home()} and {_harness()}", f"its sudo rule, {_sudoers()}"]
+                 f"its sudo rule, {_sudoers()}"]
+        if not plan.unsaved:
+            goes.append(f"its folders, {_home()} and {_harness()}")
     goes += [f"a permission for the sandbox, {file}" for file in service.added_files(state)]
     if plan.serve:
         goes.append(f"TeamAI's address in your Tailscale network, on port {state.serve_port}")
     lines = ["This removes:", *(f"  {what}" for what in goes)]
     if plan.user:
         lines.append(f"{_FORGET} are first copied into {paths.data / ARCHIVE}, without the sign-ins.")
+    if plan.unsaved:
+        lines.append(_not_copied(plan))
+    lines += [f"{place} is a disk of its own, so it is emptied and stays." for place in plan.disks if not plan.unsaved]
     lines += ["", "This stays, and an install later uses it again. It holds passwords, keys and tokens:",
               *(f"  {path} ({_amount(path)}): {what}" for path, what in plan.data),
               "", "This is left alone: Tailscale, Claude Code, Codex, transcribe with its model and settings, uv, and "
@@ -204,6 +247,12 @@ def _show(ctx: "Ctx", plan: _Plan) -> None:
     sys.say("\n".join(lines))
 
 
+def _not_copied(plan: _Plan) -> str:
+    return (f"The user {USER} is gone already, and there is no copy of its files. So its folders stay: "
+            f"{' and '.join(map(str, plan.folders))}. They become yours. Move them away before you install TeamAI "
+            "again.")
+
+
 def _serve_by_hand(port: int) -> str:
     return (f"Tailscale may still serve TeamAI's address on port {port}. To see it, run: tailscale serve status\n"
             f"To remove it, run: {' '.join(vpn.off_command(port))}")
@@ -211,7 +260,7 @@ def _serve_by_hand(port: int) -> str:
 
 def _ask_to_delete(sys: System, plan: _Plan) -> bool:
     question = "Your data stays. To delete all that was listed as staying too, for good"
-    if plan.user:
+    if plan.user or plan.unsaved:
         question += f", and {_FORGET[0].lower()}{_FORGET[1:]} without a copy"
     return sys.ask(f"{question}, type delete. To keep it, press Enter:") == "delete"
 
@@ -249,14 +298,24 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
         if _system("/usr/bin/crontab").exists():
             commands["timers"] = ["sudo", "crontab", "-u", USER, "-r"]
         commands["stop"] = ["sudo", "pkill", "-KILL", "-u", USER]
-        if plan.folders and not plan.delete:
-            talks = [str(_home() / name) for name in _TALKS] if _home() in plan.folders else []
-            holds = _harness_holds()
-            commands["measure"] = _as_operator("du", "--summarize", "--total", "--block-size=1", "--",
+        talks = [str(_home() / name) for name in _TALKS] if _home() in plan.folders else []
+        holds = _harness_holds() if _harness() in plan.folders else []
+        if (talks or holds) and not plan.delete:
+            commands["measure"] = _as_operator("du", "--summarize", "--total", "--count-links", "--block-size=1", "--",
                                                *([harness] if holds else []), *talks)
+            # A disk has a folder that only root can read.
+            closed = [place / "lost+found" for place in plan.disks if (place / "lost+found").exists()]
             commands["prepare"] = _as_operator("sh", "-c", _PREPARE, "sh", home, harness)
+            places = " -o ".join(f"-path */{name}" for name in _LOGINS).split(" ")
+            commands["logins"] = _as_operator(
+                "find", *(f"{harness}/{name}" for name in holds), *talks,
+                *(word for place in closed for word in ("-path", str(place), "-prune", "-o")),
+                "(", *places, ")", "-print0")
+            # Each hard link as a file: so every repo is whole without the others.
             commands["archive"] = _as_operator(
-                "tar", "--create", "--file=-", *(f"--exclude={name}" for name in _LOGINS),
+                "tar", "--create", "--file=-", "--hard-dereference", *(f"--exclude={name}" for name in _LOGINS),
+                *(["--anchored"] if closed else []),
+                *(f"--exclude={place.relative_to(_harness())}" for place in closed if place.is_relative_to(harness)),
                 *(["--directory", harness, *holds] if holds else []),
                 *(["--directory", home, *_TALKS] if talks else []))
         if not plan.delete:
@@ -268,13 +327,30 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
             commands["user"] = ["sudo", "userdel", USER]
         if _listed("group", USER):
             commands["group"] = ["sudo", "groupdel", USER]
-        if plan.folders:
-            commands["folders"] = ["sudo", "rm", "-rf", "--one-file-system", "--", *map(str, plan.folders)]
+        commands |= _folder_commands(plan)
     if plan.serve:
         commands["serve"] = vpn.off_command(ctx.state.serve_port)
     if plan.command:
         commands["command"] = ["sudo", "rm", "-f", "--", str(paths.command)]
     commands["root"] = ["sudo", "rmdir", "--", str(paths.root)]
+    return commands
+
+
+def _folder_commands(plan: _Plan) -> dict[str, list[str]]:
+    """A disk cannot be removed, so what it holds is. find goes through no link either."""
+    commands, stay = {}, plan.folders
+    if plan.delete or not plan.unsaved:
+        stay = [folder for folder in plan.folders if any(disk.is_relative_to(folder) for disk in plan.disks)]
+        if whole := [str(folder) for folder in plan.folders if folder not in stay]:
+            commands["folders"] = ["sudo", "rm", "-rf", "--one-file-system", "--", *whole]
+        for place in sorted({*stay, *plan.disks}, reverse=True):
+            below = [disk for disk in plan.disks if disk != place and disk.is_relative_to(place)]
+            commands[f"empty {place}"] = ["sudo", "find", str(place), "-xdev", "-mindepth", "1",
+                                          *(word for disk in below for word in ("!", "-path", str(disk))), "-delete"]
+    if stay:  # a later user could get the numbers of the one that goes
+        commands["adopt"] = ["sudo", "find", *map(str, [*stay, *(d for d in plan.disks if d not in stay)]), "-xdev",
+                             "(", "-nouser", "-o", "-nogroup", ")", "-execdir", "chown", "-h", "--",
+                             f"{os.getuid()}:{os.getgid()}", "{}", "+"]
     return commands
 
 
@@ -329,6 +405,7 @@ def _remove(ctx: "Ctx", plan: _Plan) -> None:
     by_hand = _stop_serving(ctx, plan)
     if plan.delete:
         by_hand += _delete_data(ctx, plan)
+    by_hand += _left_folders(plan)
     _remove_program(ctx, plan)
     if plan.delete:
         _delete_last(ctx, plan, by_hand)
@@ -340,6 +417,12 @@ def _remove(ctx: "Ctx", plan: _Plan) -> None:
               if unrestored(paths) else []),
             "To use it all again, install TeamAI with the same command as before; it asks you to sign the Operator in "
             f"again:\n  {service.COMMAND}"]))
+
+
+def _left_folders(plan: _Plan) -> list[str]:
+    if plan.unsaved and not plan.delete:
+        return [_not_copied(plan)]
+    return [f"{place} is a disk of its own. It was emptied and is still there." for place in plan.disks]
 
 
 def _save_settings(ctx: "Ctx") -> None:
@@ -377,13 +460,20 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
         if "own" in plan.commands and sys.run_approved(plan.commands["own"], timeout=None, cwd=_ANYWHERE).code:
             sys.say("Not every file in your folders could be checked. Some may still belong to "
                     f"{USER}, which goes now.")
+    state.setup_pending = True  # whoever goes on with this Operator has to set it up again
+    state.save()
     sys.say("Removing the Operator's user.")
     _run(sys, plan, "rule", "The Operator's sudo rule could not be removed")
     _run(sys, plan, "user", "The Operator's user could not be removed")
     if _listed("group", USER):  # userdel may have taken it along
         _run(sys, plan, "group", "The Operator's group could not be removed")
-    _run(sys, plan, "folders", "The Operator's folders could not be removed")
+    for name in plan.commands:
+        if name == "folders" or name.startswith("empty "):
+            _run(sys, plan, name, "The Operator's folders could not be removed")
+    if "adopt" in plan.commands and sys.run_approved(plan.commands["adopt"], timeout=None, cwd=_ANYWHERE).code:
+        sys.say("Not every file that stays in the Operator's folders could be made yours.")
     state.agents, state.setup_pending, state.owner_reads_home, state.claude_copied = [], False, False, ""
+    state.archived = []
     state.save()
 
 
@@ -416,8 +506,9 @@ def _check_space(sys: System, paths: Paths, plan: _Plan) -> None:
 
 
 def _archive(ctx: "Ctx", plan: _Plan) -> None:
-    """The file has its name, without .partial, when all of it is on the disk."""
-    sys, folder = ctx.sys, ctx.paths.data / ARCHIVE
+    """The file has its name, without .partial, when all of it is on the disk. It is on record before, so
+    that it is known as this uninstall's whenever that stops."""
+    sys, state, folder = ctx.sys, ctx.state, ctx.paths.data / ARCHIVE
     if folder.is_symlink():
         raise StepFailed(f"{folder} is a link, so the Operator's files are not copied there.")
     sys.say(f"Copying the Operator's repos, files and conversations into {folder}.")
@@ -426,6 +517,7 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
         cut_short.unlink()
     _open_to_operator()
     _run(sys, plan, "prepare", "The Operator's files could not be read, so they are not deleted")
+    _name_logins(sys, plan)
     archive = _free_name(folder, "", ".tar")
     partial = archive.with_name(f"{archive.name}.partial")
     try:
@@ -435,10 +527,49 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
         problem = _why(done) if done.code else _incomplete(partial, plan)
         if problem:
             raise StepFailed(f"The Operator's files could not be copied, so they are not deleted: {problem}")
+        state.archived.append(archive.name)
+        state.save()
         os.rename(partial, archive)
         upgrade.sync_folder(folder)
     finally:
         partial.unlink(missing_ok=True)
+    _supersede(file for file in _on_record(ctx.paths, state) if file != archive)
+    state.archived = [archive.name]
+    state.save()
+
+
+def _supersede(archives: Iterable[Path]) -> None:
+    """The Operator worked on after them, so they are never put back. They are kept."""
+    for archive in archives:
+        if archive.exists():
+            os.rename(archive, archive.with_name(f"{archive.name}.superseded"))
+
+
+def given_up(paths: Paths, state: State) -> None:
+    """For an install or a setup that goes on where an uninstall stopped, with the Operator's user that is
+    still there."""
+    if state.archived and _listed("passwd", USER):
+        _supersede(_on_record(paths, state))
+        state.archived = []
+        state.save()
+
+
+def _name_logins(sys: System, plan: _Plan) -> None:
+    done = sys.run_approved(plan.commands["logins"], timeout=None, cwd=_ANYWHERE)
+    if done.code:
+        raise StepFailed(f"The Operator's files could not all be read, so they are not deleted: {_why(done)}")
+    if names := [_printable(name) for name in done.out.split("\0") if name]:
+        sys.say("\n  ".join(["These are sign-ins, so they are not in the copy and go with the Operator's user:",
+                             *names]))
+
+
+def _printable(name: str) -> str:
+    return name if name.isprintable() else ascii(name)
+
+
+def _is_login(name: str) -> bool:
+    *folders, last = name.split("/")
+    return last == "auth.json" and folders[-1:] == [".codex"] or last == ".credentials.json" and ".claude" in folders
 
 
 def _open_to_operator() -> None:
@@ -469,10 +600,9 @@ def _incomplete(archive: Path, plan: _Plan) -> str:
     wanted = {*(_harness_holds() if _harness() in plan.folders else []), *(_TALKS if _home() in plan.folders else [])}
     try:
         with tarfile.open(archive, "r:") as tar:
-            for member in tar:
+            for member in entries(tar):
                 wanted.discard(member.name)
-                parts = member.name.split("/")
-                if parts[-1] == ".credentials.json" or parts[-1] == "auth.json" and {".codex", ".claude"} & set(parts):
+                if _is_login(member.name):
                     return "a sign-in is among them"
     except (tarfile.TarError, OSError, ValueError) as error:
         return f"the copy cannot be read: {error}"
@@ -493,7 +623,8 @@ def _stop_serving(ctx: "Ctx", plan: _Plan) -> list[str]:
 def _delete_data(ctx: "Ctx", plan: _Plan) -> list[str]:
     """All but the record's folder and the log, which are needed to the end. Returns what is left."""
     sys, paths, left = ctx.sys, ctx.paths, []
-    if ctx.state.voice == "local":
+    settings = (paths.app / ".env", paths.data / SETTINGS / ".env")
+    if ctx.state.voice == "local" or any(map(voice.has_token_here, settings)):
         if not voice.revoke_token(sys):
             left.append("transcribe may still have a token for TeamAI. To remove it, run: "
                         "transcribe token revoke teamai")
@@ -532,7 +663,7 @@ def _by_hand(paths: Paths, plan: _Plan) -> str:
 
 def _remove_program(ctx: "Ctx", plan: _Plan) -> None:
     """Nothing may be imported from here on."""
-    sys, paths = ctx.sys, ctx.paths
+    sys, paths, plan.leaving = ctx.sys, ctx.paths, True
     sys.say("Removing the program. If this is cut off and the command `teamai` is gone, finish with:\n"
             f"  {_by_hand(paths, plan)}")
     phone.delete_left_pages()
@@ -584,17 +715,19 @@ def unrestored(paths: Paths) -> list[Path]:
 
 
 def restore_operator(ctx: "Ctx") -> None:
-    """Gives a new Operator's user what the earlier one had. A file that is there already stays, so the
-    newest archive goes first. What cannot be put back is told: the Operator works without it."""
+    """Gives a new Operator's user what the earlier one had. A repo, a work folder or a conversation that is
+    there already stays as it is, so the newest archive goes first. What cannot be put back is told: the
+    Operator works without it."""
     sys, paths = ctx.sys, ctx.paths
     for archive in unrestored(paths):
         later = (f"They stay in {archive}, and are offered again when you run `teamai setup` and choose the "
                  "subscription.")
         try:
-            commands = _restore_commands(ctx, archive)
+            commands, others = _restore_commands(ctx, archive)
         except (tarfile.TarError, OSError, ValueError) as error:
             sys.say(f"The Operator's earlier files in {archive} cannot be read, so they stay there: {error}")
             continue
+        there, left_out = [], [*others]
         try:
             sys.approve(f"{_FORGET} from before are in {archive}. These commands give them back. They run as the "
                         "Operator's user, and for the work folders, which are yours, as you with its group:", commands)
@@ -603,28 +736,46 @@ def restore_operator(ctx: "Ctx") -> None:
                     done = sys.run_approved(command, timeout=None, cwd=_ANYWHERE, read_from=file)
                 if done.code:
                     raise StepFailed(_why(done))
-        except (Declined, StepFailed) as problem:
+                if _UNPACK in command:
+                    told = json.loads(done.out)
+                    there += _some(told["there"])
+                    left_out += _some(told["left_out"])
+        except (Declined, StepFailed, ValueError) as problem:
             why = "" if isinstance(problem, Declined) else f": {problem}"
             sys.say(f"The Operator's earlier files were not all put back{why}\n{later}")
             return
-        os.rename(archive, archive.with_name(f"{archive.name}.restored"))
+        kept = archive.with_name(f"{archive.name}.restored")
+        os.rename(archive, kept)
         sys.say("The Operator has its earlier repos, files and conversations again. It has to sign in again, because "
                 "its sign-ins were not kept.")
+        if there:
+            sys.say("\n  ".join([f"These were there already and stay as they are. The earlier ones are in {kept}:",
+                                 *there]))
+        if left_out:
+            sys.say("\n  ".join(["These were not put back, because they are not ordinary files of the Operator or "
+                                 f"lead out of its folders. They are in {kept}:", *left_out]))
 
 
-def _restore_commands(ctx: "Ctx", archive: Path) -> list[list[str]]:
-    """Only for what is in it: tar fails when a name is not."""
+def _some(told: list) -> list[str]:
+    count, names = told
+    return [*map(_printable, names), *([f"and {count - len(names)} more"] if count > len(names) else [])]
+
+
+def _restore_commands(ctx: "Ctx", archive: Path) -> tuple[list[list[str]], list[str]]:
+    """Only for the parts that are in it, and what else is."""
     with tarfile.open(archive, "r:") as tar:
-        names = {"/".join(member.name.split("/")[:2]) for member in tar}
+        names = {"/".join(member.name.split("/")[:2]) for member in entries(tar)}
     tops = {name.split("/")[0] for name in names}
-    unpack = ["tar", "--extract", "--file=-", "--same-permissions", "--skip-old-files", "--directory"]
     commands = []
     if "repos" in tops:
-        commands.append(_as_operator(*unpack, str(_harness()), "repos"))
-    if talks := [name for name in _TALKS if name in names]:
-        commands.append(_as_operator(*unpack, str(_home()), *talks))
+        commands.append(_as_operator(*_unpack(_harness(), "repos")))
+    commands += [_as_operator(*_unpack(_home(), name)) for name in _TALKS if name in names]
     if "operator" in tops:  # through root, because the person's own sudo rule may not allow -g
-        commands.append(["sudo", "sudo", "-u", service.account(), "-g", USER, *unpack, str(_harness()), "operator"])
-    if _TALKS[0] in talks and ctx.state.owner_reads_home:
+        commands.append(["sudo", "sudo", "-u", service.account(), "-g", USER, *_unpack(_harness(), "operator")])
+    if _TALKS[0] in names and ctx.state.owner_reads_home:
         commands.append(_as_operator("chmod", "-R", "g+rX", "--", str(_home() / _TALKS[0])))
-    return commands
+    return commands, [_printable(name) for name in sorted(tops - {"repos", "operator", ".claude", ".codex"})]
+
+
+def _unpack(folder: Path, part: str) -> list[str]:
+    return ["/usr/bin/python3", "-I", _UNPACK, str(folder), part]
