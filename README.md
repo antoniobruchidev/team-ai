@@ -101,7 +101,7 @@ At phone width (640px and below) the page shows the phone view instead of the ca
 The phone always gets this layout; the canvas is for the desktop. The `Display` button next to the picker opens a Display node's window (a list when there are several); a Display node with `buttons` that is waiting for a click opens its window by itself, below the picker; Collapse shrinks it to a bar so the operator pane is usable again.
 
 - **Recording.** Tap to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing is uploaded before `Send`.
-- **Transcription.** The clip is transcribed on this machine and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.
+- **Transcription.** The clip is transcribed by this computer, or by a [transcribe](https://github.com/antoniobruchidev/transcribe) service, which can be on another computer of yours, and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.
 - **Menus.** When the session shows a numbered menu, such as a permission prompt, the footer shows one button per choice, plus `Esc` and `Say it`. `Say it` records an answer and sends Esc first.
 - **Replies.** When a turn answered you, or a wake that needs you (`guard`, `waiting_input`, a ticket gone live), the page shows `New reply · ▶ Listen`. If Telegram is paired, the bot also sends the fixed line `Reply from <workflow>`, never the reply text. Listen reads the reply aloud with the phone's own English voice, pausing at each code block or table until you tap `Continue`. Replies are kept in memory only, the last 20 per workflow, and are lost on a backend restart.
 
@@ -109,7 +109,7 @@ The microphone needs https, so use the Tailscale address above (`tailscale serve
 
 To work the desktop canvas with your hands in front of the webcam, started and stopped by saying "start gestures" or "stop gestures" on the phone, see `docs/guide/gestures.md`.
 
-Transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
+With `HARNESS_VOICE_SERVICE_URL` set, clips go to that transcribe service (see [docs/guide/phone-voice.md](docs/guide/phone-voice.md)). Without it, transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
 
 | Setting | Default |
 |---|---|

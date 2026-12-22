@@ -60,7 +60,7 @@ Restarting the backend stops the Operator; Start resumes the same conversation.
 
 ## Operator as its own OS user
 
-If you installed TeamAI with [the one-command installer](install.md), it has run this setup for you. To connect or change Claude or Codex, run `teamai setup`.
+If you installed TeamAI with [the one-command installer](install.md) and connected Claude or Codex there, it has run this setup for you. To connect or change one, run `teamai setup`.
 
 The Operator always runs as its own OS user, `harness-operator`. This is a required step before the first Start. Without it, Start is refused and the node shows:
 

@@ -63,6 +63,7 @@ Restart the computer once when it suits you. New permissions, such as your place
 | `sudo bash .../setup-operator-user.sh` | Makes the Operator's own user, `harness-operator`. |
 | `sudo -u harness-operator ...`, `sudo sudo -u ... -g harness-operator ...` | Checks and signs in Claude or Codex for that user, and checks that your account cannot read the sign-in. |
 | `sudo tailscale up`, `sudo tailscale serve` | Phone access only. |
+| `sudo mkdir`, `sudo mv`, `sudo groupdel` | Only if an earlier Operator left folders or its group behind. The folders are moved aside, and the group is removed. |
 
 Commands that only look something up are listed together and asked once. Upgrade and uninstall ask for their own commands, also shown first. Tailscale's installer calls `sudo` itself.
 
@@ -107,7 +108,7 @@ A second password, at least 8 characters, that a phone needs before it can run a
 
 ## Pairing
 
-The installer shows a QR code and a link. It works once, for 10 minutes. Scan it with the app or the phone's camera, then give the phone a name.
+The installer shows a QR code and a link. It works once, for 10 minutes. Keep both to yourself: whoever uses the code or the link first is let in. Scan the code with the app or the phone's camera, then give the phone a name.
 
 - Android: get the app from the TeamAI page on [antoniobruchi.dev](https://antoniobruchi.dev).
 - iPhone: contact Antonio for a TestFlight invitation.
@@ -128,14 +129,15 @@ More in [Phone access](phone-access.md) and [The phone app](mobile-app.md).
 
 Run the same install command again. If there is a newer version, it asks whether to upgrade. It never goes back to an older one.
 
-1. The new version is downloaded and prepared while the old one still runs.
+1. The new version is downloaded and prepared while the old one still runs. The backup needs free disk space, and `sudo` to copy the Operator's files. If there is not enough space, the upgrade stops before anything is backed up.
 2. If a run or an Operator is at work, it asks before it stops them.
 3. It stops TeamAI and makes a backup of your data, settings, tokens, tickets and the Operator's files. The Operator's repos and conversations are not in it, because an upgrade does not touch them.
 4. It starts the new version and checks it.
+5. If the new version needs it, or your Claude Code has changed, it sets up the Operator's user again, with `sudo`.
 
 Your changes to the settings are kept, and new models and prices are added.
 
-Backups are in `~/.local/share/teamai-backups`, one folder per upgrade, named after the date and the old version. The latest two are kept. They hold your keys and tokens.
+Backups are in `~/.local/share/teamai-backups`, one folder per upgrade, named after the date and the old version. The latest two are kept. A backup is also kept beyond those two when the old version did not start after the installer went back to it. Backups hold your keys and tokens.
 
 **If the upgrade fails**, the installer puts the old version and your files back, starts it, and says what went wrong. If the computer stopped in the middle, run the install command again: it puts things back in order first.
 
@@ -154,13 +156,13 @@ teamai uninstall
 
 It lists what it removes and asks. It removes the service, `/opt/teamai`, the `teamai` command, the Operator's user with its sign-ins, the sandbox permissions that the installer added, and TeamAI's address in Tailscale.
 
-It keeps your data (`~/.local/share/teamai`), tokens and keys (`~/.config/harness`), tickets (`~/.local/share/harness/tickets`), backups and the log. The Operator's repos, files and conversations are first copied into `~/.local/share/teamai/operator-archive`. It leaves Tailscale, Claude Code, Codex, transcribe and system packages alone. Your services still start with the computer; it shows the command to turn that off.
+It keeps your data (`~/.local/share/teamai`), tokens and keys (`~/.config/harness`), tickets (`~/.local/share/harness/tickets`), backups and the log. Unless you type `delete` (below), the Operator's repos, files and conversations are first copied into `~/.local/share/teamai/operator-archive`, without its sign-ins. It leaves Tailscale, Claude Code, Codex, transcribe and system packages alone. Your services still start with the computer; it shows the command to turn that off.
 
-Then it asks you to type `delete` to remove what it keeps. **This is final.** Enter keeps everything.
+After your yes, it asks whether to type `delete`, which removes all that it would keep. It also removes the Operator's repos, files and conversations, with no copy. **This is final.** Enter keeps everything.
 
 If the Operator's user was gone before the uninstall, there may be no copy of its folders. Unless you type `delete`, they are then moved to `/var/lib/harness-operator.kept-<time>` and `/var/lib/harness.kept-<time>`, which only root can enter.
 
-If you install again later with the same command, your data and settings come back, and so do the Operator's files. You sign in to Claude or Codex again.
+If you install again later with the same command, the data and settings that you kept come back. The Operator's files come back only when you connect Claude or Codex again and allow the commands that restore them. If you choose "later", they stay in `operator-archive`, and `teamai setup` offers them when you choose the subscription. The installer never puts back folders that were moved to `*.kept-<time>`.
 
 ## No sudo?
 
