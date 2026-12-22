@@ -5,6 +5,7 @@ import pwd
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from app.installer import service
 from app.installer.state import Paths, State, env_get
 from app.installer.system import Declined, Result, StepFailed
 
-from .fakes import FakeSystem
+from .fakes import FakeSystem, ServiceSystem
 
 BACKEND = Path(__file__).resolve().parents[2]
 USER = pwd.getpwuid(os.getuid()).pw_name
@@ -182,12 +183,12 @@ def with_token(paths, teamai):
 def test_start_writes_the_unit_and_restarts(paths, teamai):
     recorded(paths)
     with_token(paths, teamai)
-    system = FakeSystem()
+    system = ServiceSystem()
     service.start(system, paths)
     assert paths.unit.read_text() == service.unit_text(paths)
     assert system.calls == ["systemctl --user daemon-reload", "systemctl --user enable teamai",
                             "systemctl --user restart teamai"]
-    assert [r[1] for r in teamai.requests][-2:] == ["/healthz", "/api/sandbox"]
+    assert [r[1] for r in teamai.requests]== ["/healthz", "/api/sandbox"]
 
 
 @pytest.mark.parametrize("change, verb", [
@@ -200,16 +201,16 @@ def test_start_writes_the_unit_and_restarts(paths, teamai):
 def test_start_restarts_only_for_a_reason(paths, teamai, change, verb):
     recorded(paths, version="0.4.0")
     with_token(paths, teamai)
-    service.start(FakeSystem(), paths)
+    service.start(ServiceSystem(), paths)
     change(paths, teamai)
-    system = FakeSystem()
+    system = ServiceSystem(running=True)
     service.start(system, paths)
     assert system.calls[-1] == f"systemctl --user {verb} teamai"
 
 
 def test_the_first_start_makes_the_owner_token_and_hides_it(paths, teamai):
     recorded(paths)
-    system = FakeSystem()
+    system = ServiceSystem()
     with pytest.raises(StepFailed):  # the stand-in has another token
         service.start(system, paths)
     token = (paths.config / "owner_token").read_text()
@@ -218,7 +219,8 @@ def test_the_first_start_makes_the_owner_token_and_hides_it(paths, teamai):
     assert token not in system.log.read_text()
 
 
-def test_not_healthy_shows_the_end_of_the_journal_without_tokens(paths):
+def test_not_healthy_shows_the_end_of_the_journal_without_tokens(paths, monkeypatch):
+    monkeypatch.setattr(service, "START_TIMEOUT_S", 0.05)
     recorded(paths)
     (paths.config / "operators").mkdir()
     (paths.config / "owner_token").write_text("owner-secret\n")
@@ -226,13 +228,112 @@ def test_not_healthy_shows_the_end_of_the_journal_without_tokens(paths):
     lines = [f"line {n}." for n in range(30)] + ["GET /login?token=other-secret&pair=pair-secret HTTP/1.1",
                                                       "Main process exited, code=exited",
                                                       "owner-secret operator-secret"]
-    system = FakeSystem(results={"journalctl": Result(0, "\n".join(lines) + "\n", "")})
+    system = ServiceSystem(results={"journalctl": Result(0, "\n".join(lines) + "\n", "")})
     with pytest.raises(StepFailed) as failed:
         service.start(system, paths)
     text = str(failed.value)
-    assert system.calls[-1].startswith("journalctl --user -u teamai")
+    assert system.calls[-2].startswith("journalctl --user -u teamai")
+    assert system.calls[-1] == "systemctl --user stop teamai"
     assert "line 13." in text and "line 12." not in text and "secret" not in text
     assert "code=exited" in text
+
+
+class Starts(ServiceSystem):
+    """After a start the service is as `after` says."""
+
+    def __init__(self, **after):
+        super().__init__(results={"journalctl": Result(0, "it broke\n", "")})
+        self.after = after
+
+    def started(self):
+        super().started()
+        vars(self).update(self.after)
+
+
+def test_a_teamai_that_answers_without_our_service_is_not_enough(paths, teamai):
+    recorded(paths)
+    with_token(paths, teamai)
+    with pytest.raises(StepFailed):
+        service.start(FakeSystem(), paths)
+    assert teamai.requests == []
+
+
+@pytest.mark.parametrize("after", [
+    {"active": "activating", "pid": 0, "listeners": [77]},
+    {"active": "failed", "pid": 0, "listeners": [77]},
+    {"active": "activating", "pid": 0, "listeners": []},
+])
+def test_a_service_that_ended_stops_the_wait_at_once(paths, teamai, after):
+    recorded(paths)
+    with_token(paths, teamai)
+    system = Starts(**after)
+    began = time.monotonic()
+    with pytest.raises(StepFailed, match="it broke"):
+        service.start(system, paths)
+    assert time.monotonic() - began < 2
+    assert system.calls[-1] == "systemctl --user stop teamai"  # or systemd goes on restarting it
+    assert teamai.requests == []
+
+
+def test_a_service_that_was_restarted_between_two_looks_stops_the_wait(paths, teamai):
+    recorded(paths)
+
+    class Crashes(Starts):
+        def asked(self):
+            if self.active == "active":
+                self.restarts += 1
+
+    system = Crashes(listeners=[])
+    with pytest.raises(StepFailed, match="it broke"):
+        service.start(system, paths)
+    assert system.calls[-1] == "systemctl --user stop teamai" and system.restarts < 5
+
+
+@pytest.mark.parametrize("other", [77, None])
+def test_another_program_that_took_the_port_meanwhile(paths, teamai, other):
+    recorded(paths)
+    with_token(paths, teamai)
+    system = Starts(listeners=[other])
+    with pytest.raises(StepFailed, match="Port 7440"):
+        service.start(system, paths)
+    assert system.calls[-1] == "systemctl --user stop teamai" and teamai.requests == []
+
+
+@pytest.mark.parametrize("other", [77, None])
+@pytest.mark.parametrize("active", ["inactive", "failed", "activating"])
+def test_a_port_that_is_taken_before_the_start(paths, teamai, other, active):
+    recorded(paths)
+    system = ServiceSystem()
+    system.active, system.listeners = active, [other]
+    with pytest.raises(StepFailed, match="Port 7440.*Stop it"):
+        service.start(system, paths)
+    # One that systemd keeps restarting is stopped; nothing is started or written.
+    assert system.calls == (["systemctl --user stop teamai"] if active == "activating" else [])
+    assert teamai.requests == [] and not paths.unit.exists() and not (paths.config / "owner_token").exists()
+
+
+def test_a_slow_start_succeeds_and_says_that_it_goes_on(paths, teamai, monkeypatch):
+    monkeypatch.setattr(service, "STILL_STARTING_S", 0.02)
+    recorded(paths)
+    with_token(paths, teamai)
+
+    class Slow(Starts):
+        def asked(self):
+            if self.active == "active" and len(self.queries) > 40:
+                self.listeners = [self.PID]
+
+    system = Slow(listeners=[])
+    service.start(system, paths)
+    assert "still starting" in system.output.getvalue()
+    assert not any("stop" in call for call in system.calls)
+
+
+def test_the_port_cannot_be_looked_at(paths):
+    recorded(paths)
+    system = FakeSystem(results={"ss": Result(127, "", "No such file")})
+    with pytest.raises(StepFailed, match="No such file"):
+        service.start(system, paths)
+    assert not any("start" in call for call in system.calls)
 
 
 def test_a_service_that_systemd_refuses(paths):

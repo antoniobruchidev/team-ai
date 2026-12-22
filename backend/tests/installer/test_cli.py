@@ -6,7 +6,7 @@ from app.installer.cli import Step
 from app.installer.state import RECORD, State, env_set
 from app.installer.system import Declined, Result, StepFailed
 
-from .fakes import FakeSystem
+from .fakes import FakeSystem, ServiceSystem
 
 CURL = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 
@@ -125,7 +125,7 @@ def test_the_whole_install(paths, teamai, system_root):
     State(paths.config / RECORD).save()
     record_at_start = []
 
-    class Computer(FakeSystem):
+    class Computer(ServiceSystem):
         def run(self, argv, **kwargs):
             if argv[-1] == "teamai" and argv[2] in ("start", "restart"):
                 record_at_start.append(State.load(paths).version)
@@ -141,7 +141,7 @@ def test_the_whole_install(paths, teamai, system_root):
     assert teamai.token not in system.output.getvalue()
 
     # The computer itself is still as it was (nothing ran), so only that step is not done.
-    again = Computer(["y"] * 2)
+    again = Computer(["y"] * 2, running=True)
     assert cli.main(["install"], again, paths) == 0
     assert again.calls == ["sudo bash -s", system.calls[1]]
 
@@ -150,7 +150,7 @@ def test_the_record_is_saved_before_teamai_first_starts(paths, system_root):
     """It never becomes healthy here: the version is not recorded, but the install is known as ours."""
     found = []
 
-    class Computer(FakeSystem):
+    class Computer(ServiceSystem):
         def run(self, argv, **kwargs):
             if argv[0] == "systemctl":
                 found.append((paths.config / RECORD).exists())
@@ -167,10 +167,22 @@ def test_a_refused_sandbox_question_comes_back(paths, teamai, system_root, monke
     State.load(paths).save()
     (paths.config / "owner_token").write_text(teamai.token)
     teamai.sandbox = {"available": False, "network": False, "reason": "no bwrap", "network_reason": "no bwrap"}
-    assert cli.main(["install"], FakeSystem(["n"]), paths) == 1
-    assert cli.main(["install"], FakeSystem(["y"]), paths) == 0
+    assert cli.main(["install"], ServiceSystem(["n"]), paths) == 1
+    assert cli.main(["install"], ServiceSystem(["y"], running=True), paths) == 0
     assert State.load(paths).skipped == ["sandbox"]
-    assert cli.main(["install"], FakeSystem([]), paths) == 0
+    again = ServiceSystem([], running=True)
+    assert cli.main(["install"], again, paths) == 0 and again.calls == []
+
+
+def test_a_recorded_install_whose_port_another_teamai_holds_is_not_done(paths, teamai, monkeypatch):
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name == "TeamAI running"])
+    installed(paths)
+    (paths.config / "owner_token").write_text(teamai.token)
+    paths.unit.write_text(service.unit_text(paths))
+    system = ServiceSystem()
+    system.listeners = [77]
+    assert cli.main(["install"], system, paths) == 1
+    assert "Port 7440" in system.output.getvalue() and teamai.requests == []
 
 
 # --- setup ---
@@ -218,7 +230,7 @@ def test_status_when_all_is_well(paths, teamai, locks):
     installed(paths)
     (paths.config / "owner_token").write_text(teamai.token)
     env_set(paths.app / ".env", {"HARNESS_PUBLIC_URL": "https://box.example.ts.net"})
-    system = FakeSystem()
+    system = ServiceSystem(running=True)
     assert cli.main(["status"], system, paths) == 0
     shown = system.output.getvalue()
     assert "0.4.0" in shown and "https://box.example.ts.net" in shown and "Running: yes" in shown
@@ -237,15 +249,22 @@ def test_status_shows_why_the_sandbox_does_not_work(paths, teamai):
     installed(paths)
     (paths.config / "owner_token").write_text(teamai.token)
     teamai.sandbox.update(network=False, network_reason="pasta failed")
-    system = FakeSystem()
+    system = ServiceSystem(running=True)
     assert cli.main(["status"], system, paths) == 0
     assert "pasta failed" in system.output.getvalue()
 
 
-def test_status_of_a_port_that_another_program_answers_on(paths, teamai):
+@pytest.mark.parametrize("command", ["status", "open"])
+def test_a_port_that_another_teamai_answers_on(paths, teamai, command):
+    """The same person's, so it knows the token; it gets none, and no link to it is made."""
     installed(paths)
-    (paths.config / "owner_token").write_text("not-the-token-it-knows")
-    assert cli.main(["status"], FakeSystem(), paths) == 1
+    (paths.config / "owner_token").write_text(teamai.token)
+    system = ServiceSystem()
+    system.listeners = [77]
+    assert cli.main([command], system, paths) == 1
+    shown = system.output.getvalue()
+    assert "ort 7440" in shown and "another program" in shown
+    assert teamai.requests == [] and system.calls == []
 
 
 def test_open_shows_the_link_on_the_terminal_only(paths, teamai, locks):
@@ -253,7 +272,7 @@ def test_open_shows_the_link_on_the_terminal_only(paths, teamai, locks):
     (paths.config / "owner_token").write_text(teamai.token)
     link = f"http://localhost:7440/login?token={teamai.token}"
     python = paths.app / "backend/.venv/bin/python"
-    system = FakeSystem(results={f"{python} -m app.tokens url --port 7440": Result(0, link + "\n", "")})
+    system = ServiceSystem(running=True, results={f"{python} -m app.tokens url --port 7440": Result(0, link + "\n", "")})
     assert cli.main(["open"], system, paths) == 0
     assert link in system.output.getvalue()
     assert teamai.token not in system.log.read_text() and locks == []
@@ -263,7 +282,7 @@ def test_open_when_teamai_is_stopped(paths):
     installed(paths)
     system = FakeSystem()
     assert cli.main(["open"], system, paths) == 1
-    assert system.calls == [] and "systemctl --user start teamai" in system.output.getvalue()
+    assert not any("tokens" in c for c in system.calls) and "systemctl --user start teamai" in system.output.getvalue()
 
 
 def test_uninstall_is_not_there_yet(paths, locks):

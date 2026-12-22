@@ -17,7 +17,7 @@ def _not_this_computer(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(service, "BASE", "http://127.0.0.1:1")  # nothing listens there
     monkeypatch.setattr(service, "POLL_S", 0.01)
-    monkeypatch.setattr(service, "START_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(service, "START_TIMEOUT_S", 5)
     monkeypatch.setattr(service, "SYSTEM_ROOT", tmp_path / "system")
 
 

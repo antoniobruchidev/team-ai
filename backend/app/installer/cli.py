@@ -48,7 +48,7 @@ STEPS: list[Step] = [
     Step("data folder and settings", lambda c: service.files_ready(c.paths), lambda c: service.prepare_files(c.paths)),
     Step("sandbox permissions and start at boot", lambda c: service.host_ready(),
          lambda c: service.prepare_host(c.sys, c.paths, c.state)),
-    Step("TeamAI running", lambda c: service.is_current(c.paths, c.state), _start),
+    Step("TeamAI running", lambda c: service.is_current(c.sys, c.paths, c.state), _start),
     Step("the teamai command", lambda c: service.command_ready(c.paths),
          lambda c: service.install_command(c.sys, c.paths)),
 ]
@@ -119,7 +119,9 @@ def _setup(ctx: Ctx) -> int:
 
 
 def _open(ctx: Ctx) -> int:
-    if not service.wait_healthy(0):
+    if not service.is_running(ctx.sys):
+        if service.port_is_taken(ctx.sys):  # the link would hand it the owner's token
+            raise StepFailed(service.PORT_TAKEN)
         raise StepFailed("TeamAI is not running. To start it, run: systemctl --user start teamai")
     service.hide_tokens(ctx.sys, ctx.paths)
     python = ctx.paths.app / "backend/.venv/bin/python"
@@ -133,14 +135,16 @@ def _open(ctx: Ctx) -> int:
 
 
 def _status(ctx: Ctx) -> int:
-    """0 when TeamAI runs. It counts as running only when it knows the owner's token."""
-    running = service.wait_healthy(0)
+    """0 when TeamAI runs: the installer's own service, not another TeamAI on the port."""
+    running = service.is_running(ctx.sys)
     sandbox = "not known while TeamAI is stopped"
     if running:
         try:
             sandbox = service.sandbox_problem(ctx.paths) or "works"
         except StepFailed as error:
-            running, sandbox = False, f"not known. Port {service.PORT} answers, but: {error}"
+            running, sandbox = False, f"not known: {error}"
+    elif service.port_is_taken(ctx.sys):
+        ctx.sys.say(service.PORT_TAKEN)
     address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
     ctx.sys.say(f"TeamAI {service.installed_version(ctx.paths)}\n"
                 f"Running: {'yes' if running else 'no'}\n"

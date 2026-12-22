@@ -40,3 +40,43 @@ class FakeSystem(System):
 
     def attach(self, argv) -> int:
         return self.run(argv).code
+
+
+class ServiceSystem(FakeSystem):
+    """A FakeSystem with TeamAI's service and port 7440. A start gives the service `PID`, listening.
+    Questions about the two go to `queries`, not `calls`. `running` says how it is at the beginning."""
+    PID = 500
+
+    def __init__(self, answers=None, results=None, log=None, running=False):
+        super().__init__(answers, results, log)
+        self.queries: list[str] = []
+        self.active, self.pid, self.restarts = "inactive", 0, 0
+        self.listeners: list[int | None] = []  # None: another account's program, which shows no number
+        if running:
+            self.started()
+
+    def started(self) -> None:
+        self.active, self.pid, self.listeners = "active", self.PID, [self.PID]
+
+    def asked(self) -> None:
+        """Runs before each question about the service."""
+
+    def run(self, argv, *, input=None, timeout=60, env=None) -> Result:
+        if argv[:4] == ["systemctl", "--user", "show", "teamai"]:
+            self.queries.append(" ".join(argv))
+            self.asked()
+            sub = {"active": "running", "activating": "auto-restart", "inactive": "dead"}.get(self.active, self.active)
+            return Result(0, f"NRestarts={self.restarts}\nMainPID={self.pid}\n"
+                             f"ActiveState={self.active}\nSubState={sub}\n", "")
+        if argv[0] == "ss":
+            self.queries.append(" ".join(argv))
+            users = ["" if pid is None else f'users:(("python",pid={pid},fd=13))' for pid in self.listeners]
+            return Result(0, "".join(f"LISTEN 0 2048 127.0.0.1:7440 0.0.0.0:* {user}\n" for user in users), "")
+        result = super().run(argv, input=input, timeout=timeout, env=env)
+        if argv[:2] == ["systemctl", "--user"] and result.code == 0:
+            if argv[2] in ("start", "restart"):
+                self.started()
+            elif argv[2] == "stop":
+                self.active, self.pid = "inactive", 0
+                self.listeners = [pid for pid in self.listeners if pid != self.PID]
+        return result

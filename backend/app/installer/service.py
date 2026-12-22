@@ -14,6 +14,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +28,12 @@ PORT = 7440
 # The tests point these elsewhere.
 BASE = f"http://127.0.0.1:{PORT}"
 SYSTEM_ROOT = Path("/")
-START_TIMEOUT_S = 90.0
-POLL_S = 0.5
+START_TIMEOUT_S = 300.0
+STILL_STARTING_S = 30.0
+POLL_S = 2.0  # each look at the service adds lines to the log
+
+PORT_TAKEN = (f"Port {PORT}, which TeamAI uses, is taken by another program or another TeamAI. Stop it "
+              f"first. To see which one it is, run: sudo ss -ltnp 'sport = :{PORT}'")
 
 DELEGATION = "[Service]\nDelegate=cpu cpuset io memory pids\n"  # as DELEGATE_BLOCK writes it
 SANDBOXED = {"teamai-bwrap": "/usr/bin/bwrap", "teamai-pasta": "/usr/bin/pasta"}  # profile: program
@@ -188,21 +193,97 @@ WantedBy=default.target
 """
 
 
+@dataclass(frozen=True)
+class _Service:
+    active: str  # systemd's ActiveState
+    sub: str  # its SubState
+    pid: int  # the main process, 0 without one
+    restarts: int
+
+
 def start(sys: System, paths: Paths) -> None:
-    """Returns once TeamAI answers, also to the owner. The installer's record must be saved before."""
+    """Returns once the service that this starts answers, also to the owner. The installer's record
+    must be saved before."""
+    if port_is_taken(sys):
+        if _service(sys).active not in ("inactive", "failed"):  # systemd would restart it for ever
+            _stop_quietly(sys)
+        raise StepFailed(PORT_TAKEN)
     new_unit = _read(paths.unit) != unit_text(paths)
-    restart = new_unit or State.load(paths).version != installed_version(paths) or _sandbox_was_broken(paths)
+    restart = (new_unit or State.load(paths).version != installed_version(paths)
+               or _sandbox_was_broken(sys, paths))
     _make_owner_token(paths)
     hide_tokens(sys, paths)
     if new_unit:
         paths.unit.parent.mkdir(parents=True, exist_ok=True)
         paths.unit.write_text(unit_text(paths), encoding="utf-8")
-    sys.say("Starting TeamAI in the background. The first start can take a minute.")
+    sys.say("Starting TeamAI in the background. The first start can take a few minutes.")
     for command in (["daemon-reload"], ["enable", "teamai"], ["restart" if restart else "start", "teamai"]):
         _check(sys.run(["systemctl", "--user", *command]), "TeamAI's service could not be started")
-    if not wait_healthy(START_TIMEOUT_S):
-        raise StepFailed(f"TeamAI did not start. The end of its log:\n{_journal(sys, paths)}")
-    owner_api(paths, "GET", "/api/sandbox")  # another program on the port would not know the token
+    try:
+        _wait_for_service(sys, paths)
+    except StepFailed:
+        _stop_quietly(sys)  # each restart by systemd would repeat what TeamAI does when it starts
+        raise
+    owner_api(paths, "GET", "/api/sandbox")
+
+
+def _wait_for_service(sys: System, paths: Paths) -> None:
+    """Until our service answers. TeamAI opens the port at the end of its start."""
+    began = noted = time.monotonic()
+    first = _service(sys)
+    while True:
+        now = _service(sys)
+        if now.active != "active" or now.restarts > first.restarts:
+            taken = f"\n{PORT_TAKEN}" if port_is_taken(sys) else ""
+            raise StepFailed(f"TeamAI stopped while it started. The end of its log:\n{_journal(sys, paths)}{taken}")
+        if port_is_taken(sys):
+            raise StepFailed(PORT_TAKEN)
+        if is_running(sys):
+            return
+        moment = time.monotonic()
+        if moment - began >= START_TIMEOUT_S:
+            raise StepFailed(f"TeamAI did not start in time. The end of its log:\n{_journal(sys, paths)}")
+        if moment - noted >= STILL_STARTING_S:
+            sys.say("TeamAI is still starting.")
+            noted = moment
+        time.sleep(POLL_S)
+
+
+def is_running(sys: System) -> bool:
+    """Whether our service, and no other TeamAI, is what answers on the port."""
+    service = _service(sys)
+    return (service.active, service.sub) == ("active", "running") and service.pid in _listeners(sys) \
+        and wait_healthy(0)
+
+
+def port_is_taken(sys: System) -> bool:
+    """Whether a program that is not our service listens on the port."""
+    listeners = _listeners(sys)
+    return bool(listeners) and _service(sys).pid not in listeners
+
+
+def _service(sys: System) -> _Service:
+    shown = sys.run(["systemctl", "--user", "show", "teamai", "-p", "ActiveState,SubState,MainPID,NRestarts"])
+    _check(shown, "The state of TeamAI's service could not be read")
+    values = dict(line.split("=", 1) for line in shown.out.splitlines() if "=" in line)
+    return _Service(values.get("ActiveState", ""), values.get("SubState", ""),
+                    int(values.get("MainPID") or 0), int(values.get("NRestarts") or 0))
+
+
+def _listeners(sys: System) -> set[int]:
+    """The processes that listen on the port. -1 is one of another account, whose number is not shown."""
+    shown = sys.run(["ss", "-ltnpH", f"sport = :{PORT}"])
+    _check(shown, f"What uses port {PORT} could not be read")
+    found: set[int] = set()
+    for line in shown.out.splitlines():
+        if line.strip():
+            found |= {int(pid) for pid in re.findall(r"\bpid=(\d+)", line)} or {-1}
+    return found
+
+
+def _stop_quietly(sys: System) -> None:
+    """Without an error when it cannot: for a stop on the way to another error."""
+    sys.run(["systemctl", "--user", "stop", "teamai"])
 
 
 def stop(sys: System, paths: Paths) -> None:
@@ -211,7 +292,7 @@ def stop(sys: System, paths: Paths) -> None:
 
 
 def wait_healthy(timeout_s: float = 90) -> bool:
-    """Whether TeamAI answers within that time. It is asked at least once."""
+    """Whether a TeamAI answers within that time, asked at least once. is_running says if it is ours."""
     end = time.monotonic() + timeout_s
     while True:
         try:
@@ -224,13 +305,13 @@ def wait_healthy(timeout_s: float = 90) -> bool:
         time.sleep(POLL_S)
 
 
-def is_current(paths: Paths, state: State) -> bool:
+def is_current(sys: System, paths: Paths, state: State) -> bool:
     """Whether the installed version runs, from this unit, with a sandbox that works or that the
     person chose to go on without."""
-    if state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths) or not wait_healthy(0):
+    if state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths):
         return False
     try:
-        return "sandbox" in state.skipped or not sandbox_problem(paths)
+        return is_running(sys) and ("sandbox" in state.skipped or not sandbox_problem(paths))
     except StepFailed:
         return False
 
@@ -266,11 +347,11 @@ def sandbox_problem(paths: Paths) -> str:
     return ""
 
 
-def _sandbox_was_broken(paths: Paths) -> bool:
+def _sandbox_was_broken(sys: System, paths: Paths) -> bool:
     try:
-        return bool(sandbox_problem(paths))
+        return is_running(sys) and bool(sandbox_problem(paths))
     except StepFailed:
-        return False  # it does not run
+        return False
 
 
 # --- talking to TeamAI ---
