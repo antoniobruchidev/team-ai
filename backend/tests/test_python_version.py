@@ -15,7 +15,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 OLDEST = (3, 11)
-pytestmark = pytest.mark.skipif(sys.version_info < (3, 12), reason="this Python refuses such code by itself")
 
 # New in 3.12 or later. Names that other things have too, such as Path.walk (ast.walk), cannot be listed.
 NEWER_KEYWORDS = {"onexc", "walk_up", "delete_on_close", "case_sensitive", "recurse_symlinks", "eager_start"}
@@ -37,8 +36,13 @@ def newer_than_oldest(source: str) -> list[str]:
 
 
 def _newer_fstrings(source: str) -> list[str]:
-    """Before 3.12 an f-string was one string to the tokenizer: it ended at the first quote like its own,
+    """Python before 3.12 cannot tokenize the newer f-strings at all, so this look only runs from 3.12 on;
+    on 3.11 the grammar check above already refuses the file when it is imported.
+
+    Before 3.12 an f-string was one string to the tokenizer: it ended at the first quote like its own,
     and what is between { and } could hold no backslash, no comment, and no line break unless in triple quotes."""
+    if sys.version_info < (3, 12):
+        return []
     found, open_strings = [], []
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         kind, line = token.type, token.start[0]
@@ -48,8 +52,11 @@ def _newer_fstrings(source: str) -> list[str]:
             open_strings.append(token.string.lstrip("rRfFbBuU"))
         elif kind == tokenize.FSTRING_END:
             open_strings.pop()
-        elif open_strings and kind != tokenize.FSTRING_MIDDLE:  # inside the braces
-            if any(quote in token.string for quote in open_strings):
+        elif open_strings and (kind != tokenize.FSTRING_MIDDLE or len(open_strings) >= 2):
+            # Inside the braces; a nested f-string's own text (FSTRING_MIDDLE at depth >= 2) is in the outer
+            # one's braces, so a backslash or an outer quote there is refused by 3.11 too.
+            outer = open_strings if kind != tokenize.FSTRING_MIDDLE else open_strings[:-1]
+            if any(quote in token.string for quote in outer):
                 found.append(f"{line}: the f-string's own quotes inside its braces")
             if "\\" in token.string:
                 found.append(f"{line}: a backslash inside the braces of an f-string")
@@ -98,7 +105,8 @@ def test_the_code_that_ships_runs_on_python_3_11():
     '''f"{d["a"]}"''', '''f"{f"{x}"}"''', """f'{d['a']}'""", r'''f"{'\n'.join(x)}"''', 'f"""{x # why\n}"""',
     'f"{\nx}"', '''f"{x:{d["a"]}}"''', '''rf"{d["a"]}"''', '''f\'\'\'{\'\'\'a\'\'\'}\'\'\'''',
     "type A = int", "def f[T](x: T): ...", "class A[T]: ...",
-    "import shutil\nshutil.rmtree(x, onexc=y)", "from itertools import batched", "import itertools\nitertools.batched(x, 2)"])
+    "import shutil\nshutil.rmtree(x, onexc=y)", "from itertools import batched", "import itertools\nitertools.batched(x, 2)",
+    r'''f"{f'{x}\n'}"''', '''f"{f'say \"x\"'}"'''])
 def test_it_sees_what_python_3_11_refuses(source):
     assert newer_than_oldest(source)
 
