@@ -15,7 +15,7 @@ import pytest
 
 import app.sandbox
 from app.config import Settings
-from app.sandbox import Limits
+from app.sandbox import Limits, systemd
 
 pytestmark = pytest.mark.real_sandbox
 
@@ -289,6 +289,31 @@ async def test_network_lan_blocked(make_sandbox):
     assert spawned.proc.returncode == 0, err
     assert "gateway reached" in out, out
     assert out.count("refused") == len(hosts) and "\nreached" not in "\n" + out, out
+
+
+async def test_names_without_pastas_forwarding(make_sandbox):
+    """As on Debian 12, where pasta finds no name server: names work, and the server itself stays closed."""
+    sb = await make_sandbox()
+    server = systemd.nameserver()
+    if not sb.network or server is None or server in await sb.host_addresses():
+        pytest.skip(sb.network_reason if not sb.network else "no name server on another machine")
+    sb.pasta_finds_dns = False
+    code = (
+        "import socket, struct\n"
+        "print('dns', socket.gethostbyname('example.com'))\n"
+        "query = struct.pack('>HHHHHH', 7, 256, 1, 0, 0, 0) + b'\\x07example\\x03com\\0' + struct.pack('>HH', 1, 1)\n"
+        f"for to in ('169.254.1.1', {server!r}):\n"
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)\n"
+        "    try: s.sendto(query, (to, 53)); s.recv(600); print('udp', to)\n"
+        "    except OSError: print('refused udp', to)\n"
+        f"try: socket.create_connection(({server!r}, 53), 3); print('tcp reached')\n"
+        "except OSError: print('refused tcp')\n"
+    )
+    spawned, out, err = await _run(sb, code, network=True, timeout=120)
+    assert spawned.proc.returncode == 0, err
+    assert "dns " in out and "\nudp 169.254.1.1" in out, out
+    if ipaddress.ip_address(server) in ipaddress.ip_network("100.64.0.0/10") or ipaddress.ip_address(server).is_private:
+        assert f"refused udp {server}" in out and "refused tcp" in out, out
 
 
 async def test_storage_full(make_sandbox, tmp_path, monkeypatch):

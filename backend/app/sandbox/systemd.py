@@ -31,6 +31,12 @@ RUNTIME_SLACK_S = 60
 NO_PASTA = "no network helper (install passt)"
 NO_BUS = ("your account has no D-Bus: install the package dbus-user-session, run `systemctl --user daemon-reload` and "
           "`systemctl --user start dbus.socket`, then restart TeamAI")
+# The first with a name server that is not on the loopback. The second has the servers behind systemd-resolved.
+RESOLV_CONFS = [Path("/etc/resolv.conf"), Path("/run/systemd/resolve/resolv.conf")]
+PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
+NAME = "pypi.org"  # any name on the internet; library installs need this one
+LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
+NAMES_FAIL = "no-names"
 
 
 async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
@@ -69,6 +75,24 @@ def _counts(path: Path) -> dict[str, int]:
 def _sbin(name: str) -> str | None:
     """A system tool that may sit outside a user's PATH."""
     return shutil.which(name) or next((p for p in (f"/usr/sbin/{name}", f"/sbin/{name}") if Path(p).exists()), None)
+
+
+def nameserver() -> str | None:
+    """This machine's IPv4 name server, read now (it changes with the network)."""
+    for file in RESOLV_CONFS:
+        try:
+            lines = file.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for words in (line.split() for line in lines):
+            try:
+                if len(words) == 2 and words[0] == "nameserver":
+                    address = ipaddress.IPv4Address(words[1])
+                    if not address.is_loopback and not address.is_unspecified:
+                        return str(address)
+            except ValueError:
+                pass
+    return None
 
 
 def host_addresses(text: str) -> list[str]:
@@ -126,6 +150,7 @@ class SystemdSandbox:
         self.nft = _sbin("nft")
         self.network = False
         self.network_reason: str = NO_PASTA
+        self.pasta_finds_dns = True
         self._python_paths: dict[str, list[Path]] = {}
         # The only interpreter ever run on the host: the backend's own (library envs are made from it).
         self.base_python = os.path.realpath(sys.executable)
@@ -158,7 +183,8 @@ class SystemdSandbox:
         return sb
 
     async def _check_network(self) -> None:
-        """Only this check sets `network`: pasta present and a run of `true` through it succeeds."""
+        """Only this check sets `network`: pasta present, and a run through it succeeds and finds a name, unless
+        this machine cannot look names up either (then it is offline, which says nothing about the sandbox)."""
         if shutil.which("pasta") is None:
             return
         if self.ip is None:
@@ -178,16 +204,35 @@ class SystemdSandbox:
         except SandboxUnavailable as e:
             self.network_reason = f"network helper failed: {e}"
             return
-        unit = self._unit_name()
-        cmd = build_command(["true"], unit=unit, slice_=self.slice, python_paths=[], limits=Limits(),
-                            network=True, mounts=[], env={}, resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip,
-                            nft=self.nft)
-        rc, _, err = await _run(*cmd)
+        rc, out, err = await self._look_up(blocked)
+        if rc == 0 and PASTA_FINDS_NO_DNS in err:
+            self.pasta_finds_dns = False
+            if NAMES_FAIL in out and nameserver():
+                rc, out, err = await self._look_up(blocked)
+        if rc == 0 and NAMES_FAIL in out and (await _run(*LOOK_UP))[0] == 0:
+            rc, out, err = await self._look_up(blocked)  # the network may have come up only now
+            if rc == 0 and NAMES_FAIL in out:
+                self.network_reason = "names cannot be looked up in the sandbox, although this computer can look them up"
+                return
         if rc != 0:
-            await self._stop_units([f"{unit}.service"])
             self.network_reason = f"network helper failed: {_last_line(err)}"
             return
         self.network = True
+
+    async def _look_up(self, blocked: list[str]) -> tuple[int, str, str]:
+        """Looks up a name in the sandbox. The code is of the sandbox; the output says when the name was not found."""
+        unit = self._unit_name()
+        cmd = build_command(["sh", "-c", f'"$@" >/dev/null 2>&1 || echo {NAMES_FAIL}', "sh", *LOOK_UP], unit=unit,
+                            slice_=self.slice, python_paths=[], limits=Limits(), network=True, mounts=[], env={},
+                            resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip, nft=self.nft,
+                            nameserver=self._nameserver())
+        rc, out, err = await _run(*cmd)
+        if rc != 0:
+            await self._stop_units([f"{unit}.service"])
+        return rc, out, err
+
+    def _nameserver(self) -> str | None:
+        return None if self.pasta_finds_dns else nameserver()
 
     async def host_addresses(self) -> list[str]:
         """This machine's own addresses, read now (they change), for the network block."""
@@ -253,7 +298,8 @@ class SystemdSandbox:
         cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                             mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
                             runtime_max_s=runtime_max, blocked=blocked, ip=self.ip,
-                            lan=lan, nft=self.nft, host_ports=host_ports, inbound_ports=inbound_ports)
+                            lan=lan, nft=self.nft, host_ports=host_ports, inbound_ports=inbound_ports,
+                            nameserver=self._nameserver() if network else None)
         slice_oom = await self._slice_oom()
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
