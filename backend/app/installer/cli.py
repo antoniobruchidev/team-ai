@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import service, subscription, upgrade, vpn
+from . import phone, service, subscription, upgrade, voice, vpn
 from .service import COMMAND
 from .state import Paths, State, env_get
 from .system import Declined, StepFailed, System, hold_lock
@@ -58,6 +58,10 @@ STEPS: list[Step] = [
          lambda c: service.install_command(c.sys, c.paths), every_version=True),
     Step("subscription", subscription.done, subscription.run),
     Step("phone", vpn.done, vpn.run, needs_phone=True),
+    Step("voice", voice.done, voice.run, needs_phone=True),
+    Step("password", phone.password_done, phone.password, needs_phone=True),
+    Step("pairing", phone.pairing_done, phone.pair, needs_phone=True),
+    Step("finish", phone.finish_done, phone.finish),
 ]
 
 # The names of the steps that `teamai setup` offers, once they are in STEPS.
@@ -66,6 +70,7 @@ SETUP = {
     "phone": "TeamAI on your phone",
     "voice": "Voice commands",
     "password": "The terminal password",
+    "pairing": "Pair a phone",
 }
 
 
@@ -79,9 +84,18 @@ def _install(ctx: Ctx) -> int:
         return 0
     version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, False
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
+    left_out = False
     for step in STEPS:
         if step.needs_phone and not _uses_phone(ctx):
             continue
+        if step.needs_phone and step.name != "phone" and vpn.SKIPPED in ctx.state.skipped:
+            if not left_out:
+                ctx.sys.say("Voice, the terminal password and pairing are left out, because this computer cannot be "
+                            "reached from a phone yet.")
+            left_out = True
+            continue
+        if step.name == "pairing":  # one restart for what voice and the password changed
+            service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
         if step.done(ctx):
             if not was_finished:
                 ctx.sys.say(f"Already done: {step.name}.")
@@ -182,22 +196,15 @@ def _setup(ctx: Ctx) -> int:
             return 0
         if steps[name].needs_phone:
             ctx.state.phone = "yes"
+        if name == "pairing":  # it needs TeamAI with its new settings
+            service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
         _run(ctx, steps[name])
+        if name in ("voice", "password"):  # these leave the restart to their caller
+            service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
 
 
 def _open(ctx: Ctx) -> int:
-    if not service.is_running(ctx.sys):
-        if service.port_is_taken(ctx.sys):  # the link would hand it the owner's token
-            raise StepFailed(service.PORT_TAKEN)
-        raise StepFailed("TeamAI is not running. To start it, run: systemctl --user start teamai")
-    service.hide_tokens(ctx.sys, ctx.paths)
-    python = ctx.paths.app / "backend/.venv/bin/python"
-    made = ctx.sys.run([str(python), "-m", "app.tokens", "url", "--port", str(service.PORT)])
-    link = made.out.strip()
-    if made.code or not link:
-        raise StepFailed("The sign-in link could not be made. The reason is in the installer's log.")
-    ctx.sys.hide(link)  # the terminal shows it, the log does not
-    ctx.sys.say(f"Open this link in a browser on this computer. It signs you in, so keep it to yourself:\n{link}")
+    phone.open_signed_in(ctx)
     return 0
 
 
@@ -227,7 +234,7 @@ def _uninstall(ctx: Ctx) -> int:
 
 COMMANDS: dict[str, Command] = {
     "open": Command(_open, "opens TeamAI, signed in", locks=False),
-    "setup": Command(_setup, "sets up or changes a part: subscription, phone, voice, password"),
+    "setup": Command(_setup, "sets up or changes a part: subscription, phone, voice, password, pairing"),
     "status": Command(_status, "shows the version, and whether TeamAI and its sandbox work", locks=False),
     "uninstall": Command(_uninstall, "removes TeamAI and keeps your data"),
     "install": Command(_install),

@@ -62,16 +62,31 @@ class System:
         self._log_command(argv, Result(result.code, "", "") if private else result)
         return result
 
-    def attach(self, argv: list[str], *, cwd: str | None = None) -> int:
+    def attach(self, argv: list[str], *, cwd: str | None = None, env: dict[str, str] | None = None) -> int:
         """Runs a command that talks to the person itself: it gets the terminal."""
         self.stdout.flush()
         try:
-            code, error = _code(subprocess.run(argv, env=_environment(None), cwd=cwd).returncode), ""
+            code, error = _code(subprocess.run(argv, env=_environment(env), cwd=cwd).returncode), ""
         except OSError as failure:
             code, error = NOT_STARTED, str(failure)
         self._log_command(argv, Result(code, "", error))
         _stop_if_interrupted(code)
         return code
+
+    def launch(self, argv: list[str], timeout: float) -> int | None:
+        """Starts a program of the desktop, in the person's own language and without the terminal, so that
+        Ctrl-C and closing the terminal leave it open. Returns its code, or None when it still runs after
+        `timeout` seconds."""
+        try:
+            started = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, start_new_session=True)
+            result = Result(_code(started.wait(timeout)), "", "")
+        except subprocess.TimeoutExpired:
+            return None
+        except OSError as error:
+            result = Result(NOT_STARTED, "", str(error))
+        self._log_command(argv, result)
+        return result.code
 
     def sudo(self, why: str, argv: list[str], *, attach: bool = False, input: str | None = None,
              cwd: str | None = None) -> Result:
@@ -114,6 +129,10 @@ class System:
     def say(self, text: str) -> None:
         self._show(f"{text}\n")
         self._write_log(text)
+
+    def show(self, text: str) -> None:
+        """For the terminal only: the log gets nothing, not even masked."""
+        self._show(f"{text}\n")
 
     def yes(self, question: str, default: bool = True) -> bool:
         while True:

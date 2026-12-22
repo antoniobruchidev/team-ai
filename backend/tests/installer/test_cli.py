@@ -121,6 +121,8 @@ def test_the_whole_install(paths, teamai, system_root):
         def run(self, argv, **kwargs):
             if argv[-1] == "teamai" and argv[2] in ("start", "restart"):
                 record_at_start.append(State.load(paths).version)
+            if "app.tokens" in argv:
+                return Result(0, "http://localhost:7440/login?token=x\n", "")
             if argv[:2] == ["sudo", "install"]:
                 paths.command.write_text(service.command_text(paths))
             return super().run(argv, **kwargs)

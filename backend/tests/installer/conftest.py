@@ -1,10 +1,11 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import pytest
 
-from app.installer import service, subscription, vpn
+from app.installer import phone, service, subscription, voice, vpn
 
 from .fakes import made_paths
 
@@ -21,10 +22,26 @@ def _not_this_computer(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "SYSTEM_ROOT", tmp_path / "system")
     monkeypatch.setattr(subscription, "_open", _no_network)
     monkeypatch.setattr(vpn, "_fetch", _no_network)
+    monkeypatch.setattr(voice, "PORT", 1)
+    monkeypatch.setattr(voice, "_send", _only_test_servers(voice._send))
+    monkeypatch.setattr(voice, "POLL_S", 0.01)
+    monkeypatch.setattr(phone, "POLL_S", 0.01)
+    monkeypatch.setattr(phone, "READ_S", 0.01)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
 
 
 def _no_network(address):
     raise AssertionError(f"a test tried to download {address}")
+
+
+def _only_test_servers(send):
+    def guarded(request, timeout):
+        address = urlsplit(request.full_url)
+        if address.hostname != "127.0.0.1" or address.port in (7390, 7440):
+            _no_network(request.full_url)
+        return send(request, timeout)
+    return guarded
 
 
 @pytest.fixture
@@ -49,7 +66,8 @@ def system_root(tmp_path):
 
 
 class TeamAI:
-    """A program that answers as TeamAI does. `requests` holds (method, path, token, body)."""
+    """A program that answers as TeamAI does. `requests` holds (method, path, token, body). An answer
+    may be a function, which gets the body."""
 
     def __init__(self):
         self.token = "owner-token-1"
@@ -66,13 +84,15 @@ def teamai(monkeypatch):
         def answer(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
-            state.requests.append((self.command, self.path, token, json.loads(body) if body else None))
+            body = json.loads(body) if body else None
+            state.requests.append((self.command, self.path, token, body))
             if self.path == "/healthz":
                 code, reply = 200, {"ok": True}
             elif token != state.token:
                 code, reply = 401, {"detail": f"not signed in: {token}"}
             else:
                 reply = state.sandbox if self.path == "/api/sandbox" else state.answers.get(self.path)
+                reply = reply(body) if callable(reply) else reply
                 code = 404 if reply is None else 200
             data = b"" if reply is None else json.dumps(reply).encode()
             self.send_response(code)

@@ -390,3 +390,25 @@ def test_importing_the_base_modules_needs_only_the_standard_library():
          "print([m for m in ('yaml', 'httpx', 'dotenv', 'pydantic') if m in sys.modules])"],
         cwd=BACKEND, capture_output=True, text=True, timeout=30)
     assert done.stdout == "[]\n", done.stderr
+
+
+# --- programs of the desktop ---
+
+def test_launch_leaves_a_program_running_and_out_of_the_terminal(tmp_path, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "it_IT.UTF-8")
+    system = System(tmp_path / "log", stdin=io.StringIO(), stdout=io.StringIO())
+    out = tmp_path / "out"
+    script = f'echo "$LC_ALL $(ps -o sid= -p $$ | tr -d " ") $$" > {out}; exit 3'
+    assert system.launch(["sh", "-c", script], 10) == 3
+    language, session, pid = out.read_text().split()
+    assert language == "it_IT.UTF-8" and session == pid
+    assert system.launch(["/no/such/program"], 1) == 127
+    assert system.launch(["sleep", "0.3"], 0.01) is None
+
+
+def test_show_is_for_the_terminal_only(tmp_path):
+    out = io.StringIO()
+    system = System(tmp_path / "log", stdin=io.StringIO(), stdout=out)
+    system.say("one")
+    system.show("two")
+    assert out.getvalue() == "one\ntwo\n" and "two" not in (tmp_path / "log").read_text()

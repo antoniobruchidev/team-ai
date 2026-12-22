@@ -44,8 +44,11 @@ class FakeSystem(System):
         matching = [prefix for prefix in self.results if command.startswith(prefix)]
         return self.results[max(matching, key=len)] if matching else Result(0, "", "")
 
-    def attach(self, argv, *, cwd=None) -> int:
-        return self.run(argv, cwd=cwd).code
+    def attach(self, argv, *, cwd=None, env=None) -> int:
+        return self.run(argv, cwd=cwd, env=env).code
+
+    def launch(self, argv, timeout) -> int | None:
+        return self.run(argv, timeout=timeout).code
 
 
 class ServiceSystem(FakeSystem):

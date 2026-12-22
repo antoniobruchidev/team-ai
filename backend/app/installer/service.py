@@ -83,14 +83,19 @@ def prepare_host(sys: System, paths: Paths, state: State) -> None:
     """Lets the sandbox work and the service run without a login. Asks only for what is missing."""
     if not _sandbox_allowed():
         _allow_sandbox(sys, state)
-    if not _lingering().exists():
+    if not starts_at_boot():
         done = sys.sudo("This lets TeamAI start with the computer, before you log in.",
                         ["loginctl", "enable-linger", account()])
         _check(done, "TeamAI could not be allowed to start with the computer")
 
 
 def host_ready() -> bool:
-    return _sandbox_allowed() and _lingering().exists()
+    return _sandbox_allowed() and starts_at_boot()
+
+
+def starts_at_boot() -> bool:
+    """Whether the person's services run without a login."""
+    return _lingering().exists()
 
 
 def _allow_sandbox(sys: System, state: State) -> None:
