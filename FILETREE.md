@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:60ff1298-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:f2135f84-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -147,7 +147,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/
 
-- `pyproject.toml` — Python project metadata, runtime dependencies and pytest settings for the backend. <!--hash:5828aa90-->
+- `pyproject.toml` — Python project metadata, runtime dependencies and pytest settings for the backend. <!--hash:a03b3468-->
 
 ## backend/app/
 
@@ -413,7 +413,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/sandbox/
 
 - `__init__.py` — Entry point for the sandbox that runs workflow code, holding the current sandbox and starting it. <!--hash:f35789ec-->
-- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:c922f019-->
+- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:8211341d-->
 - `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:95765ab8-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:aee64a71-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:b7d1d8ce-->
@@ -831,12 +831,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/sandbox/
 
-- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:cbb669d5-->
+- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:d01c87ca-->
 - `test_hostproxy.py` — Tests the sandbox host proxy: which destinations it connects to, its socket permissions and reached-site reporting. <!--hash:b68d58e1-->
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
-- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:8d5aec86-->
+- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:cf713b6b-->
 
 ## backend/tests/services/
 
@@ -1026,7 +1026,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for the frontend folder covering build output, dependencies, logs and editor files. <!--hash:a547bf36-->
 - `.oxlintrc.json` — Lint configuration for the frontend, enabling React hook and component export rules. <!--hash:6fa991da-->
 - `index.html` — HTML entry page that loads the React app into the root element and sets the page title. <!--hash:3b45f2b4-->
-- `package.json` — Frontend package manifest declaring the React app's scripts, runtime dependencies and build steps. <!--hash:12b12bc7-->
+- `package.json` — Frontend package manifest declaring the React app's scripts, runtime dependencies and build steps. <!--hash:cc8ff556-->
 - `tsconfig.app.json` — TypeScript compiler settings for the frontend app and its test sources. <!--hash:9705b950-->
 - `tsconfig.json` — Root TypeScript project file that references the app and node tsconfig files, compiling nothing itself. <!--hash:1ffef600-->
 - `tsconfig.node.json` — TypeScript settings for the Vite config file, with strict unused-code checks and Node module resolution. <!--hash:d0394fc8-->

@@ -124,6 +124,15 @@ def test_command_network_blocks_host_addresses():
     assert args[4:] == ["192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "--"]
 
 
+@pytest.mark.parametrize("kw", [{}, dict(network=True), dict(inbound_ports=[8501]),
+                                dict(network=True, host_ports=[8188], blocked=["1.2.3.4"])])
+def test_every_mode_drops_all_capabilities(kw):
+    cmd = _cmd(**kw)
+    assert _has_seq(cmd, "--cap-drop", "ALL")
+    i = cmd.index("bwrap")
+    assert cmd.index("--cap-drop", i) < cmd.index("--clearenv", i)  # before the mounts and the program
+
+
 def test_command_no_network_has_no_wrapper():
     assert "sh" not in _cmd(network=False, blocked=["192.168.50.82"])
 
