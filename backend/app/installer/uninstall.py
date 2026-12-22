@@ -13,7 +13,7 @@ import re
 import stat
 import tarfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -61,7 +61,7 @@ class _Plan:
     user: bool = False  # which is still there
     folders: list[Path] = field(default_factory=list)  # the Operator's
     disks: list[Path] = field(default_factory=list)  # those of them that are mounted on their own
-    unsaved: bool = False  # the folders are there, but no user that could copy them, and no copy
+    unsaved: str = ""  # the folders are there, but no user that could copy them: why there is no copy
     leaving: bool = False  # only the program is left to remove
     serve: bool | None = False  # None: Tailscale does not say
     command: bool = False
@@ -146,24 +146,13 @@ def uninstall(ctx: "Ctx") -> None:
 
 def _look(ctx: "Ctx") -> _Plan:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
-    folders = [folder for folder in (_home(), _harness()) if os.path.lexists(folder)]
     plan = _Plan(operator=bool(state.agents) or state.setup_pending)
-    for folder in [paths.root, *(folders if plan.operator else [])]:
-        if problem := problem_with(folder):
-            raise StepFailed(f"{problem}, so it is not deleted. Nothing was changed.")
+    if problem := problem_with(paths.root):
+        raise StepFailed(f"{problem}, so it is not deleted. Nothing was changed.")
     if paths.root.exists() and paths.root.stat().st_uid != os.getuid():
         raise StepFailed(f"{paths.root} is not yours. Nothing was changed.")
     if plan.operator:
-        plan.user, plan.folders = _listed("passwd", USER), folders
-        if odd := [name for name in _harness_holds() if not re.fullmatch(r"[\w.][\w.-]*", name)]:
-            raise StepFailed(f"{_harness()} holds {odd[0]!r}, which TeamAI did not make. Nothing was changed.")
-        plan.disks = [place for place in _mounts() if any(place.is_relative_to(folder) for folder in folders)]
-        ours = (_home(), _harness(), *(_harness() / name for name in ("repos", "operator")))
-        if other := [place for place in plan.disks if place not in ours]:
-            raise StepFailed(f"Something is mounted at {other[0]}, among the Operator's files, which would be deleted. "
-                             "Unmount it and try again. Nothing was changed.")
-        plan.unsaved = (not plan.user and any(map(_holds_something, folders))
-                        and not any(file.exists() for file in _on_record(paths, state)))
+        _look_at_folders(plan, paths, state)
     if state.serve_port is not None:
         try:
             plan.serve = vpn.still_ours(sys, state.serve_port)
@@ -175,15 +164,48 @@ def _look(ctx: "Ctx") -> _Plan:
     return plan
 
 
+def _look_at_folders(plan: _Plan, paths: Paths, state: State) -> None:
+    """Of the Operator. For the uninstall, and for an install that finds what one left."""
+    plan.user = _listed("passwd", USER)
+    plan.folders = folders = [folder for folder in (_home(), _harness()) if os.path.lexists(folder)]
+    for folder in folders:
+        if problem := problem_with(folder):
+            raise StepFailed(f"{problem}, so it is not deleted. Nothing was changed.")
+    if odd := [name for name in _harness_holds() if not re.fullmatch(r"[\w.][\w.-]*", name)]:
+        raise StepFailed(f"{_harness()} holds {odd[0]!r}, which TeamAI did not make. Nothing was changed.")
+    plan.disks = [place for place in _mounts() if any(place.is_relative_to(folder) for folder in folders)]
+    ours = (_home(), _harness(), *(_harness() / name for name in ("repos", "operator")))
+    if other := [place for place in plan.disks if place not in ours]:
+        raise StepFailed(f"Something is mounted at {other[0]}, among the Operator's files, which would be deleted. "
+                         "Unmount it and try again. Nothing was changed.")
+    if not plan.user and _folders_hold_something():
+        plan.unsaved = _why_unsaved(plan, paths, state)
+
+
+def _why_unsaved(plan: _Plan, paths: Paths, state: State) -> str:
+    """Nothing when this uninstall made a copy that is complete."""
+    if not (copies := [file for file in _on_record(paths, state) if file.exists()]):
+        return "there is no copy of its files on record"
+    problem = _incomplete(copies[-1], plan)
+    return f"there is no copy of its files that can be used ({copies[-1]}: {problem})" if problem else ""
+
+
 def _harness_holds() -> list[str]:
     return sorted({*os.listdir(_harness())} - {"lost+found"}) if _harness().is_dir() else []
 
 
-def _holds_something(folder: Path) -> bool:
-    try:
-        return bool(os.listdir(folder))
-    except PermissionError:
-        return True
+def _folders_hold_something() -> bool:
+    """More than the empty folders that disks leave, or the setup makes."""
+    for folder in (_home(), _harness(), _harness() / "repos", _harness() / "operator"):
+        usual = {"lost+found", *(("repos", "operator") if folder == _harness() else ())}
+        try:
+            if {*os.listdir(folder)} - usual:
+                return True
+        except FileNotFoundError:
+            continue
+        except (PermissionError, NotADirectoryError):
+            return True
+    return False
 
 
 def _on_record(paths: Paths, state: State) -> list[Path]:
@@ -248,7 +270,7 @@ def _show(ctx: "Ctx", plan: _Plan) -> None:
 
 
 def _not_copied(plan: _Plan) -> str:
-    return (f"The user {USER} is gone already, and there is no copy of its files. So its folders stay: "
+    return (f"The user {USER} is gone already, and {plan.unsaved}. So its folders stay: "
             f"{' and '.join(map(str, plan.folders))}. They become yours. Move them away before you install TeamAI "
             "again.")
 
@@ -467,14 +489,18 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
     _run(sys, plan, "user", "The Operator's user could not be removed")
     if _listed("group", USER):  # userdel may have taken it along
         _run(sys, plan, "group", "The Operator's group could not be removed")
+    _delete_folders(sys, plan)
+    state.agents, state.setup_pending, state.owner_reads_home, state.claude_copied = [], False, False, ""
+    state.archived, state.making_user = [], False
+    state.save()
+
+
+def _delete_folders(sys: System, plan: _Plan) -> None:
     for name in plan.commands:
         if name == "folders" or name.startswith("empty "):
             _run(sys, plan, name, "The Operator's folders could not be removed")
     if "adopt" in plan.commands and sys.run_approved(plan.commands["adopt"], timeout=None, cwd=_ANYWHERE).code:
         sys.say("Not every file that stays in the Operator's folders could be made yours.")
-    state.agents, state.setup_pending, state.owner_reads_home, state.claude_copied = [], False, False, ""
-    state.archived = []
-    state.save()
 
 
 def _end_processes(sys: System, plan: _Plan) -> None:
@@ -518,6 +544,9 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
     _open_to_operator()
     _run(sys, plan, "prepare", "The Operator's files could not be read, so they are not deleted")
     _name_logins(sys, plan)
+    if state.making_user:  # what is on record is of an earlier user, so this copy does not replace it
+        state.archived, state.making_user = [], False
+        state.save()
     archive = _free_name(folder, "", ".tar")
     partial = archive.with_name(f"{archive.name}.partial")
     try:
@@ -547,11 +576,41 @@ def _supersede(archives: Iterable[Path]) -> None:
 
 def given_up(paths: Paths, state: State) -> None:
     """For an install or a setup that goes on where an uninstall stopped, with the Operator's user that is
-    still there."""
-    if state.archived and _listed("passwd", USER):
+    still there. Not when a setup made that user after the uninstall, and then stopped."""
+    if state.archived and not state.making_user and _listed("passwd", USER):
         _supersede(_on_record(paths, state))
         state.archived = []
         state.save()
+
+
+def clear_leftovers(sys: System, paths: Paths, state: State) -> None:
+    """Before a new Operator's user is made: deletes what an uninstall that was cut off left of the earlier
+    one, whose files are in the archive. Otherwise a repo that is half deleted would pass for a whole one, and
+    the new user would get the old sign-ins, or folders that it cannot enter."""
+    if _listed("passwd", USER):
+        return
+    if state.archived:
+        state.making_user = True
+        state.save()
+    if not _folders_hold_something():
+        return
+    plan = _Plan(operator=True)
+    _look_at_folders(plan, paths, state)
+    folders = " and ".join(map(str, plan.folders))
+    if plan.unsaved:
+        raise StepFailed(
+            f"The user {USER} does not exist, but files of an earlier one are in {folders}, and {plan.unsaved}. So "
+            "they are not deleted, and the Operator is not set up on top of them. Look at what you need there, move "
+            "them away or delete them, and try again. Nothing was deleted.")
+    if _listed("group", USER):  # userdel leaves it, because the person is in it; useradd would then fail
+        plan.commands["group"] = ["sudo", "groupdel", USER]
+    plan.commands |= _folder_commands(plan)
+    sys.approve(f"An uninstall was cut off before it had deleted all of {folders}. The Operator's repos, files and "
+                f"conversations are in {_on_record(paths, state)[-1]}, and can be put back from there afterwards. "
+                "These commands delete the rest, with the old sign-ins, so that the Operator starts clean:",
+                list(plan.commands.values()))
+    _run(sys, plan, "group", "The Operator's group could not be removed")
+    _delete_folders(sys, plan)
 
 
 def _name_logins(sys: System, plan: _Plan) -> None:
@@ -595,15 +654,23 @@ def _group_number() -> int:
     return -1
 
 
+def _all_entries(archive: Path) -> Iterator[tarfile.TarInfo]:
+    """tarfile stops at a header that it cannot read as if the archive ended there. Its end is two empty blocks."""
+    with open(archive, "rb") as file, tarfile.open(fileobj=file, mode="r:") as tar:
+        yield from entries(tar)
+        file.seek(tar.offset)
+        if file.read(1024) != bytes(1024):
+            raise tarfile.ReadError("it is damaged or cut short")
+
+
 def _incomplete(archive: Path, plan: _Plan) -> str:
     """What is wrong with it, read from its first to its last entry, or nothing."""
     wanted = {*(_harness_holds() if _harness() in plan.folders else []), *(_TALKS if _home() in plan.folders else [])}
     try:
-        with tarfile.open(archive, "r:") as tar:
-            for member in entries(tar):
-                wanted.discard(member.name)
-                if _is_login(member.name):
-                    return "a sign-in is among them"
+        for member in _all_entries(archive):
+            wanted.discard(member.name)
+            if _is_login(member.name):
+                return "a sign-in is among them"
     except (tarfile.TarError, OSError, ValueError) as error:
         return f"the copy cannot be read: {error}"
     return f"{sorted(wanted)[0]} is missing from the copy" if wanted else ""
@@ -763,8 +830,7 @@ def _some(told: list) -> list[str]:
 
 def _restore_commands(ctx: "Ctx", archive: Path) -> tuple[list[list[str]], list[str]]:
     """Only for the parts that are in it, and what else is."""
-    with tarfile.open(archive, "r:") as tar:
-        names = {"/".join(member.name.split("/")[:2]) for member in entries(tar)}
+    names = {"/".join(member.name.split("/")[:2]) for member in _all_entries(archive)}
     tops = {name.split("/")[0] for name in names}
     commands = []
     if "repos" in tops:

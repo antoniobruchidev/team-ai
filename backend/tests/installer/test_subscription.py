@@ -39,6 +39,14 @@ DEFAULT = "HARNESS_DEFAULT_OPERATOR_AGENT"
 REAL_OPEN = subscription._open  # conftest.py replaces it in every test
 
 
+@pytest.fixture(autouse=True)
+def _no_operator_yet(tmp_path_factory, monkeypatch):
+    system = tmp_path_factory.mktemp("system")
+    (system / "etc").mkdir()
+    (system / "etc/passwd").write_text("root:x:0:0::/root:/bin/sh\n")
+    monkeypatch.setattr(service, "SYSTEM_ROOT", system)
+
+
 class Computer(ServiceSystem):
     """Where the Operator's user signs in when asked to, if `signs_in`. `versions` are the tools it has,
     `open_logins` the sign-in files that the person can read."""

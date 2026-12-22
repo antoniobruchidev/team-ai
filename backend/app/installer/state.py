@@ -65,6 +65,7 @@ class State:
     setup_pending: bool = False  # the Operator's user may not have what agents and owner_reads_home say
     claude_copied: str = ""  # which of the person's Claude Code programs the Operator has a copy of
     archived: list[str] = field(default_factory=list)  # the Operator's archives of an uninstall that has not ended
+    making_user: bool = False  # the archives on record are of the Operator's user before the one that is made now
     unknown: dict = field(default_factory=dict)  # a newer version's keys, saved back as they were
 
     @classmethod
@@ -99,7 +100,7 @@ def _fits(key: str, value: object) -> bool:
     if key in ("agents", "skipped", "added_profiles", "archived"):
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
     if key in ("owner_reads_home", "added_delegation", "finished", "paired", "restart_needed",
-               "setup_pending"):
+               "setup_pending", "making_user"):
         return isinstance(value, bool)
     if key == "serve_port":
         return value is None or type(value) is int
