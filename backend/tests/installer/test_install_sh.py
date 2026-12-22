@@ -2,6 +2,7 @@
 pseudo-terminal here) for the questions. Nothing real is reached: the script sees a made-up root and
 home, and a PATH that holds only stand-ins and a few harmless file tools."""
 
+import fcntl
 import hashlib
 import os
 import pty
@@ -25,7 +26,7 @@ PACKAGES = ["git", "curl", "ca-certificates", "python3", "python3-venv", "bubble
 LISTENING = "   0: 0100007F:1D10 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1\n"
 
 # The only real programs the script can find.
-REAL_TOOLS = ["cat", "chmod", "cp", "gzip", "mkdir", "mktemp", "mv", "readlink", "rm", "sha256sum", "sort", "stat", "tar"]
+REAL_TOOLS = ["cat", "chmod", "cp", "flock", "gzip", "mkdir", "mktemp", "mv", "readlink", "rm", "sha256sum", "sort", "stat", "tar"]
 # Reaching one of these without a stand-in fails the test.
 FORBIDDEN = ["sudo", "su", "apt-get", "dpkg-query", "git", "curl", "loginctl", "systemd-run", "pip", "python3"]
 
@@ -41,6 +42,7 @@ WORLD = {
     "sudo": r"""
 case "$1" in
   -v) exit 0 ;;
+  -n) exit 1 ;;  # needs a password, as on most computers
   env) shift; while [[ "$1" == *=* ]]; do shift; done; exec "$@" ;;
   apt-get) exec "$@" ;;
   install) for last; do :; done
@@ -66,6 +68,8 @@ while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;;
 cp "$FAKE/release/${url##*/}" "$to" """,
 }
 
+ASKED_FOR_SUDO = ["sudo -n true", "sudo -v"]
+
 SYSTEM_PYTHON = r"""
 case "$*" in
   "-c import sys; print("*) cat "$FAKE/python-version" ;;
@@ -78,11 +82,13 @@ VENV_PYTHON = r"""
 case "$*" in
   "-m pip install "*) [ ! -e "$FAKE/pip-fails" ] ;;
   "-c import app.main"|"-c import app.installer")
+    if [ -e "${0%/bin/python}/killed-by" ]; then kill -s "$(cat "${0%/bin/python}/killed-by")" $$; fi
     [ ! -e "$FAKE/imports-fail" ] && [ ! -e "${0%/bin/python}/broken" ] ;;
   "-m app.installer recover") echo "recover in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS"
     [ -e "$FAKE/recover-fails" ] && exit 1
     rm "$TEAMAI_TEST_ROOT/opt/teamai/upgrade.json" ;;
-  "-m app.installer install") echo "install in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS" ;;
+  "-m app.installer install") flock -n "$HOME" true || echo held >"$FAKE/lock-at-the-end"
+    echo "install in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS" ;;
   *) echo "UNSTUBBED venv python $*" >>"$CALLS"; exit 97 ;;
 esac"""
 
@@ -132,7 +138,8 @@ class Machine:
 
     def stub(self, path: Path, body: str, name: str) -> None:
         path.unlink(missing_ok=True)
-        path.write_text(f'#!/bin/bash\necho "{name} $*" >>"$CALLS"\n{body}\n')
+        path.write_text(f'#!/bin/bash\necho "{name} $*" >>"$CALLS"\n'
+                        f'[ ! -e "/proc/$$/fd/9" ] || echo "{name} $*" >>"$FAKE/lock-holders"\n{body}\n')
         path.chmod(0o755)
 
     def publish(self) -> None:
@@ -374,7 +381,7 @@ def test_user_without_sudo_gets_the_fix(tmp_path, machine):
     r = run_installer(tmp_path, stubs={**WORLD, "sudo": "exit 1"})
     assert r.code == 1
     assert "usermod -aG sudo someone" in r.said
-    assert r.called("sudo") == ["sudo -v"]
+    assert r.called("sudo") == ASKED_FOR_SUDO
     assert list((machine.root / "opt").iterdir()) == []
 
 
@@ -388,7 +395,7 @@ def test_no_sudo_program_gets_the_fix(tmp_path, machine, monkeypatch):
 def test_no_to_the_folder_stops(tmp_path, machine):
     for answers in ("n\n", "\n", ""):  # no, Enter, and a terminal that went away
         r = run_installer(tmp_path, stubs=WORLD, answers=answers)
-        assert r.code == 1 and r.called("sudo") == ["sudo -v"] and not r.called("git")
+        assert r.code == 1 and r.called("sudo") == ASKED_FOR_SUDO and not r.called("git")
         assert "sudo install -d -o someone -m 755 " in r.asked and "/opt/teamai" in r.asked
         assert "run the same command again" in r.said
 
@@ -397,6 +404,83 @@ def test_an_unclear_answer_asks_again(tmp_path, machine):
     r = run_installer(tmp_path, stubs=WORLD, answers="maybe\nyes\n")
     assert_handed_over(r, machine, "app")
     assert r.asked.count("[y/N]") == 2
+
+
+def test_passwordless_sudo_is_accepted(tmp_path, machine):
+    # Ubuntu's cloud images: every command is allowed without a password, and `sudo -v` still wants one.
+    sudo = 'case "$1" in -v) exit 1 ;; -n) exit 0 ;; esac\n' + WORLD["sudo"]
+    assert_handed_over(run_installer(tmp_path, stubs={**WORLD, "sudo": sudo}, answers="y\n"), machine, "app")
+
+
+# --- one at a time, and Ctrl-C -------------------------------------------------------------------
+
+def test_a_second_copy_is_refused(tmp_path, machine):
+    machine.install(VERSION)
+    (machine.opt / "upgrade.json").write_text("{}")  # the first copy is in the middle of a switch
+    held = os.open(machine.home, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = refused(tmp_path, machine)
+    finally:
+        os.close(held)
+    assert "The installer is already running in another terminal." in r.said
+    assert {c.split(" ")[0] for c in r.calls} == {"id"}
+
+
+def test_no_flock_is_refused(tmp_path, machine, monkeypatch):
+    monkeypatch.setattr(f"{__name__}.REAL_TOOLS", [t for t in REAL_TOOLS if t != "flock"])
+    assert "flock" in refused(tmp_path, machine).said
+
+
+def test_the_next_stage_holds_the_lock_and_other_programs_do_not(tmp_path, machine):
+    (machine.fake / "packages").write_text("git\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\ny\n")
+    assert_handed_over(r, machine, "app")
+    assert (machine.fake / "lock-at-the-end").read_text() == "held\n"
+    holders = (machine.fake / "lock-holders").read_text().splitlines()
+    assert f"{machine.opt}/app/backend/.venv/bin/python -m app.installer install" in holders
+    could_outlive = ("sudo ", "apt-get ", "git ", "curl ", "python3 -m venv", "-m pip", "-c import app")
+    assert not [h for h in holders if any(word in h for word in could_outlive)]
+
+
+def test_ctrl_c_during_the_package_refresh_stops(tmp_path, machine):
+    # sudo can run apt on a terminal of its own: then Ctrl-C reaches apt and not the script.
+    (machine.fake / "packages").write_text("git\n")
+    r = run_installer(tmp_path, stubs={**WORLD, "apt-get": "kill -INT $$"}, answers="y\ny\n")
+    assert r.code == 1 and "Stopped." in r.said and "run the same command again" in r.said
+    assert r.called("apt-get") == ["apt-get update"] and not r.called("git")
+
+
+def test_failed_package_refresh_still_tries_to_install(tmp_path, machine):
+    (machine.fake / "packages").write_text("git\n")
+    apt = '[ "$1" = update ] && exit 100\n' + WORLD["apt-get"]
+    assert_handed_over(run_installer(tmp_path, stubs={**WORLD, "apt-get": apt}, answers="y\ny\n"), machine, "app")
+
+
+@pytest.mark.parametrize("switching", [False, True])
+def test_ctrl_c_while_looking_at_the_environment_is_not_a_broken_one(tmp_path, machine, switching):
+    app = machine.install(VERSION)
+    (app / "backend/.venv/killed-by").write_text("INT")
+    if switching:
+        machine.install("0.3.9", "app.previous")
+        (machine.opt / "upgrade.json").write_text("{}")
+    r = refused(tmp_path, machine)
+    assert "Stopped." in r.said and not any("venv" in c and "import" not in c for c in r.calls)
+    assert not any("app.previous" in c for c in r.calls)
+
+
+def test_environment_that_crashes_is_rebuilt(tmp_path, machine):
+    app = machine.install(VERSION)
+    (app / "backend/.venv/killed-by").write_text("SEGV")
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD), machine, "app")
+    assert not (app / "backend/.venv/killed-by").exists()
+
+
+@pytest.mark.parametrize("name", ["dpkg-query", "sudo", "id"])
+def test_ctrl_c_in_another_check_stops(tmp_path, machine, name):
+    r = run_installer(tmp_path, stubs={**WORLD, name: "kill -INT $$"}, answers="y\ny\n")
+    assert r.code == 1 and "Stopped." in r.said and len(r.called(name)) == 1
+    assert not r.called("apt-get") and not r.called("git")
 
 
 # --- packages ------------------------------------------------------------------------------------
@@ -511,7 +595,7 @@ def test_failed_download_stops_and_the_next_run_finishes(tmp_path, machine):
     assert r.code == 1 and "run the same command again" in r.said and not (machine.opt / "app").exists()
     r = run_installer(tmp_path, stubs=WORLD)  # the folder is there: no sudo question left
     assert_handed_over(r, machine, "app")
-    assert r.called("sudo") == ["sudo -v"]
+    assert r.called("sudo") == ASKED_FOR_SUDO
 
 
 @pytest.mark.parametrize("problem", ["pip-fails", "imports-fail"])
