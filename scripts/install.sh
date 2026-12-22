@@ -331,11 +331,12 @@ find_missing_packages() {
   local package state status
   MISSING=()
   for package in "${PACKAGES[@]}"; do
-    # A bus that is there is enough: some systems have it from another package.
-    if [ "$package" = dbus-user-session ] && start_user_bus; then continue; fi
     status=0
     state="$(LC_ALL=C.UTF-8 dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" || status=$?
     stop_if_killed "$status"
+    # The user's D-Bus can come from another package (dbus-broker): a running bus means dbus-user-session
+    # need not be installed. Whether a bus is then started is start_user_bus's job, named where it is called.
+    if [ "$package" = dbus-user-session ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ]; then continue; fi
     case "$state" in
       *" ok installed") ;;
       *) MISSING+=("$package") ;;
@@ -358,6 +359,7 @@ install_packages() {
   stop_if_killed "$status"
   if [ "$status" != 0 ]; then say "The package lists could not all be refreshed. Trying with the ones here."; fi
   "${install[@]}" 9<&- || die_resumable "The packages could not be installed."
+  start_user_bus || true  # dbus-user-session, if it was just installed, starts no bus until a login without this
   find_missing_packages
   [ ${#MISSING[@]} -eq 0 ] || die_resumable "These packages are still missing: ${MISSING[*]}."
 }
@@ -461,7 +463,11 @@ main() {
   finish_interrupted_upgrade
   compare_versions
   if [ "$PLAN" = ready ]; then
-    start_user_bus || true # when it is still missing, the check of the sandbox says what to do
+    # TeamAI already runs. If its sandbox was off only because the bus was missing, start the bus and
+    # restart it so it finds the sandbox now; when the bus is still missing, the sandbox check says what to do.
+    if [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ] && start_user_bus; then
+      systemctl --user restart teamai >/dev/null 2>&1 9<&- || true
+    fi
     hand_over app
   fi
 

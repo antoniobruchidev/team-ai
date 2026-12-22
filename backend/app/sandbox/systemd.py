@@ -29,8 +29,8 @@ IN_CLOEXEC = 0o2000000
 # A unit's own timeout is the caller's job; this only catches a run whose backend went away.
 RUNTIME_SLACK_S = 60
 NO_PASTA = "no network helper (install passt)"
-NO_BUS = ("your account has no D-Bus: install the package dbus-user-session, run `systemctl --user daemon-reload` and "
-          "`systemctl --user start dbus.socket`, then restart TeamAI")
+NO_BUS = ("your account has no D-Bus: install the package dbus-user-session, run `systemctl --user daemon-reload` "
+          "and `systemctl --user start dbus.socket`, then `systemctl --user restart teamai`")
 # The first with a name server that is not on the loopback. The second has the servers behind systemd-resolved.
 RESOLV_CONFS = [Path("/etc/resolv.conf"), Path("/run/systemd/resolve/resolv.conf")]
 PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
@@ -84,7 +84,7 @@ def nameserver() -> str | None:
             lines = file.read_text(errors="replace").splitlines()
         except OSError:
             continue
-        for words in (line.split() for line in lines):
+        for words in (line.split("#", 1)[0].split() for line in lines):
             try:
                 if len(words) == 2 and words[0] == "nameserver":
                     address = ipaddress.IPv4Address(words[1])

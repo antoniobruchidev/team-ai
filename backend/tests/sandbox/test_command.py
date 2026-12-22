@@ -295,6 +295,7 @@ def test_without_a_name_server_the_rules_are_as_they_were():
 
 @pytest.mark.parametrize("files, found", [
     ({"etc/resolv.conf": "# mine\nsearch x\nnameserver 192.168.1.1\nnameserver 9.9.9.9\n"}, "192.168.1.1"),
+    ({"etc/resolv.conf": "nameserver 192.168.1.1 # the router\n"}, "192.168.1.1"),
     # systemd-resolved's own address is on the loopback, which the sandbox cannot reach: its other file has the real ones.
     ({"etc/resolv.conf": "nameserver 127.0.0.53\n", "run/systemd/resolve/resolv.conf": "nameserver 10.0.0.1\n"}, "10.0.0.1"),
     ({"etc/resolv.conf": "nameserver fe80::1\nnameserver nonsense; drop\nnameserver\n"}, None),
