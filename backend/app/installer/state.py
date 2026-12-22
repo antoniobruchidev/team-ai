@@ -61,6 +61,7 @@ class State:
     finished: bool = False
     phone: Literal["", "yes", "no"] = ""  # whether TeamAI will be used from one
     restart_needed: bool = False  # .env changed and TeamAI still runs with the old one
+    setup_pending: bool = False  # the Operator's user may not have what agents and owner_reads_home say
     unknown: dict = field(default_factory=dict)  # a newer version's keys, saved back as they were
 
     @classmethod
@@ -94,7 +95,7 @@ class State:
 def _fits(key: str, value: object) -> bool:
     if key in ("agents", "skipped", "added_profiles"):
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
-    if key in ("owner_reads_home", "added_delegation", "finished", "restart_needed"):
+    if key in ("owner_reads_home", "added_delegation", "finished", "restart_needed", "setup_pending"):
         return isinstance(value, bool)
     if key == "serve_port":
         return value is None or type(value) is int

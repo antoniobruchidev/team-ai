@@ -275,8 +275,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
 - `cli.py` — The teamai command (install, setup, open, status, uninstall) and the installer's steps in their order. <!--hash:c0f58358-->
 - `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:d71a6ec4-->
-- `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:24721e3a-->
-- `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:780d8859-->
+- `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:51b76409-->
+- `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:9268589f-->
 - `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:3a93102c-->
 
 ## backend/app/library/
@@ -679,8 +679,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:e4c35bc7-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:d1376ffb-->
 - `test_service.py` — Tests the unit, private files, sandbox permissions, start and stop, health, owner API and the teamai command file. <!--hash:e43b8ab1-->
-- `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:372a6cb5-->
-- `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:18a09cbd-->
+- `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:fe075abe-->
+- `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:1c007560-->
 - `test_system.py` — Tests sudo consent, the questions, running commands, the masked log and the one-installer-at-a-time lock. <!--hash:b058ec7e-->
 
 ## backend/tests/library/

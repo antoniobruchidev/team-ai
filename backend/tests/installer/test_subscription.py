@@ -36,6 +36,7 @@ OPERATOR_SETTINGS = {
     "HARNESS_OPERATOR_PYTHON": "/var/lib/harness-operator/mcp-venv/bin/python",
     "HARNESS_OPERATOR_REPOS": "/var/lib/harness/repos"}
 DEFAULT = "HARNESS_DEFAULT_OPERATOR_AGENT"
+REAL_OPEN = subscription._open  # conftest.py replaces it in every test
 
 
 class Computer(ServiceSystem):
@@ -267,6 +268,41 @@ def test_only_https_is_followed():
         follow.redirect_request(request, None, 302, "Found", Message(), "http://host.example/x")
     moved = follow.redirect_request(request, None, 302, "Found", Message(), "https://other.example/x")
     assert moved.full_url == "https://other.example/x"
+
+
+@pytest.fixture
+def openers(monkeypatch):
+    """Every opener that is asked to open something; none of them does."""
+    used = []
+
+    def record(self, request, *args, **kwargs):
+        used.append((self, request))
+        return Response(b"")
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", record)
+    return used
+
+
+def test_the_real_download_refuses_http(openers):
+    with pytest.raises(urllib.error.URLError, match="not https"):
+        REAL_OPEN("http://host.example/x")
+    assert openers == []
+
+
+def test_the_real_download_refuses_a_redirect_to_http(openers):
+    REAL_OPEN("https://host.example/x")
+    [(opener, request)] = openers
+    request.timeout = 60
+
+    def redirect(address):
+        headers = Message()
+        headers["Location"] = address
+        return opener.error("http", request, io.BytesIO(), 302, "Found", headers)
+
+    with pytest.raises(urllib.error.URLError, match="not https"):
+        redirect("http://host.example/y")
+    assert len(openers) == 1
+    redirect("https://other.example/y")
+    assert openers[1][1].full_url == "https://other.example/y"
 
 
 def test_an_unknown_processor(tmp_path):
@@ -622,6 +658,74 @@ def test_adding_the_other_one_keeps_the_first(paths, connect, claude, codex):
 def test_one_that_was_recorded_but_never_set_up_does_not_come_back(connect, claude):
     system = Computer(["claude", "", *["y"] * 4])
     assert connect(system, agents=["codex"]).agents == ["claude"]
+
+
+def test_a_look_up_that_timed_out_does_not_drop_the_first_one(connect, claude, codex):
+    system = Computer(["codex", *["y"] * 4], {f"{LOOK}/claude --version": Result(124, "", "Stopped")},
+                      signed=["claude"])
+    assert connect(system, agents=["claude"]).agents == ["claude", "codex"]
+
+
+# --- the answer about reading ---
+
+def stopped(connect, paths, system, error=Declined) -> State:
+    """The record after a step that stopped, saved as the installer does."""
+    with pytest.raises(error):
+        connect(system)
+    return State.load(paths)
+
+
+def test_a_yes_for_claude_does_not_open_the_home_for_codex_alone(paths, connect, claude, codex):
+    assert stopped(connect, paths, Computer(["claude", "", "n"])).owner_reads_home
+    system = Computer(["codex", *["y"] * 4])
+    state = connect(system)
+    assert state.agents == ["codex"] and not state.owner_reads_home
+    program = f"{paths.root}/download/codex/package/vendor/{platform.machine()}-unknown-linux-musl/bin/codex"
+    assert setup_call(system) == (f"sudo bash {paths.app}/scripts/setup-operator-user.sh --owner {ME} "
+                                  f"--repo {paths.app} --no-claude --codex {program}")
+
+
+@pytest.mark.parametrize("answer, code, error", [("n", 0, Declined), ("y", 1, StepFailed)])
+def test_a_changed_answer_that_was_not_applied_is_applied_by_the_next_run(paths, connect, claude, answer, code, error):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    state = stopped(connect, paths, Computer(["claude", "n", answer], {"sudo bash": Result(code, "", "")},
+                                             signed=["claude"]), error)
+    assert not state.owner_reads_home and state.setup_pending
+    system = Computer([], signed=["claude"])
+    assert not subscription.done(Ctx(system, paths, state)) and system.calls == []
+    system = Computer(["claude", "n", *["y"] * 3], signed=["claude"])
+    state = connect(system)
+    assert "--owner-reads-home" not in setup_call(system) and not state.setup_pending
+    assert subscription.done(Ctx(system, paths, state))
+
+
+def test_an_answer_is_not_recorded_without_the_mark(paths, connect, claude, codex):
+    """The step stops between the answer and the setup: at the question about the look-ups."""
+    connect(Computer(["both", "", *["y"] * 5]))
+    state = State.load(paths)
+    with pytest.raises(Declined):
+        subscription.run(Ctx(Computer(["claude", "n", "n"]), paths, state))
+    assert state.owner_reads_home or state.setup_pending
+
+
+def test_later_does_not_hide_a_setup_that_was_not_applied(paths, connect, claude):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    stopped(connect, paths, Computer(["claude", "n", "n"]))
+    system = Computer(["later"])
+    state = connect(system)
+    assert "do not apply yet" in system.output.getvalue()
+    assert not subscription.done(Ctx(system, paths, state))
+
+
+@pytest.mark.parametrize("answer, pending", [("y", False), ("n", True)])
+def test_the_setup_alone_keeps_the_mark_too(paths, answer, pending):
+    state = State.load(paths)
+    state.agents = ["claude"]
+    try:
+        subscription.operator_setup(Computer([answer]), paths, state)
+    except Declined:
+        pass
+    assert State.load(paths).setup_pending is state.setup_pending is pending
 
 
 def test_a_second_time_asks_nothing_and_restarts_nothing(paths, connect, claude):

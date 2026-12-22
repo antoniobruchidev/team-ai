@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from . import service
 from .state import Paths, State, env_get, env_set
-from .system import Declined, Result, StepFailed, System
+from .system import TIMED_OUT, Declined, Result, StepFailed, System
 
 if TYPE_CHECKING:
     from .cli import Ctx
@@ -79,7 +79,7 @@ LOOK_UPS.append(_look_up("codex", _SANDBOX_TEST))
 
 def done(ctx: "Ctx") -> bool:
     state = ctx.state
-    if SKIPPED in state.skipped and LOGIN_CHECK not in state.skipped:
+    if SKIPPED in state.skipped and LOGIN_CHECK not in state.skipped and not state.setup_pending:
         return True  # the person chose that; `teamai setup` offers it again
     # Looking up a sign-in needs the person's yes, so what is known without it goes first.
     return _is_set_up(ctx.paths, state) and all(signed_in(ctx.sys, agent) for agent in state.agents)
@@ -87,7 +87,8 @@ def done(ctx: "Ctx") -> bool:
 
 def _is_set_up(paths: Paths, state: State) -> bool:
     """As far as the record and .env say."""
-    return bool(state.agents) and LOGIN_CHECK not in state.skipped and _settings_ready(paths, state)
+    return (bool(state.agents) and not state.setup_pending and LOGIN_CHECK not in state.skipped
+            and _settings_ready(paths, state))
 
 
 def run(ctx: "Ctx") -> None:
@@ -100,15 +101,21 @@ def run(ctx: "Ctx") -> None:
     if choice == "later":
         if not _is_set_up(paths, state):
             _skip(state, SKIPPED)
-            sys.say("The Operator cannot start until you connect one. To do it, run: teamai setup")
+            sys.say("The Operator's setup was not finished, so your last answers do not apply yet. To finish it, "
+                    "run: teamai setup" if state.setup_pending else
+                    "The Operator cannot start until you connect one. To do it, run: teamai setup")
         return
     chosen = ["claude", "codex"] if choice == "both" else [choice]
+    reads = state.owner_reads_home
     if "claude" in chosen:
         _get_claude(sys, paths)
-        state.owner_reads_home = _ask_to_read(sys)
+        reads = _ask_to_read(sys)
     # What is there stays. The record alone is not enough: an earlier try may have stopped before it was there.
-    state.agents = [agent for agent in NAMES
-                    if agent in chosen or agent in state.agents and _is_installed(sys, agent)]
+    agents = [agent for agent in NAMES
+              if agent in chosen or agent in state.agents and not _is_missing(sys, agent)]
+    state.setup_pending = True  # before the answers: they are never recorded without it
+    state.agents = agents
+    state.owner_reads_home = reads and "claude" in agents  # the yes was for Claude's conversations
     _unskip(state, SKIPPED)
     state.save()
     if state.agents == ["codex"]:
@@ -261,7 +268,9 @@ def _plain(member: tarfile.TarInfo) -> tarfile.TarInfo:
 def operator_setup(sys: System, paths: Paths, state: State) -> None:
     """Makes or updates the Operator's user with what `state` says, and asks only for the sudo command.
     Codex is downloaded when the Operator does not have this release's version; finding that out asks
-    for the look-ups, unless they were allowed already."""
+    for the look-ups, unless they were allowed already. state.setup_pending stays until it succeeded."""
+    state.setup_pending = True
+    state.save()
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
               "--repo", str(paths.app)]
     if "claude" not in state.agents:
@@ -274,6 +283,8 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
             _run_setup(sys, [*script, "--codex", str(program)])
     else:
         _run_setup(sys, script)
+    state.setup_pending = False
+    state.save()
 
 
 def _run_setup(sys: System, script: list[str]) -> None:
@@ -314,8 +325,9 @@ def _look(sys: System, agent: str, argv: list[str], *, private: bool = False) ->
     return sys.run_approved(_look_up(agent, argv), cwd=_ANYWHERE, private=private)
 
 
-def _is_installed(sys: System, agent: str) -> bool:
-    return _look(sys, agent, _VERSION).code == 0
+def _is_missing(sys: System, agent: str) -> bool:
+    """A look-up that took too long does not say so."""
+    return _look(sys, agent, _VERSION).code not in (0, TIMED_OUT)
 
 
 def _codex_version(sys: System) -> str:
