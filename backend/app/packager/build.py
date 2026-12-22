@@ -110,11 +110,16 @@ def _models_yaml(catalog: Catalog, shared: Catalog, used: set[str]) -> str:
     return yaml.safe_dump({"providers": providers, "models": models}, sort_keys=False)
 
 
-def _requirements() -> str:
+def _project() -> dict:
+    """TeamAI's own name, version and dependencies. Read from the file: an installed TeamAI's Python
+    environment holds the dependencies only, so TeamAI itself has no package metadata there."""
     pyproject = Path(app_package.__file__).resolve().parent.parent / "pyproject.toml"
-    deps = tomllib.loads(pyproject.read_text())["project"]["dependencies"]
+    return tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+
+
+def _requirements() -> str:
     lines = []
-    for dep in deps:
+    for dep in _project()["dependencies"]:
         m = _REQUIREMENT.match(dep)
         lines.append(f"{m.group(1)}{m.group(2) or ''}=={metadata.version(m.group(1))}")
     return "\n".join(lines) + "\n"
@@ -220,7 +225,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "name": wf.name,
             "package_version": number,
             "workflow_revision": wf.revision,
-            "teamai_version": metadata.version("harness-canvas-backend"),
+            "teamai_version": _project()["version"],
             "engine_git": engine_git,
             "python": ">=3.12",
             "nodes": [{"path": n.id, "type": n.type} for n in flat.nodes if n.type != "operator"],
