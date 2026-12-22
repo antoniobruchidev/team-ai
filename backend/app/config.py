@@ -2,7 +2,7 @@ import logging
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # The operator runs as its own OS user through one sudo rule (scripts/setup-operator-user.sh).
     # Unset (or with operator_dir unset), Start refuses: the Operator never runs as the owner.
     operator_os_user: str | None = None
+    # The agent of a workflow's Operator until one is chosen on its node; the installer sets `codex`
+    # on a machine set up with Codex alone.
+    default_operator_agent: Literal["claude_code", "opencode", "codex"] = "claude_code"
     operator_sudo: list[str] = ["sudo", "-n", "-H"]
     operator_claude: Path | None = None  # None: <that user's home>/.local/bin/claude
     operator_python: Path | None = None  # runs the MCP server; None: the backend's own python

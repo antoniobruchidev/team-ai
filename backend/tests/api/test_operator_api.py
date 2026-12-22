@@ -71,6 +71,12 @@ def _status(client):
     return r.json()
 
 
+def test_a_new_workflows_operator_uses_the_configured_default_agent(settings):
+    with TestClient(create_app(settings.model_copy(update={"default_operator_agent": "codex"}))) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        assert _status(c)["agent"] == "codex"
+
+
 def _wait(pred, timeout=8.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

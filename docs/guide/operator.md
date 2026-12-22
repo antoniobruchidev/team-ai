@@ -12,7 +12,7 @@ When a Claude Code Operator starts or restarts, wakes wait about 8 seconds befor
 
 ## Choosing the agent
 
-A workflow's Operator is Claude Code by default. To use OpenCode instead, stop the Operator and, on the Operator node, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
+A workflow's Operator is Claude Code by default. `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env` (`claude_code`, `opencode` or `codex`), read when TeamAI starts, changes that default, for example to `codex` on a machine set up with Codex alone. It applies to workflows whose settings were never saved; the others keep the agent they have. To use OpenCode instead, stop the Operator and, on the Operator node, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
 
 - **The key.** Paste the provider's key in Settings → Models (see `docs/guide/settings.md`), or put it in `.env` under that provider's `api_key_env` (`OPENAI_API_KEY` for `openai`). A saved key wins over `.env`. Start is refused with "add a key for openai in Settings → Models" when a provider that needs a key has neither. With no model chosen, Start is refused with "choose a model for OpenCode (provider/model)". The key is read by the backend and never reaches OpenCode.
 - **Suggestions.** The Model field suggests the models in Settings → Models whose provider has a key (saved or in `.env`) or is local. To see another model suggested, add its key, or add the model there with its price.
