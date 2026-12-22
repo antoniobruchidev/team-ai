@@ -277,6 +277,15 @@ def test_a_hidden_value_never_reaches_the_log(tmp_path):
     assert "https://host.example/#tok'en one now" in system.stdout.getvalue()
 
 
+def test_a_command_reads_and_writes_open_files_byte_for_byte(tmp_path):
+    data = bytes(range(256)) * 1000
+    (tmp_path / "in").write_bytes(data)
+    system = System(tmp_path / "log")
+    with open(tmp_path / "in", "rb") as source, open(tmp_path / "out", "wb") as target:
+        done = system.run(["sh", "-c", "cat; echo oops >&2; exit 3"], read_from=source, write_to=target)
+    assert done == Result(3, "", "oops\n") and (tmp_path / "out").read_bytes() == data
+
+
 def test_the_log_is_private_whatever_the_umask(tmp_path):
     folder = tmp_path / "state"
     folder.mkdir()

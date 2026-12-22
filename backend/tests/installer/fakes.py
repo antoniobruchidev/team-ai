@@ -34,7 +34,8 @@ class FakeSystem(System):
         self.folders: list[str | None] = []
         self.private: list[str] = []
 
-    def run(self, argv, *, input=None, timeout=60, env=None, cwd=None, private=False) -> Result:
+    def run(self, argv, *, input=None, timeout=60, env=None, cwd=None, private=False, read_from=None,
+            write_to=None) -> Result:
         command = " ".join(argv)
         self.calls.append(command)
         self.inputs.append(input)

@@ -280,7 +280,7 @@ def assert_untouched(paths, box):
 
 
 def test_too_little_space(ready, monkeypatch):
-    monkeypatch.setattr(upgrade, "_free", lambda folder: 1000)
+    monkeypatch.setattr(upgrade, "free", lambda folder: 1000)
     box = Box(ready)
     with pytest.raises(StepFailed, match="free"):
         run_upgrade(ready, box)
@@ -473,7 +473,7 @@ def test_a_full_disk_during_the_backup(ready, monkeypatch):
 def test_recover_on_a_full_disk(ready, monkeypatch):
     before = stored(ready)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(upgrade, "_sync", lambda sys, folder: None)
+        patch.setattr(upgrade, "sync", lambda sys, folder: None)
         patch.setattr(upgrade, "write_private", lambda path, text, real=upgrade.write_private:
                       cut_power() if path.name == "backup.json" else real(path, text))
         with pytest.raises(PowerCut):
@@ -496,7 +496,7 @@ def test_the_operators_closed_folders_count(ready, monkeypatch):
     closed.mkdir()
     (closed / "big").write_bytes(b"x" * 3_000_000)
     monkeypatch.setattr(upgrade, "MARGIN", 0)
-    monkeypatch.setattr(upgrade, "_free", lambda folder: 3_000_000)
+    monkeypatch.setattr(upgrade, "free", lambda folder: 3_000_000)
     seen = []
 
     class Sudo(Box):
@@ -537,8 +537,8 @@ def test_a_backup_of_the_same_name_is_not_touched(ready, monkeypatch):
 
 def test_moves_by_root_are_on_the_disk_before_the_journal_says_so(ready, monkeypatch):
     order = []
-    real = upgrade._sync_folder
-    monkeypatch.setattr(upgrade, "_sync_folder", lambda folder: (order.append(folder), real(folder)))
+    real = upgrade.sync_folder
+    monkeypatch.setattr(upgrade, "sync_folder", lambda folder: (order.append(folder), real(folder)))
 
     class Seen(Box):
         def run(self, argv, **kwargs):

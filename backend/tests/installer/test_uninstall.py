@@ -1,0 +1,868 @@
+"""Uninstalling and coming back, with real folders under tmp_path. The commands that read and copy files
+run for real there, without their sudo; those that delete, and what belongs to the system, are made up."""
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app.installer import cli, phone, service, subscription, uninstall, upgrade
+from app.installer.cli import Ctx
+from app.installer.state import State, env_get
+from app.installer.system import Result, StepFailed, System
+
+from .fakes import ServiceSystem, made_paths
+from .test_upgrade import LIVE, PowerCut, moments, release  # noqa: F401 (a fixture)
+
+BACKEND = Path(__file__).resolve().parents[2]
+USER = "harness-operator"
+AS_OPERATOR = f"sudo -u {USER} -H "
+REAL = {"cp", "git", "sync", "tar", "du", "sh", "chmod"}
+SERVED = {"TCP": {"443": {"HTTPS": True}},
+          "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7440"}}}}}
+ALL = ("y", "", "y")  # remove it, keep the data, allow the commands
+
+
+class Computer(ServiceSystem):
+    """One with the Operator's user. `cut` counts down to a power cut."""
+
+    def __init__(self, paths, answers=ALL, results=None, running=True, cut=None, served=SERVED):
+        super().__init__(list(answers), {"tailscale serve status": Result(0, json.dumps(served), ""),
+                                         "sudo userdel": Result(0, "", ""), **(results or {})}, paths.log, running)
+        self.paths, self.top, self.cut = paths, paths.root.parent, cut
+        self.processes = True  # the Operator's user has some
+        self.as_root: list[list[str]] = []  # what ran through sudo
+
+    def moment(self) -> None:
+        if self.cut is not None:
+            self.cut -= 1
+            if self.cut < 0:
+                raise PowerCut
+
+    def inside(self, argv) -> None:
+        assert all(word.startswith(str(self.top)) for word in argv if word.startswith("/")), argv
+
+    def run(self, argv, **kwargs) -> Result:
+        self.moment()
+        if argv[0] == "sudo":
+            self.as_root.append(argv)
+        result = super().run(argv, **kwargs)
+        if result == Result(0, "", ""):
+            result = self.act(argv, kwargs)
+        self.moment()
+        return result
+
+    def act(self, argv, kwargs) -> Result:
+        plain = argv
+        while plain[0] == "sudo":
+            plain = plain[1:]
+            while plain[0].startswith("-"):
+                plain = plain[2:] if plain[0] in ("-u", "-g") else plain[1:]
+        name, etc = plain[0], self.top / "system/etc"
+        if name in REAL:
+            assert argv[0] != "sudo" or " ".join(argv).startswith((AS_OPERATOR, "sudo sudo -u ")), argv
+            self.inside([word for word in plain[1:] if word != plain[2]] if name == "sh" else plain)
+            return System.run(self, plain, **kwargs)
+        if name == "pkill":
+            had, self.processes = self.processes, False
+            return Result(0 if had else 1, "", "")
+        if name == "userdel":
+            assert not self.processes
+            (etc / "passwd").write_text("root:x:0:0::/root:/bin/sh\n")
+        elif name == "groupdel":
+            assert USER not in (etc / "passwd").read_text()
+            (etc / "group").write_text("root:x:0:\n")
+        elif name in ("rm", "rmdir"):
+            assert argv[0] == "sudo"
+            self.inside(plain)
+            for word in plain[1:]:
+                path = Path(word)
+                if not word.startswith("/") or not os.path.lexists(path):
+                    continue
+                if name == "rmdir":
+                    path.rmdir()
+                elif path.is_dir() and not path.is_symlink():
+                    assert "-rf" in plain
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        return Result(0, "", "")
+
+    @property
+    def shown(self) -> str:
+        return self.output.getvalue()
+
+
+def ran(box, *starts) -> list[str]:
+    return [call for call in box.calls if call.startswith(starts)]
+
+
+@pytest.fixture
+def paths(tmp_path):
+    made = made_paths(tmp_path)
+    return replace(made, operator_files=tmp_path / "system/var/lib/harness/operator",
+                   log=tmp_path / "home/state/teamai/install.log")
+
+
+@pytest.fixture(autouse=True)
+def _here(monkeypatch):
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    monkeypatch.chdir(BACKEND)
+    names = ("data folder and settings",)
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name in names])
+
+
+def write(file: Path, text: str, mode: int = 0o600) -> Path:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    file.chmod(mode)
+    return file
+
+
+MODELS = "models:\n  - {id: a, provider: p, input_per_m: 1}\n  - {id: b, provider: p, input_per_m: 1}\n"
+
+
+@pytest.fixture
+def ready(paths, teamai, system_root, tmp_path):
+    """An installed TeamAI with things in it, and all that the installer adds."""
+    release(paths.app, "0.4.0", models=MODELS)
+    commit(paths.app)
+    write(paths.app / ".env", "OPENAI_API_KEY='sk-mine'\nHARNESS_PUBLIC_URL='https://box.example.ts.net'\n")
+    write(paths.app / "config/local-models.yaml", "models: [{id: own}]\n")
+    write(paths.app / "config/models.yaml", MODELS.replace("id: a, provider: p, input_per_m: 1",
+                                                           "id: a, provider: p, input_per_m: 9"))
+    write(paths.app / ".claude/agents/teamai/helper.md", "agent")
+    write(paths.data / "runs.db", "runs")
+    write(paths.tickets / "one.md", "ticket")
+    write(paths.config / "owner_token", teamai.token)
+    write(paths.log, "from the install\n")
+    write(paths.unit, service.unit_text(paths))
+    write(paths.command, service.command_text(paths))
+    operator_parts(system_root)
+    write(system_root / "etc/apparmor.d/teamai-bwrap", "ours")
+    write(system_root / "etc/systemd/system/user@.service.d/teamai-delegate.conf", service.DELEGATION)
+    write(system_root / "var/lib/systemd/linger" / service.account(), "")
+    state = State.load(paths)
+    state.version, state.finished, state.phone, state.agents = "0.4.0", True, "yes", ["claude", "codex"]
+    state.serve_port, state.added_profiles, state.added_delegation = 443, ["teamai-bwrap"], True
+    state.save()
+    return paths
+
+
+def commit(app: Path) -> None:
+    for argv in (["init", "-q"], ["add", "config"], ["commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", app, "-c", "user.name=x", "-c", "user.email=x@example.com", *argv], check=True)
+
+
+def operator_parts(system: Path) -> None:
+    write(system / "etc/passwd", f"root:x:0:0::/root:/bin/sh\n{USER}:x:990:990::/var/lib/{USER}:/bin/bash\n", 0o644)
+    write(system / "etc/group", f"root:x:0:\n{USER}:x:{os.getgid()}:me\n", 0o644)
+    write(system / "etc/sudoers.d/harness-operator", "rule")
+    harness, home = system / "var/lib/harness", system / "var/lib/harness-operator"
+    write(harness / "repos/tool/main.py", "code")
+    write(harness / "repos/tool/auth.json", "a file of the project")
+    write(harness / "repos/tool/.codex/deep/er/auth.json", "LOGIN")
+    (harness / "repos/tool/etc").symlink_to("/etc")
+    (harness / "repos/tool/up").symlink_to("../../../../..")
+    write(harness / "repos/tool/--checkpoint-action=exec=sh\n", "odd name")
+    write(harness / "operator/flow/memory/MEMORY.md", "notes", 0o640)
+    write(harness / "operator/flow/private.json", "of the person, closed", 0o600)
+    (harness / "operator/flow/memory").chmod(0o2770)
+    write(home / ".claude/projects/-opt/one.jsonl", "talk")
+    write(home / ".claude/projects/.credentials.json", "LOGIN")
+    write(home / ".claude/.credentials.json", "LOGIN")
+    write(home / ".codex/sessions/2026/two.jsonl", "codex talk")
+    write(home / ".codex/sessions/auth.json", "LOGIN")
+    write(home / ".codex/auth.json", "LOGIN")
+
+
+def lib(paths, name="") -> Path:
+    return paths.root.parent / "system/var/lib" / name
+
+
+def etc(paths, name) -> Path:
+    return paths.root.parent / "system/etc" / name
+
+
+def run(box, command="uninstall") -> int:
+    return cli.main([command], box, box.paths)
+
+
+def archives(paths, pattern="*.tar") -> list[Path]:
+    return sorted((paths.data / "operator-archive").glob(pattern))
+
+
+def contents(archive: Path) -> dict[str, str | None]:
+    with tarfile.open(archive) as tar:
+        return {m.name: tar.extractfile(m).read().decode() if m.isreg() else None for m in tar}
+
+
+def tree(folder: Path, modes=True) -> dict:
+    """Everything in a folder, itself included. Not the log, which every run writes."""
+    return {str(path.relative_to(folder)): (path.lstat().st_mode if modes else None, os.readlink(path)
+            if path.is_symlink() else path.read_bytes() if path.is_file() else None)
+            for path in [folder, *folder.rglob("*")] if path.name not in ("state", "teamai", "install.log")}
+
+
+def everything(top: Path) -> dict:
+    return {name: tree(top / name) for name in ("home", "opt", "system") if (top / name).exists()}
+
+
+def assert_removed(paths):
+    for gone in (paths.root, paths.command, paths.unit, lib(paths, "harness"), lib(paths, USER),
+                 etc(paths, "sudoers.d/harness-operator"), etc(paths, "apparmor.d/teamai-bwrap"),
+                 etc(paths, "systemd/system/user@.service.d/teamai-delegate.conf")):
+        assert not os.path.lexists(gone), gone
+    assert USER not in etc(paths, "passwd").read_text() + etc(paths, "group").read_text()
+
+
+# --- the questions ---
+
+def test_the_list_comes_first_and_no_changes_nothing(ready, tmp_path):
+    before = everything(tmp_path)
+    for answers in (["n"], [""]):
+        box = Computer(ready, answers)
+        assert run(box) == 0
+        assert everything(tmp_path) == before
+        assert box.calls == ["tailscale serve status --json"]
+    for named in (ready.unit, ready.root, ready.command, USER, lib(ready, "harness"), "teamai-bwrap", "443",
+                  ready.data, ready.config, ready.tickets, "Tailscale", "Claude Code", "Codex", "transcribe", "uv",
+                  "disable-linger"):
+        assert str(named) in box.shown, named
+
+
+def test_a_no_to_the_sudo_commands_changes_nothing(ready, tmp_path):
+    before = everything(tmp_path)
+    box = Computer(ready, ["y", "", "n"])
+    assert run(box) == 1
+    assert everything(tmp_path) == before and box.active == "active"
+    assert ran(box, "sudo", "systemctl") == []
+
+
+def test_every_sudo_command_was_shown_before_the_first_ran(ready):
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert box.shown.count("Allow these commands?") == 1
+    question = box.shown.index("Allow these commands?")
+    assert len(box.as_root) > 10
+    for argv in box.as_root:
+        assert f"    {shlex.join(argv)}\n" in box.shown[:question]
+
+
+def test_live_work_is_named_and_enter_means_no(ready, teamai, tmp_path):
+    teamai.answers["/api/workflows"] = LIVE
+    box = Computer(ready, ["y", "", ""])
+    assert run(box) == 1
+    assert "Leaflets" in box.shown and "Posters" in box.shown and "Quiet" not in box.shown
+    assert ran(box, "sudo", "systemctl") == [] and "Nothing was changed" in box.shown
+
+
+def test_a_teamai_that_is_stopped(ready):
+    box = Computer(ready, running=False)
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+
+
+def test_an_interrupted_upgrade_comes_first(ready):
+    write(ready.journal, "{}")
+    box = Computer(ready)
+    assert run(box) == 1 and box.calls == []
+
+
+# --- what goes and what stays ---
+
+def test_everything_the_installer_made_goes_and_the_data_stays(ready):
+    kept = {name: tree(getattr(ready, name)) for name in ("data", "tickets")}
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+    assert tree(ready.tickets) == kept["tickets"] and (ready.data / "runs.db").read_text() == "runs"
+    assert (ready.config / "owner_token").exists()
+    assert ran(box, "sudo tailscale") == ["sudo tailscale serve --https=443 off"]
+    assert not any("reset" in call for call in box.calls)
+    assert ran(box, "sudo apparmor_parser") == [f"sudo apparmor_parser -R {etc(ready, 'apparmor.d/teamai-bwrap')}"]
+    assert ran(box, "sudo loginctl") == []
+    state = State.load(ready)  # the marker by which an install knows the data
+    assert state.path.exists() and state == State(state.path)
+    end = box.shown[box.shown.index("Allow these commands?"):]
+    for place in (ready.data, ready.config, ready.log):
+        assert str(place) in end  # where secrets remain
+    assert service.COMMAND in end
+
+
+def test_the_order(ready):
+    box = Computer(ready)
+    assert run(box) == 0
+    wanted = ["systemctl --user disable --now teamai", "sudo pkill", f"{AS_OPERATOR}tar", "sudo find",
+              "sudo rm -f -- " + str(etc(ready, "sudoers.d/harness-operator")), "sudo userdel", "sudo groupdel",
+              "sudo rm -rf", f"sudo rm -f -- {ready.command}", f"sudo rmdir -- {ready.root}"]
+    places = [next(i for i, call in enumerate(box.calls) if call.startswith(start)) for start in wanted]
+    assert places == sorted(places)
+    assert places[-1] == len(box.calls) - 1
+    assert box.folders[places[2]] == "/"  # the Operator cannot enter the person's folders
+
+
+def test_what_the_operators_group_owns_in_the_kept_folders_becomes_the_persons(ready):
+    aside = ready.data.parent / ".data.teamai-20260101-000000-0.3.0"
+    aside.mkdir()
+    box = Computer(ready)
+    run(box)
+    [find] = ran(box, "sudo find")
+    for place in (ready.data, ready.config, ready.tickets, aside):
+        assert f" {place} " in find
+    assert find.endswith(f"( -user {USER} -o -group {USER} ) -exec chown -h -- {os.getuid()}:{os.getgid()} {{}} +")
+
+
+@pytest.mark.parametrize("values, stays", [
+    ({"added_profiles": []}, "apparmor.d/teamai-bwrap"),
+    ({"added_profiles": ["../passwd", "usr.bin.pasta"]}, "apparmor.d/usr.bin.pasta"),
+    ({"added_delegation": False}, "systemd/system/user@.service.d/teamai-delegate.conf")])
+def test_only_what_the_record_and_the_installer_know_is_taken_back(ready, values, stays):
+    record(ready, **values)
+    box = Computer(ready)
+    assert run(box) == 0
+    assert etc(ready, stays).exists() and etc(ready, "passwd").exists()
+
+
+def record(paths, **values):
+    state = State.load(paths)
+    for key, value in values.items():
+        setattr(state, key, value)
+    state.save()
+
+
+def test_an_operators_user_that_the_installer_did_not_make_stays(ready):
+    record(ready, agents=[], setup_pending=False)
+    before = tree(lib(ready))
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert tree(lib(ready)) == before and USER in etc(ready, "passwd").read_text()
+    assert ran(box, "sudo userdel", "sudo pkill", "sudo -u") == [] and etc(ready, "sudoers.d/harness-operator").exists()
+    assert f"The user {USER} was not made by this installer" in box.shown
+
+
+def test_a_setup_that_stopped_half_way_is_taken_back_too(ready):
+    record(ready, agents=["claude"], setup_pending=True)
+    shutil.rmtree(lib(ready, "harness"))
+    shutil.rmtree(lib(ready, f"{USER}/.claude"))
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert_removed(ready)
+
+
+def test_an_operators_user_that_was_never_made(ready):
+    record(ready, agents=[], setup_pending=False)
+    for name in ("harness", USER):
+        shutil.rmtree(lib(ready, name))
+    write(etc(ready, "passwd"), "root:x:0:0::/root:/bin/sh\n")
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert not ready.root.exists() and USER not in box.shown and archives(ready) == []
+
+
+# --- the serve entry ---
+
+OTHERS = {"TCP": {"443": {"HTTPS": True}}, "Web": {"box.example.ts.net:443": {"Handlers": {
+    "/": {"Proxy": "http://127.0.0.1:7440"}, "/photos": {"Proxy": "http://127.0.0.1:9000"}}}}}
+
+
+@pytest.mark.parametrize("served", [{}, OTHERS])
+def test_a_serve_entry_that_is_not_ours_stays(ready, served):
+    box = Computer(ready, served=served)
+    assert run(box) == 0
+    assert ran(box, "sudo tailscale") == [] and not ready.root.exists()
+
+
+@pytest.mark.parametrize("results", [
+    {"tailscale serve status": Result(1, "", "is tailscaled running?")},
+    {"sudo tailscale": Result(1, "", "unknown command off")}])
+def test_a_serve_entry_that_cannot_be_removed_is_left_to_the_person(ready, results):
+    box = Computer(ready, results=results)
+    assert run(box) == 0
+    assert_removed(ready)
+    end = box.shown[box.shown.index("Allow these commands?"):]
+    assert "sudo tailscale serve --https=443 off" in end
+
+
+# --- the Operator's files ---
+
+def test_the_archive(ready):
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    [archive] = archives(ready)
+    held = contents(archive)
+    for name, text in {"repos/tool/main.py": "code", "operator/flow/memory/MEMORY.md": "notes",
+                       "operator/flow/private.json": "of the person, closed",
+                       ".claude/projects/-opt/one.jsonl": "talk", ".codex/sessions/2026/two.jsonl": "codex talk",
+                       "repos/tool/auth.json": "a file of the project"}.items():
+        assert held[name] == text
+    assert "LOGIN" not in held.values() and not any(name.endswith(".credentials.json") for name in held)
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600 and archive.stat().st_uid == os.getuid()
+    assert stat.S_IMODE(archive.parent.stat().st_mode) == stat.S_IMODE(ready.data.stat().st_mode) & 0o700 == 0o700
+    with tarfile.open(archive) as tar:
+        assert tar.getmember("repos/tool/etc").issym()  # not followed
+    assert not any(name.startswith("repos/tool/etc/") for name in held)
+    reads = ran(box, AS_OPERATOR)
+    assert len(reads) == 3 and not any("tar" in call.split() for call in box.calls if not call.startswith(AS_OPERATOR))
+
+
+def test_what_going_back_from_an_upgrade_kept_is_in_the_archive_too(ready):
+    name = ".operator.teamai-20260101-000000-0.3.0"
+    write(lib(ready, f"harness/{name}/replaced/since.md"), "since")
+    box = Computer(ready)
+    assert run(box) == 0
+    with tarfile.open(archives(ready)[0]) as tar:  # it was the person's alone
+        assert tar.getmember(f"{name}/replaced/since.md").mode & 0o040
+    assert contents(archives(ready)[0])[f"{name}/replaced/since.md"] == "since"
+
+
+@pytest.mark.parametrize("failing", [f"{AS_OPERATOR}tar", f"{AS_OPERATOR}sh"])
+def test_a_failed_archive_stops_before_anything_is_removed(ready, failing):
+    before = tree(lib(ready), modes=False)
+    box = Computer(ready, results={failing: Result(2, "", "tar: x: Cannot open: Permission denied")})
+    assert run(box) == 1
+    assert tree(lib(ready), modes=False) == before and ready.app.exists() and ready.command.exists()
+    assert ran(box, "sudo rm", "sudo userdel") == [] and archives(ready, "*") == []
+    assert "Permission denied" in box.shown and "teamai uninstall" in box.shown
+    again = Computer(ready, running=False)
+    assert run(again) == 0, again.shown
+    assert_removed(ready)
+
+
+def test_an_archive_that_is_cut_short_is_not_trusted(ready):
+    class Short(Computer):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if kwargs.get("write_to"):
+                kwargs["write_to"].truncate(2000)
+            return result
+    box = Short(ready)
+    assert run(box) == 1
+    assert ran(box, "sudo rm") == [] and archives(ready, "*") == [] and lib(ready, "harness/repos/tool").exists()
+
+
+def test_a_folder_behind_a_link_is_not_archived(ready, tmp_path):
+    projects = lib(ready, f"{USER}/.claude")
+    shutil.rmtree(projects)
+    write(tmp_path / "elsewhere/projects/x", "not the Operator's")
+    projects.symlink_to(tmp_path / "elsewhere")
+    box = Computer(ready)
+    assert run(box) == 1
+    assert "is a link" in box.shown and ran(box, f"{AS_OPERATOR}tar", "sudo rm") == []
+
+
+def test_processes_that_do_not_end_stop_it(ready, monkeypatch):
+    monkeypatch.setattr(uninstall, "WAIT_S", 0.05)
+    box = Computer(ready, results={"sudo pkill": Result(0, "", "x")})
+    assert run(box) == 1
+    assert ran(box, "sudo userdel", f"{AS_OPERATOR}tar") == []
+
+
+def test_too_little_space(ready, monkeypatch):
+    monkeypatch.setattr(upgrade, "free", lambda folder: 1000)
+    box = Computer(ready)
+    assert run(box) == 1
+    assert "free" in box.shown and "Nothing was changed" in box.shown and box.active == "active"
+    assert ran(box, "systemctl", "sudo rm") == []
+
+
+# --- stopping and going on ---
+
+def test_a_stop_at_any_point_can_be_finished(ready, tmp_path, moments):  # noqa: F811
+    """The power goes at every command and rename in turn. Then the same command, or the sentence shown."""
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    for name in ("home", "opt", "system", "teamai"):
+        (shutil.copytree if (tmp_path / name).is_dir() else shutil.copy)(
+            tmp_path / name, kept / name, **({"symlinks": True} if (tmp_path / name).is_dir() else {}))
+    number, by_hand = 0, 0
+    while True:
+        for name in ("home", "opt", "system"):
+            shutil.rmtree(tmp_path / name, ignore_errors=True)
+            shutil.copytree(kept / name, tmp_path / name, symlinks=True)
+        shutil.copy2(kept / "teamai", ready.command)
+        box = Computer(ready, cut=number)
+        moments[:] = [box]
+        try:
+            assert run(box) == 0, box.shown
+            break
+        except PowerCut:
+            pass
+        finally:
+            moments.clear()
+        if ready.command.exists() and ready.app.exists():
+            again = Computer(ready, running=False)
+            assert run(again) == 0, again.shown
+            assert_removed(ready)
+        else:  # everything but the program is gone already
+            by_hand += 1
+            assert f"sudo rm -rf -- {ready.root} {ready.command}" in box.shown
+            assert not ready.app.exists()  # so the installer's first stage installs anew
+            assert not lib(ready, "harness").exists() and State.load(ready) == State(State.load(ready).path)
+        merged = {}
+        for archive in archives(ready):
+            merged |= contents(archive)
+        assert merged["repos/tool/main.py"] == "code" and merged[".claude/projects/-opt/one.jsonl"] == "talk"
+        saved = [folder for folder in ready.data.glob("settings-archive*") if (folder / ".env").exists()]
+        assert (ready.data / "settings-archive") in saved
+        assert archives(ready, "*.partial") == []
+        number += 1
+    assert number > 30 and by_hand
+
+
+def test_a_new_archive_leaves_an_earlier_one(ready):
+    earlier = write(ready.data / "operator-archive/20260101-000000.tar", "earlier")
+    write(ready.data / "settings-archive/.env", "EARLIER=1\n")
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert earlier.read_text() == "earlier" and len(archives(ready)) == 2
+    assert "sk-mine" in (ready.data / "settings-archive/.env").read_text()
+    [aside] = ready.data.glob("settings-archive.earlier-*")
+    assert (aside / ".env").read_text() == "EARLIER=1\n"
+
+
+def test_a_failure_once_the_command_is_gone_says_how_to_finish(ready):
+    box = Computer(ready, results={f"sudo rmdir -- {ready.root}": Result(1, "", "busy")})
+    assert run(box) == 1
+    end = box.shown[box.shown.index("busy"):]
+    assert f"sudo rm -rf -- {ready.root} {ready.command}" in end and "teamai uninstall" not in end
+
+
+def test_other_things_in_the_program_folder_stay(ready):
+    write(ready.root / "mine/notes", "mine")
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    assert [p.name for p in ready.root.iterdir()] == ["mine"] and not ready.command.exists()
+    assert ran(box, "sudo rmdir") == [] and str(ready.root / "mine") in box.shown
+
+
+def test_a_command_that_is_not_ours_stays(ready):
+    ready.command.write_text("#!/bin/sh\necho another program\n")
+    box = Computer(ready)
+    assert run(box) == 0
+    assert ready.command.exists() and not ready.root.exists()
+
+
+# --- paths that are not what they should be ---
+
+@pytest.mark.parametrize("place", ["root", "harness", "home of the operator"])
+def test_a_link_where_a_folder_should_be_stops_it(ready, tmp_path, place):
+    path = {"root": ready.root, "harness": lib(ready, "harness"), "home of the operator": lib(ready, USER)}[place]
+    path.rename(tmp_path / "moved")
+    path.symlink_to(tmp_path / "moved")
+    before = tree(tmp_path / "moved")
+    box = Computer(ready)
+    assert run(box) == 1
+    assert str(path) in box.shown and tree(tmp_path / "moved") == before
+    assert ran(box, "sudo", "systemctl") == []
+
+
+@pytest.mark.parametrize("bad", ["home", ".", "/", "relative/teamai"])
+def test_the_home_folder_and_what_holds_it_are_never_deleted(ready, tmp_path, bad):
+    bad = {"home": tmp_path / "home", ".": tmp_path}.get(bad, Path(bad))
+    assert uninstall.problem_with(bad)
+    assert not uninstall.problem_with(ready.data)
+
+
+# --- deleting the data ---
+
+@pytest.fixture
+def more(ready):
+    """Backups and what going back from upgrades left."""
+    write(ready.backups / "20260101-000000-0.3.0/data/runs.db", "old")
+    write(ready.backups / "20260101-000000-0.3.0/kept", "x")
+    write(ready.backups / "20260102-000000-0.3.1.partial/x", "x")
+    write(ready.backups / "20260101-000000-0.3.0.settings/.env", "OLD=1\n")
+    write(ready.data.parent / ".data.teamai-20260101-000000-0.3.0/replaced/x", "x")
+    write(ready.config.parent / ".harness.teamai-20260101-000000-0.3.0/replaced/x", "x")
+    write(ready.data / "settings-archive.restored-20260101-000000/.env", "OLD=1\n")
+    record(ready, voice="local")
+    program = write(Path.home() / ".local/bin/transcribe", "", 0o755)
+    return ready, program
+
+
+def left(paths) -> set[str]:
+    """The files in the person's home."""
+    return {str(p.relative_to(paths.data.parent)) for p in paths.data.parent.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("typed", ["yes", "", "Delete", "delete it", "y"])
+def test_only_the_word_delete_deletes(more, typed):
+    paths, _ = more
+    before = left(paths) - {"teamai.service"}
+    box = Computer(paths, ["y", typed, "y"])
+    assert run(box) == 0, box.shown
+    assert before <= left(paths)
+    assert not any("transcribe" in call for call in box.calls)
+    assert "settings-archive" in box.shown[box.shown.index("Allow these commands?"):]
+
+
+def test_delete(more):
+    paths, program = more
+    write(paths.backups / "mine/notes", "not the installer's")
+    write(Path.home() / "other/file", "mine")
+    box = Computer(paths, ["y", "delete", "y"])
+    assert run(box) == 0, box.shown
+    assert_removed(paths)
+    assert left(paths) == {"backups/mine/notes", "other/file", ".local/bin/transcribe"}
+    assert f"{program} token revoke teamai" in box.calls
+    question = box.shown.index("type delete")
+    for place in (paths.data, paths.config, paths.tickets, paths.log, "settings-archive",
+                  *paths.backups.glob("2026*"), ".data.teamai-20260101-000000-0.3.0",
+                  ".harness.teamai-20260101-000000-0.3.0", "20260101-000000-0.3.0.settings"):
+        [*_, line] = [line for line in box.shown[:question].splitlines() if str(place) in line]
+        assert re.search(r"\d(\.\d)? (GB|MB|KB)", line), line
+    assert ran(box, f"{AS_OPERATOR}tar", "sudo find") == []  # nothing is copied to be deleted
+
+
+def test_delete_says_that_the_operators_files_go_without_a_copy(more):
+    paths, _ = more
+    box = Computer(paths, ["y", "", "n"])
+    run(box)
+    asked = box.shown[:box.shown.index("type delete")]
+    assert "repos" in asked and "without a copy" in asked
+
+
+def test_delete_leaves_a_link_and_names_it(ready, tmp_path):
+    ready.data.rename(tmp_path / "disk")
+    ready.data.symlink_to(tmp_path / "disk")
+    box = Computer(ready, ["y", "delete", "y"])
+    assert run(box) == 0, box.shown
+    assert (tmp_path / "disk/runs.db").exists() and ready.data.is_symlink() and str(ready.data) in box.shown
+
+
+def test_a_token_that_cannot_be_revoked_is_named(more):
+    paths, program = more
+    box = Computer(paths, ["y", "delete", "y"], results={f"{program} token revoke": Result(1, "", "no")})
+    assert run(box) == 0
+    assert "transcribe token revoke teamai" in box.shown
+
+
+# --- coming back ---
+
+@pytest.fixture
+def gone(ready):
+    """After an uninstall that kept the data."""
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    return ready
+
+
+def come_back(paths, models=MODELS):
+    """What the installer's first stage does."""
+    release(paths.app, "0.5.0", models=models)
+    commit(paths.app)
+
+
+def test_an_install_puts_the_settings_back(gone):
+    come_back(gone, models=MODELS.replace("id: b, provider: p, input_per_m: 1", "id: b, provider: p, input_per_m: 2")
+              + "  - {id: new, provider: p}\n")
+    box = Computer(gone, answers=())
+    assert run(box, "install") == 0, box.shown
+    assert env_get(gone.app / ".env", "OPENAI_API_KEY") == "sk-mine"
+    assert stat.S_IMODE((gone.app / ".env").stat().st_mode) == 0o600
+    assert (gone.app / "config/local-models.yaml").read_text() == "models: [{id: own}]\n"
+    assert (gone.app / ".claude/agents/teamai/helper.md").read_text() == "agent"
+    models = yaml.safe_load((gone.app / "config/models.yaml").read_text())["models"]
+    assert {m["id"]: m.get("input_per_m") for m in models} == {"a": 9, "b": 2, "new": None}
+    assert not (gone.data / "settings-archive").exists()
+    assert len(list(gone.data.glob("settings-archive.restored-*"))) == 1
+    write(gone.app / ".env", "LATER=1\n")
+    assert run(Computer(gone, answers=()), "install") == 0
+    assert (gone.app / ".env").read_text() == "LATER=1\n"
+
+
+def test_putting_the_settings_back_that_stops_half_way_is_repeated(gone):
+    come_back(gone)
+    box = Computer(gone, answers=(), results={f"cp -a -T -- {gone.data}/settings-archive/.env": Result(1, "", "full")})
+    assert run(box, "install") == 1 and (gone.data / "settings-archive").exists()
+    assert run(Computer(gone, answers=()), "install") == 0
+    assert "sk-mine" in (gone.app / ".env").read_text()
+
+
+def test_settings_in_use_are_not_replaced_by_the_archive(ready):
+    """An uninstall that was cut off after it saved them, and then an install."""
+    write(ready.data / "settings-archive/.env", "OLD=1\n")
+    assert run(Computer(ready, answers=()), "install") == 0
+    assert "sk-mine" in (ready.app / ".env").read_text() and not (ready.data / "settings-archive").exists()
+
+
+def test_shipped_settings_that_git_cannot_tell_do_not_stop_an_uninstall(ready):
+    shutil.rmtree(ready.app / ".git")
+    box = Computer(ready)
+    assert run(box) == 0, box.shown
+    come_back(ready, models=MODELS + "  - {id: new, provider: p}\n")
+    assert run(Computer(ready, answers=()), "install") == 0
+    models = yaml.safe_load((ready.app / "config/models.yaml").read_text())["models"]
+    assert {m["id"]: m.get("input_per_m") for m in models} == {"a": 9, "b": 1, "new": None}
+
+
+def new_operator(paths) -> None:
+    """As setup-operator-user.sh leaves it."""
+    lib(paths, "harness/repos").mkdir(parents=True)
+    lib(paths, "harness/operator").mkdir()
+    for name in ("harness/repos", "harness/operator"):
+        lib(paths, name).chmod(0o2750)
+    lib(paths, USER).mkdir(mode=0o700)
+
+
+def restore(paths, box) -> None:
+    uninstall.restore_operator(Ctx(box, paths, State.load(paths)))
+
+
+def test_the_operator_gets_its_files_back(gone):
+    new_operator(gone)
+    box = Computer(gone, ["y"])
+    restore(gone, box)
+    assert lib(gone, "harness/repos/tool/main.py").read_text() == "code"
+    assert lib(gone, "harness/operator/flow/memory/MEMORY.md").read_text() == "notes"
+    assert lib(gone, f"{USER}/.claude/projects/-opt/one.jsonl").read_text() == "talk"
+    assert lib(gone, f"{USER}/.codex/sessions/2026/two.jsonl").read_text() == "codex talk"
+    memory = lib(gone, "harness/operator/flow/memory")
+    assert stat.S_IMODE(memory.stat().st_mode) == 0o2770
+    assert (memory / "MEMORY.md").stat().st_mode & 0o060 == 0o060  # the Operator can go on writing it
+    assert "sign in" in box.shown and archives(gone) == [] and len(archives(gone, "*.tar.restored")) == 1
+    # As the Operator, and in the folder that is the person's as the person with the Operator's group.
+    tars = [call for call in box.calls if " tar " in call]
+    assert [call.split(" tar ")[0] for call in tars] == [
+        f"sudo -u {USER} -H", f"sudo -u {USER} -H", f"sudo sudo -u {service.account()} -g {USER}"]
+    assert all("--file=-" in call for call in tars)
+    restore(gone, Computer(gone, []))  # nothing is left to do
+
+
+def test_what_is_there_already_is_not_overwritten(gone):
+    new_operator(gone)
+    write(lib(gone, "harness/repos/tool/main.py"), "newer")
+    restore(gone, Computer(gone, ["y"]))
+    assert lib(gone, "harness/repos/tool/main.py").read_text() == "newer"
+    assert lib(gone, "harness/repos/tool/auth.json").exists()
+
+
+def test_several_archives_give_the_newest_of_each_file(gone):
+    [newest] = archives(gone)
+    older = newest.with_name("20200101-000000.tar")
+    with tarfile.open(older, "w") as tar:
+        for name, text in {"repos/tool/main.py": b"old", "repos/lost/only.py": b"only here"}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text))
+    new_operator(gone)
+    box = Computer(gone, ["y"])
+    restore(gone, box)
+    assert lib(gone, "harness/repos/tool/main.py").read_text() == "code"
+    assert lib(gone, "harness/repos/lost/only.py").read_text() == "only here"
+    assert archives(gone) == []
+
+
+@pytest.mark.parametrize("answers, results", [
+    ([""], {}), (["y"], {f"{AS_OPERATOR}tar": Result(2, "", "no space")})])
+def test_files_that_are_not_given_back_stay_for_the_next_time(gone, answers, results):
+    new_operator(gone)
+    box = Computer(gone, answers, results=results)
+    restore(gone, box)  # the Operator works without them
+    assert len(archives(gone)) == 1 and str(archives(gone)[0].parent) in box.shown
+    restore(gone, Computer(gone, ["y"]))
+    assert archives(gone) == [] and lib(gone, "harness/repos/tool/main.py").exists()
+
+
+def test_an_archive_that_cannot_be_read_does_not_stop_the_setup(gone):
+    archives(gone)[0].write_bytes(b"not an archive" * 100)
+    new_operator(gone)
+    box = Computer(gone, [])
+    restore(gone, box)
+    assert len(archives(gone)) == 1 and "cannot be read" in box.shown
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_conversations_are_opened_only_with_the_new_yes(gone, reads):
+    new_operator(gone)
+    record(gone, owner_reads_home=reads)
+    box = Computer(gone, ["y"])
+    restore(gone, box)
+    opened = ran(box, f"{AS_OPERATOR}chmod")
+    assert opened == ([f"{AS_OPERATOR}chmod -R g+rX -- {lib(gone, USER)}/.claude/projects"] if reads else [])
+
+
+def test_the_operators_setup_gives_them_back(gone, monkeypatch):
+    come_back(gone)
+    monkeypatch.setattr(subscription, "_run_setup", lambda sys, script: new_operator(gone))
+    state = State.load(gone)
+    state.agents = ["claude"]
+    subscription.operator_setup(Computer(gone, ["y"]), gone, state)
+    assert lib(gone, "harness/repos/tool/main.py").exists() and not state.setup_pending
+
+
+# --- while the program deletes itself ---
+
+LATE = """\
+import os, sys
+from pathlib import Path
+import app.installer.cli
+from app.installer import cli, service, uninstall, upgrade
+assert "yaml" not in sys.modules
+sys.path.append(sys.argv[1])
+from tests.installer import test_uninstall as t
+top = Path(sys.argv[2])
+service.BASE, service.POLL_S, service.SYSTEM_ROOT = "http://127.0.0.1:1", 0.01, top / "system"
+paths = t.dataclass_paths(top)
+assert Path(uninstall.__file__).is_relative_to(paths.app), uninstall.__file__
+late, moved = [], []
+sys.addaudithook(lambda event, args: late.append(args[0]) if event == "import" and moved else None)
+real = os.rename
+def rename(source, target):
+    real(source, target)
+    if str(source) == str(paths.app):
+        moved.append(True)
+os.rename = rename
+cli.hold_lock = lambda home: None
+box = t.Computer(paths, running=False)
+code = cli.main(["uninstall"], box, paths)
+assert moved, box.shown
+print("late:", code, late)
+"""
+
+
+def dataclass_paths(top: Path):
+    return replace(made_paths(top), operator_files=top / "system/var/lib/harness/operator",
+                   log=top / "home/state/teamai/install.log")
+
+
+def test_nothing_is_loaded_once_the_program_goes(ready, tmp_path):
+    copied = ready.app / "backend/app"
+    shutil.copytree(BACKEND / "app/installer", copied / "installer", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("__init__.py", "hostprep.py"):
+        shutil.copy(BACKEND / "app" / name, copied / name)
+    done = subprocess.run([sys.executable, "-c", LATE, str(BACKEND), str(tmp_path)], cwd=ready.app / "backend",
+                          text=True, capture_output=True, timeout=60,
+                          env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+    assert done.stdout.endswith("late: 0 []\n"), done.stdout + done.stderr
+    assert not ready.root.exists()
+
+
+def test_a_page_that_a_closed_terminal_left_goes_too(ready):
+    page = write(Path.home() / f"{phone._FOLDER}x/open.html", "a link that signs in")
+    assert run(Computer(ready)) == 0
+    assert not page.parent.exists()
+
+
+def test_a_teamai_set_up_by_hand_is_refused(ready, tmp_path):
+    (ready.config / ".teamai-installer.json").unlink()
+    box = Computer(ready)
+    assert run(box) == 1 and box.calls == [] and "by hand" in box.shown
+
+
+def test_step_failed_is_what_an_unusable_folder_gives(ready, monkeypatch):
+    monkeypatch.setattr(uninstall.os, "getuid", lambda: 12345)
+    with pytest.raises(StepFailed, match="not yours"):
+        uninstall.uninstall(Ctx(Computer(ready), ready, State.load(ready)))

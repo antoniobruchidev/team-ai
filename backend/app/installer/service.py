@@ -172,6 +172,34 @@ def account() -> str:
     return pwd.getpwuid(os.getuid()).pw_name
 
 
+def added_files(state: State) -> list[Path]:
+    """What the installer added for the sandbox, by its record, and is still there as it was made."""
+    files = [_profile(name) for name in SANDBOXED if name in state.added_profiles]
+    if state.added_delegation and _read(_delegation()) == DELEGATION:
+        files.append(_delegation())
+    return [file for file in files if file.is_file() and not file.is_symlink()]
+
+
+def removal_commands(state: State) -> list[list[str]]:
+    """These take the sandbox's permissions back."""
+    commands = []
+    for file in added_files(state):
+        unload = ["sudo", "apparmor_parser", "-R", str(file)]
+        remove = ["sudo", "rm", "-f", "--", str(file)]
+        commands += [remove, ["sudo", "systemctl", "daemon-reload"]] if file == _delegation() else [unload, remove]
+    return commands
+
+
+def take_permissions_back(sys: System, state: State) -> None:
+    """After a yes to removal_commands. A profile that is not loaded cannot be unloaded, which is no error."""
+    for command in removal_commands(state):
+        done = sys.run_approved(command)
+        if done.code and command[1] == "rm":
+            _check(done, f"{command[-1]} could not be removed")
+    state.added_profiles, state.added_delegation = [], False
+    state.save()
+
+
 # --- the service ---
 
 def unit_text(paths: Paths) -> str:
@@ -330,6 +358,14 @@ def agree_to_stop(sys: System, paths: Paths) -> bool:
 def stop(sys: System, paths: Paths) -> None:
     if paths.unit.exists():
         _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
+
+
+def remove(sys: System, paths: Paths) -> None:
+    """Stops the service for good."""
+    if paths.unit.exists():
+        _check(sys.run(["systemctl", "--user", "disable", "--now", "teamai"]), "TeamAI's service could not be stopped")
+        paths.unit.unlink()
+        sys.run(["systemctl", "--user", "daemon-reload"])
 
 
 def wait_healthy(timeout_s: float = 90) -> bool:

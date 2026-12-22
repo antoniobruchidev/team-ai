@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import phone, service, subscription, upgrade, voice, vpn
+from . import phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
 from .state import Paths, State, env_get
 from .system import Declined, StepFailed, System, hold_lock
@@ -48,9 +48,14 @@ def _start(ctx: Ctx) -> None:
     service.check_sandbox(ctx.sys, ctx.paths, ctx.state)
 
 
+def _prepare_files(ctx: Ctx) -> None:
+    uninstall.restore_settings(ctx)  # first: they bring their own .env
+    service.prepare_files(ctx.paths)
+
+
 STEPS: list[Step] = [
-    Step("data folder and settings", lambda c: service.files_ready(c.paths), lambda c: service.prepare_files(c.paths),
-         every_version=True),
+    Step("data folder and settings", lambda c: uninstall.settings_are_back(c.paths) and service.files_ready(c.paths),
+         _prepare_files, every_version=True),
     Step("sandbox permissions and start at boot", lambda c: service.host_ready(),
          lambda c: service.prepare_host(c.sys, c.paths, c.state), every_version=True),
     Step("TeamAI running", lambda c: service.is_current(c.sys, c.paths, c.state), _start, every_version=True),
@@ -229,8 +234,8 @@ def _status(ctx: Ctx) -> int:
 
 
 def _uninstall(ctx: Ctx) -> int:
-    ctx.sys.say("`teamai uninstall` is not available yet. Nothing was changed.")
-    return 1
+    uninstall.uninstall(ctx)
+    return 0
 
 
 COMMANDS: dict[str, Command] = {

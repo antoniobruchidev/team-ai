@@ -302,11 +302,12 @@ def test_open_when_teamai_is_stopped(paths):
     assert not any("tokens" in c for c in system.calls) and "systemctl --user start teamai" in system.output.getvalue()
 
 
-def test_uninstall_is_not_there_yet(paths, locks):
+def test_uninstall_takes_the_lock_and_asks(paths, system_root, locks):
     installed(paths)
-    system = FakeSystem()
-    assert cli.main(["uninstall"], system, paths) == 1
-    assert "not available yet" in system.output.getvalue() and system.calls == [] and len(locks) == 1
+    (system_root / "etc/passwd").write_text("root:x:0:0::/root:/bin/sh\n")
+    system = FakeSystem([""])
+    assert cli.main(["uninstall"], system, paths) == 0
+    assert "Nothing was changed" in system.output.getvalue() and system.calls == [] and len(locks) == 1
 
 
 @pytest.mark.parametrize("argv, code", [([], 2), (["fly"], 2), (["open", "x"], 2), (["--help"], 0)])

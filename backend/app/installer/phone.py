@@ -256,8 +256,7 @@ def _check_running(sys: System) -> None:
 def _open_browser(sys: System, link: str) -> bool:
     page = ('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
             f'<meta http-equiv="refresh" content="0; url={html.escape(link)}"><title>TeamAI</title>\n')
-    for left in Path.home().glob(f"{_FOLDER}*"):  # by a terminal that was closed in the middle
-        shutil.rmtree(left, ignore_errors=True)
+    delete_left_pages()
     try:
         with tempfile.TemporaryDirectory(prefix=_FOLDER, dir=Path.home()) as folder:
             file = Path(folder) / "open.html"
@@ -270,6 +269,12 @@ def _open_browser(sys: System, link: str) -> bool:
     except (OSError, StepFailed):
         return False
     return sys.yes("Did TeamAI open in your browser?")
+
+
+def delete_left_pages() -> None:
+    """Those of a terminal that was closed in the middle."""
+    for left in Path.home().glob(f"{_FOLDER}*"):
+        shutil.rmtree(left, ignore_errors=True)
 
 
 # --- the end ---

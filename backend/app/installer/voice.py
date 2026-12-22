@@ -273,6 +273,12 @@ def _token_here(sys: System, paths: Paths, address: str) -> str:
     return token
 
 
+def revoke_token(sys: System) -> bool:
+    """Takes TeamAI's token out of the service on this computer."""
+    program = _find("transcribe")
+    return bool(program) and sys.run([program, "token", "revoke", APP]).code == 0
+
+
 def _check_boot(sys: System) -> None:
     if sys.run(["systemctl", "--user", "is-enabled", "transcribe"]).code:
         sys.say("The transcribe service is not set to start by itself. If you do not start it in another way, run: "

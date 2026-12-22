@@ -38,7 +38,7 @@ PHASES = (BACKUP, SWITCH, START, HEALTHY, BACK, RESTORED, REPLACE)
 
 MARGIN = 500 << 20  # bytes to leave free
 KEPT_BACKUPS = 2
-_BACKUP_NAME = re.compile(r"\d{8}-\d{6}-\d+\.\d+\.\d+(\.partial)?")
+BACKUP_NAME = re.compile(r"\d{8}-\d{6}-\d+\.\d+\.\d+(\.partial)?")
 _KEPT = "kept"  # a file in a backup that no later upgrade deletes
 _SETUP_SCRIPT = "scripts/setup-operator-user.sh"
 
@@ -166,7 +166,7 @@ def _replace(ctx: "Ctx", old: str, to: str) -> None:
 
 def _finish_replacing(paths: Paths) -> None:
     _switch(paths)
-    _delete(paths.previous)
+    delete(paths.previous)
     _forget(paths)
 
 
@@ -179,8 +179,8 @@ def _prepare_next(ctx: "Ctx") -> None:
     from . import merge  # the program folders have not moved yet
     ctx.sys.say("Taking your settings over to the new version.")
     merge.merge_settings(ctx.sys, ctx.paths)
-    _sync(ctx.sys, ctx.paths.root)
-    _delete(ctx.paths.previous)  # one that an earlier upgrade could not delete
+    sync(ctx.sys, ctx.paths.root)
+    delete(ctx.paths.previous)  # one that an earlier upgrade could not delete
 
 
 def _switch(paths: Paths) -> None:
@@ -189,7 +189,7 @@ def _switch(paths: Paths) -> None:
         if paths.app.exists():
             os.rename(paths.app, paths.previous)
         os.rename(paths.next, paths.app)
-        _sync_folder(paths.root)
+        sync_folder(paths.root)
 
 
 def _needs_operator_setup(ctx: "Ctx") -> bool:
@@ -272,18 +272,18 @@ def _check_space(paths: Paths, sizes: dict[_Folder, int | None]) -> None:
         count(paths.backups, size or 0)
         count(folder.path.parent, size or 0)
     for size, place in needed.values():
-        free = _free(place)
-        if free < size + size // 10 + MARGIN:
-            raise StepFailed(f"The backup of your data needs {_gigabytes(size + size // 10 + MARGIN)} GB free on the "
-                             f"disk that holds {place}, and there are {_gigabytes(free)}. Make some space and try "
-                             "again. Nothing was changed.")
+        available = free(place)
+        if available < size + size // 10 + MARGIN:
+            raise StepFailed(f"The backup of your data needs {gigabytes(size + size // 10 + MARGIN)} GB free on the "
+                             f"disk that holds {place}, and there are {gigabytes(available)}. Make some space and "
+                             "try again. Nothing was changed.")
 
 
-def _free(folder: Path) -> int:
+def free(folder: Path) -> int:
     return shutil.disk_usage(folder).free
 
 
-def _gigabytes(size: int) -> str:
+def gigabytes(size: int) -> str:
     return f"{size / 1e9:.1f}"
 
 
@@ -353,9 +353,9 @@ def _back_up(sys: System, paths: Paths, folders: list[_Folder], backup: Path, ve
     write_private(partial / "backup.json", json.dumps({
         "version": version,
         "folders": {f.name: {"path": str(f.path), "present": f.present} for f in folders}}, indent=2) + "\n")
-    _sync(sys, partial)
+    sync(sys, partial)
     os.rename(partial, backup)
-    _sync_folder(paths.backups)
+    sync_folder(paths.backups)
 
 
 def _copy_settings(sys: System, program: Path, target: Path) -> None:
@@ -376,7 +376,7 @@ def _drop_unneeded_backup(sys: System, paths: Paths, journal: Journal) -> None:
     """Nothing has moved yet, so it is a copy of what is there. It goes first: it may fill the disk."""
     if not _changed(paths, journal):
         for folder in (_partial(Path(journal.backup)), Path(journal.backup)):
-            _delete_or_say(sys, folder)
+            delete_or_say(sys, folder)
 
 
 def _read_backup(backup: Path) -> list[_Folder]:
@@ -394,12 +394,12 @@ def _trim_backups(sys: System, paths: Paths, newest: Path) -> None:
     if not paths.backups.is_dir():
         return
     others = sorted((folder for folder in paths.backups.iterdir()
-                     if _BACKUP_NAME.fullmatch(folder.name) and folder != newest
+                     if BACKUP_NAME.fullmatch(folder.name) and folder != newest
                      and not (folder / _KEPT).exists()), reverse=True)
     whole = [folder for folder in others if folder.suffix != ".partial"]
     for folder in others:
         if folder not in whole[:KEPT_BACKUPS - newest.is_dir()]:
-            _delete_or_say(sys, folder)
+            delete_or_say(sys, folder)
 
 
 # --- going back ---
@@ -487,12 +487,12 @@ def _put_back(sys: System, paths: Paths, journal: Journal, folders: list[_Folder
         if paths.app.exists():
             if journal.keep:  # the next download deletes app.next
                 since = _settings_since(Path(journal.backup))
-                _delete(since)  # one cut short
+                delete(since)  # one cut short
                 _copy_settings(sys, paths.app, since)
-                _sync(sys, since)
+                sync(sys, since)
             os.rename(paths.app, paths.next)
         os.rename(paths.previous, paths.app)
-        _sync_folder(paths.root)
+        sync_folder(paths.root)
     for folder in folders:
         if folder.present or not folder.as_root:
             _put_folder_back(sys, folder)
@@ -510,7 +510,7 @@ def _put_folder_back(sys: System, folder: _Folder) -> None:
         _do(sys, folder, "make")
         if folder.present:
             _do(sys, folder, "copy")
-            _sync(sys, folder.work)
+            sync(sys, folder.work)
         if folder.path.exists():
             _do(sys, folder, "aside")
     elif folder.path.exists() and folder.copy.exists() and not folder.as_root:
@@ -527,7 +527,7 @@ def _do(sys: System, folder: _Folder, action: str) -> None:
     if folder.as_root:
         _as_root(sys, folder, action)
     elif action == "delete":
-        _delete(folder.work)
+        delete(folder.work)
     elif action == "make":
         folder.work.mkdir(mode=0o700)
     elif action == "copy":
@@ -536,8 +536,8 @@ def _do(sys: System, folder: _Folder, action: str) -> None:
         source, target = {"aside": (folder.path, folder.replaced), "back": (folder.copy, folder.path)}[action]
         os.rename(source, target)
     if action in ("aside", "back"):  # the journal may be on another disk
-        _sync_folder(folder.work)
-        _sync_folder(folder.path.parent)
+        sync_folder(folder.work)
+        sync_folder(folder.path.parent)
 
 
 def _clean(sys: System, folder: _Folder, keep: bool) -> None:
@@ -549,7 +549,7 @@ def _clean(sys: System, folder: _Folder, keep: bool) -> None:
                 "Delete it when you do not need it.")
         return
     if not folder.as_root:
-        _delete_or_say(sys, folder.work)
+        delete_or_say(sys, folder.work)
         return
     try:
         sys.approve("This deletes the Operator's files that were replaced:", [folder.commands()["delete"]])
@@ -581,7 +581,7 @@ def _write(paths: Paths, journal: Journal, phase: str) -> None:
     record = {**asdict(journal), "phase": phase}
     record = {"from": record.pop("old"), "to": record.pop("new"), **record}
     write_private(paths.journal, json.dumps(record, indent=2) + "\n")
-    _sync_folder(paths.root)
+    sync_folder(paths.root)
     journal.phase = phase
 
 
@@ -594,14 +594,14 @@ def operator_is_set_up(paths: Paths, journal: Journal) -> None:
 def clean_up(sys: System, paths: Paths, journal: Journal) -> None:
     """The end of an upgrade that worked. The backup holds the old settings, and nothing needs the old
     program."""
-    _delete_or_say(sys, paths.previous)
+    delete_or_say(sys, paths.previous)
     _trim_backups(sys, paths, Path(journal.backup))
     _forget(paths)
 
 
 def _forget(paths: Paths) -> None:
     paths.journal.unlink(missing_ok=True)
-    _sync_folder(paths.root)
+    sync_folder(paths.root)
 
 
 # --- files ---
@@ -618,14 +618,14 @@ def _as_root(sys: System, folder: _Folder, action: str) -> None:
         raise StepFailed(f"The Operator's files, {folder.path}, could not be copied or moved: {done.err.strip()}")
 
 
-def _sync(sys: System, folder: Path) -> None:
+def sync(sys: System, folder: Path) -> None:
     """What is in the folder's file system is on the disk when this returns."""
     done = sys.run(["sync", "-f", str(folder)], timeout=None)
     if done.code:
         raise StepFailed(f"{folder} could not be written to the disk: {done.err.strip()}")
 
 
-def _sync_folder(folder: Path) -> None:
+def sync_folder(folder: Path) -> None:
     """The same for the names in it."""
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -634,7 +634,7 @@ def _sync_folder(folder: Path) -> None:
         os.close(fd)
 
 
-def _delete(path: Path) -> None:
+def delete(path: Path) -> None:
     """Also folders that are closed to writing."""
     if not path.exists():
         return
@@ -646,8 +646,8 @@ def _delete(path: Path) -> None:
     shutil.rmtree(path)
 
 
-def _delete_or_say(sys: System, path: Path) -> None:
+def delete_or_say(sys: System, path: Path) -> None:
     try:
-        _delete(path)
+        delete(path)
     except OSError as error:
         sys.say(f"{path} is no longer needed, but it could not be deleted: {error.strerror}.")

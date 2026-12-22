@@ -291,6 +291,9 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     else:
         _run_setup(sys, script)
     state.claude_copied = copies or state.claude_copied
+    if (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
+        from . import cli, uninstall  # they load this module themselves
+        uninstall.restore_operator(cli.Ctx(sys, paths, state))
     state.setup_pending = False
     state.save()
 

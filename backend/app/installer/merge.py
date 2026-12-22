@@ -1,4 +1,5 @@
-"""The person's settings, carried from the installed version (`app`) into the new one (`app.next`).
+"""The person's settings, carried from the installed version (`app`) into the new one (`app.next`), or
+kept in a folder while no version is installed.
 
 It needs PyYAML, so an upgrade imports it and is done with it before the program folders move."""
 from itertools import takewhile
@@ -6,11 +7,12 @@ from pathlib import Path
 
 import yaml
 
-from .state import Paths
-from .system import StepFailed, System
+from .state import Paths, write_private
+from .system import Result, StepFailed, System
 
 SHARED = ("config/models.yaml", "config/external-resources.yaml")  # tracked by git, and changed by Settings
 AGENTS = ".claude/agents/teamai"
+_SHIPPED = "shipped"  # in the folder: SHARED as that version brought them
 
 
 def merge_entries(base: dict, mine: dict, new: dict) -> dict:
@@ -24,28 +26,61 @@ def merge_entries(base: dict, mine: dict, new: dict) -> dict:
 def merge_settings(sys: System, paths: Paths) -> None:
     """Changes only app.next. Safe to run again."""
     for name in SHARED:
-        _merge_file(sys, paths, name)
-    local = [file.relative_to(paths.app) for file in sorted(paths.app.glob("config/local-*.yaml"))]
-    for name in [Path(".env"), *local, Path(AGENTS)]:
-        source, target = paths.app / name, paths.next / name
-        if not source.exists():
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        done = sys.run(["cp", "-a", "-T", "--", str(source), str(target)], timeout=None)
-        if done.code:
-            raise StepFailed(f"{source} could not be copied to the new version: {done.err.strip()}")
+        file, shipped = paths.app / name, paths.next / name
+        if file.exists() and shipped.exists():
+            shown = _as_shipped(sys, paths.app, name)
+            if shown.code:
+                raise StepFailed(f"What {file} was when it was installed cannot be read: {shown.err.strip()}")
+            _merge_file(file, shown.out, shipped)
+    _copy_own(sys, paths.app, paths.next)
 
 
-def _merge_file(sys: System, paths: Paths, name: str) -> None:
-    file, shipped = paths.app / name, paths.next / name
-    if not file.exists() or not shipped.exists():
-        return
-    shown = sys.run(["git", "-C", str(paths.app), "show", f"HEAD:{name}"])
-    if shown.code:
-        raise StepFailed(f"What {file} was when it was installed cannot be read: {shown.err.strip()}")
+def save_settings(sys: System, program: Path, folder: Path) -> None:
+    """Keeps them in a folder that is not there yet, with what restore_settings needs to merge them."""
+    folder.mkdir(mode=0o700)
+    for name in SHARED:
+        if (program / name).exists():
+            _copy(sys, program / name, folder / name)
+            shown = _as_shipped(sys, program, name)
+            if not shown.code:
+                write_private(folder / _SHIPPED / name, shown.out)
+    _copy_own(sys, program, folder)
+
+
+def restore_settings(sys: System, folder: Path, program: Path) -> None:
+    """Puts them in a program that has not run yet. Safe to run again, and .env is there only when all is."""
+    for name in SHARED:
+        file, base = folder / name, folder / _SHIPPED / name
+        if file.exists() and (program / name).exists():
+            # Without the base, all that the person had counts as theirs.
+            _merge_file(file, base.read_text(encoding="utf-8") if base.exists() else "", program / name)
+    _copy_own(sys, folder, program)
+
+
+def _as_shipped(sys: System, program: Path, name: str) -> Result:
+    return sys.run(["git", "-C", str(program), "show", f"HEAD:{name}"])
+
+
+def _copy_own(sys: System, source: Path, target: Path) -> None:
+    """What no release ships. .env goes last."""
+    local = [file.relative_to(source) for file in sorted(source.glob("config/local-*.yaml"))]
+    for name in [*local, Path(AGENTS), Path(".env")]:
+        if (source / name).exists():
+            _copy(sys, source / name, target / name)
+
+
+def _copy(sys: System, source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    done = sys.run(["cp", "-a", "-T", "--", str(source), str(target)], timeout=None)
+    if done.code:
+        raise StepFailed(f"{source} could not be copied to {target}: {done.err.strip()}")
+
+
+def _merge_file(file: Path, base_text: str, shipped: Path) -> None:
+    """Into `shipped`."""
     try:
         text = file.read_text(encoding="utf-8")
-        base, mine, new = _parse(shown.out), _parse(text), _parse(shipped.read_text(encoding="utf-8"))
+        base, mine, new = _parse(base_text), _parse(text), _parse(shipped.read_text(encoding="utf-8"))
         if mine == base:
             return
         sections = [*new, *(section for section in mine if section not in new)]

@@ -370,6 +370,11 @@ def test_kept_data_is_accepted(tmp_path, machine):
     assert (machine.config / "owner-token").read_text() == "kept"
 
 
+def test_what_an_uninstall_cut_off_left_is_not_an_installed_teamai(tmp_path, machine):
+    machine.install("0.3.9", "app.previous")
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\ny\n"), machine, "app")
+
+
 def test_little_space_is_refused(tmp_path, machine):
     r = refused(tmp_path, machine, stubs={**WORLD, "df": 'echo "  Avail"; echo 500000'})
     assert "GB" in r.said

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 LOCK_FD = 9  # the descriptor scripts/install.sh locks the home folder on
 NOT_STARTED, TIMED_OUT, INTERRUPTED = 127, 124, 128 + signal.SIGINT
@@ -47,14 +47,16 @@ class System:
     # --- commands ---
 
     def run(self, argv: list[str], *, input: str | None = None, timeout: float | None = 60,
-            env: dict[str, str] | None = None, cwd: str | None = None, private: bool = False) -> Result:
-        """Runs a command and captures what it prints. Without `input` it reads nothing. What a private
-        one prints stays out of the log, also when it fails."""
-        stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+            env: dict[str, str] | None = None, cwd: str | None = None, private: bool = False,
+            read_from: BinaryIO | None = None, write_to: BinaryIO | None = None) -> Result:
+        """Runs a command and captures what it prints. Without `input` or an open file to `read_from` it
+        reads nothing. What a private one prints stays out of the log, also when it fails. With `write_to`
+        its output goes to that open file, and only its errors are captured."""
+        stdin = {"stdin": read_from or subprocess.DEVNULL} if input is None else {"input": input}
         try:
-            done = subprocess.run(argv, **stdin, capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout, env=_environment(env), cwd=cwd)
-            result = Result(_code(done.returncode), done.stdout, done.stderr)
+            done = subprocess.run(argv, **stdin, stdout=write_to or subprocess.PIPE, stderr=subprocess.PIPE,
+                                  encoding="utf-8", errors="replace", timeout=timeout, env=_environment(env), cwd=cwd)
+            result = Result(_code(done.returncode), done.stdout or "", done.stderr)
         except subprocess.TimeoutExpired:
             result = Result(TIMED_OUT, "", f"Stopped after {timeout:g} seconds.")
         except OSError as error:
@@ -117,10 +119,12 @@ class System:
         self._approved.update(tuple(command) for command in commands)
 
     def run_approved(self, argv: list[str], *, timeout: float | None = 60, cwd: str | None = None,
-                     private: bool = False) -> Result:
+                     private: bool = False, read_from: BinaryIO | None = None,
+                     write_to: BinaryIO | None = None) -> Result:
         if tuple(argv) not in self._approved:
             raise RuntimeError(f"This command was not approved: {self.mask(shlex.join(argv))}")
-        result = self.run(argv, timeout=timeout, cwd=cwd, private=private)
+        files = {key: file for key, file in (("read_from", read_from), ("write_to", write_to)) if file}
+        result = self.run(argv, timeout=timeout, cwd=cwd, private=private, **files)
         _stop_if_interrupted(result.code)
         return result
 

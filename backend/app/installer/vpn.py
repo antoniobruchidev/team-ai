@@ -252,6 +252,16 @@ def _serve(sys: System, name: str) -> int:
         ran = True
 
 
+def still_ours(sys: System, port: int) -> bool | None:
+    """Whether Tailscale serves TeamAI, and nothing else, on that port. None when it does not say."""
+    config, _ = _read(sys, _SERVE_STATUS)
+    return None if config is None else _only_ours(config, port)
+
+
+def off_command(port: int) -> list[str]:
+    return ["sudo", "tailscale", "serve", f"--https={port}", "off"]
+
+
 # --- the address ---
 
 def _check_address(sys: System, address: str) -> None:
