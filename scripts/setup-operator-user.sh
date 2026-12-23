@@ -221,7 +221,7 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then
   as_operator chmod g-rwx "$OP_HOME/.codex/auth.json" 2>/dev/null || true
 fi
 
-# 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it). The
+# 3. A copy of the owner's current Claude Code binary (the owner's home should be closed to it). The
 #    folder it goes in is made either way: OpenCode and Codex are copied there too.
 folders_of_operator "$OP_HOME/.local" "$OP_HOME/.local/bin"
 if [ "$NO_CLAUDE" -eq 0 ]; then
@@ -268,9 +268,12 @@ fi
 #     - There it makes a dir that only root can enter, and enters that. (Not with mktemp: some
 #       make a whole path of the name, which goes through a link again.)
 #     From then on it works on names in its own dir only, which the operator cannot change, whatever
-#     it renames around it. Only `../codex` is outside: rm deletes a link there, not what it leads
-#     to, and the finished copy gets that name with one rename, which follows no link and is in one
-#     file system. (Not `mv`, which copies by name when a rename is not possible.)
+#     it renames around it. Outside it are only two names in the lib dir: `../codex`, and `../$NEW`,
+#     which is its own dir unless the operator put something else there. rm deletes a link at either,
+#     not what it leads to. A real folder that the operator moved there is deleted with all in it, also
+#     files that it could not delete itself: it can only move one that it may write to, whose parent it
+#     may write to, in the same file system. The finished copy gets the name codex with one rename,
+#     which follows no link. (Not `mv`, which copies by name when a rename is not possible.)
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
@@ -304,17 +307,20 @@ fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.
 # Ubuntu ships venv without ensurepip unless python3.X-venv is installed.
-if ! /usr/bin/python3 -c 'import ensurepip' 2>/dev/null; then
-  PYV="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+# Root's Python is always started with -I: without it, it runs a module from the folder it is started in.
+if ! /usr/bin/python3 -I -c 'import ensurepip' 2>/dev/null; then
+  PYV="$(/usr/bin/python3 -I -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
   echo "python3 cannot create a venv with pip: run 'apt install python${PYV}-venv' and re-run this script" >&2
   exit 1
 fi
-# Checked by pip, not python: a venv left half-made by a failed run has python but no pip.
-if [ ! -x "$OP_HOME/mcp-venv/bin/pip" ]; then
-  sudo -u "$OP_USER" -H /usr/bin/python3 -m venv --clear "$OP_HOME/mcp-venv"
+# Whether its python finds pip, not whether the files are there. A venv left half-made by a failed run has
+# no pip. After a system upgrade that brought a new Python, all files are there, but the new one does not
+# look in the old one's folder. It is the operator's, so only the operator runs it.
+if ! as_operator "$OP_HOME/mcp-venv/bin/python" -I -c 'import pip' 2>/dev/null; then
+  as_operator /usr/bin/python3 -I -m venv --clear "$OP_HOME/mcp-venv"
 fi
 # httpx for the API; websockets for the channel (mcp_server.py imports it when it connects).
-sudo -u "$OP_USER" -H "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 websockets==17.3
+as_operator "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 websockets==17.3
 
 # 5. The operator files directory: the owner writes, the group reads, new files keep the group.
 install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"

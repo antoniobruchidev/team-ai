@@ -9,6 +9,7 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Security
 
 - Setting up the Operator's user again can no longer be led elsewhere by a link that the Operator put in its own home, or puts there while the setup runs. Before, such a link could make the setup, which runs as root, change the permissions of a file or folder elsewhere, put files in a folder elsewhere, or delete a folder named `codex` elsewhere.
+- Setting up the Operator's user, which runs as root, no longer runs Python code from the folder that you start it in.
 
 ### Added
 
@@ -22,6 +23,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - TeamAI runs on Python 3.11 again, so also on Debian 12.
 - Code nodes with network work on Debian 12, and TeamAI notices when names cannot be looked up in the sandbox.
 - When the sandbox cannot start because your account has no D-Bus, as on Debian's cloud images, TeamAI says what to install.
+- After a system upgrade that brings a new Python, running the setup of the Operator's user again repairs the Operator's tools. Before, it stopped with an error.
 
 ## [0.3.1] - 2026-12-22
 

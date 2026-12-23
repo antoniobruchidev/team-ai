@@ -727,3 +727,89 @@ def test_codex_login_stays_closed_when_the_home_is_open():
     assert 'for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do' in checks
     assert 'if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then' in checks
     assert text.index('test -r "$LOGIN"') < text.index("# 9.")
+
+
+# --- step 4: the Python environment of the harness MCP server ---
+
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+def run_venv_step(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str], Path]:
+    """Step 4 alone, not as root, started in a folder that holds a module of somebody else. What runs behind
+    the stand-in for sudo is logged. pip installs nothing: that needs the network."""
+    shims, home, log, started_in = (tmp_path / name for name in ("shims", "home", "calls.log", "started-in"))
+    for folder in (shims, home, started_in):
+        folder.mkdir(exist_ok=True)
+    for name in ("ensurepip", "sys"):
+        (started_in / f"{name}.py").write_text(f"open({str(tmp_path / 'planted')!r}, 'w')\n")
+    (shims / "sudo").write_text("""#!/bin/bash
+[ "$1 $2 $3" = "-u harness-operator -H" ] || { echo "unexpected: sudo $*" >&2; exit 9; }
+shift 3
+echo "$*" >>"$LOG"
+case "$*" in *" install "*) exit 0 ;; esac
+cd / && exec "$@"
+""")
+    (shims / "sudo").chmod(0o755)
+    script = tmp_path / "step4.sh"
+    script.write_text("set -euo pipefail\n" + HELPERS + _block("# 4. ", "# 5. "))
+    run = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=120, cwd=started_in, env={
+        "PATH": f"{shims}:/usr/bin:/bin", "LOG": str(log), "OP_HOME": str(home), "OP_USER": "harness-operator"})
+    return run, log.read_text().splitlines() if log.exists() else [], home / "mcp-venv"
+
+
+def imports_pip(env: Path) -> bool:
+    return subprocess.run([env / "bin/python", "-I", "-c", "import pip"], capture_output=True).returncode == 0
+
+
+@pytest.fixture
+def mcp_venv(tmp_path):
+    if subprocess.run([SYSTEM_PYTHON, "-I", "-c", "import ensurepip"], capture_output=True).returncode:
+        pytest.skip("this computer's Python makes no environments")
+    env = tmp_path / "home/mcp-venv"
+    subprocess.run([SYSTEM_PYTHON, "-I", "-m", "venv", env], check=True, capture_output=True)
+    return env
+
+
+def test_an_environment_of_the_python_before_a_system_upgrade_is_made_again(tmp_path, mcp_venv):
+    """What the upgrade leaves: every file is there, and the new Python does not look where the libraries are."""
+    [libraries] = (mcp_venv / "lib").glob("python3*")
+    libraries.rename(libraries.with_name("python3.0"))
+    assert os.access(mcp_venv / "bin/pip", os.X_OK) and not imports_pip(mcp_venv)
+    run, calls, env = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert imports_pip(env) and not (env / "lib/python3.0").exists()
+    assert calls[-1].startswith(f"{env}/bin/pip install ")  # after it, so that its packages are there
+    assert "httpx==" in calls[-1] and "websockets==" in calls[-1]
+
+
+def test_an_environment_that_works_is_kept(tmp_path, mcp_venv):
+    (mcp_venv / "mine").touch()
+    run, calls, env = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert (env / "mine").exists() and not any(" -m venv " in call for call in calls)
+
+
+@pytest.mark.parametrize("left", ["nothing", "without pip"])
+def test_an_environment_that_is_missing_or_half_made_is_made(tmp_path, mcp_venv, left):
+    shutil.rmtree(mcp_venv if left == "nothing" else next(mcp_venv.glob("lib/python3*/site-packages/pip")))
+    run, _, env = run_venv_step(tmp_path)
+    assert run.returncode == 0 and imports_pip(env), run.stderr
+
+
+def test_root_runs_no_python_of_the_folder_that_it_was_started_in(tmp_path, mcp_venv):
+    run, _, _ = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert not (tmp_path / "planted").exists()
+
+
+def test_every_python_that_root_starts_is_isolated():
+    lines = [line.strip() for line in SCRIPT.read_text().splitlines() if not line.lstrip().startswith("#")]
+    started = [line for line in lines if "/usr/bin/python3" in line and "as_operator" not in line]
+    assert len(started) == 3 and all("/usr/bin/python3 -I " in line for line in started), started
+
+
+def test_root_only_tries_the_environment_as_the_operator():
+    """The Operator owns it, so what root ran or opened there would be the Operator's."""
+    for line in _block("# 4. ", "# 5. ").splitlines():
+        if "mcp-venv" in line and not line.startswith("#"):
+            assert "as_operator " in line, line
