@@ -29,6 +29,7 @@ SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperpro
 # By full name: "iokit*" does not close iokit-get-properties, which has the serial number.
 LEFT_OPEN = ["nvram*", "iokit-get-properties", "iokit-open-service", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
              "system-memorystatus-control", "system-privilege"]
+# Open and left so: file-test-existence. Closed, no path through a link works any more, /etc and /var included.
 MARK = re.compile(r"[A-Za-z0-9._-]+")
 # Inside the sandbox, before the code: a hard ceiling on processes between two looks of the watcher, no core files.
 START = 'ulimit -c 0; if [ "$1" -gt 0 ]; then ulimit -u "$1" || exit 125; fi; shift; exec "$@"'

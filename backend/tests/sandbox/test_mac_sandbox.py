@@ -147,6 +147,14 @@ async def test_what_the_guide_says_does_not_work_there(sb):
     assert got == []
 
 
+async def test_code_can_ask_whether_a_path_exists_and_no_more(sb, tmp_path):
+    """A known gap, told in the guide: Seatbelt cannot close the question without closing every link too."""
+    (tmp_path / "secret").write_text("host only")
+    _, out, err = await _run(sb, f"import os; p = {str(tmp_path)!r}; print(os.access(p + '/secret', 0), os.access(p + '/no', 0),"
+                                 f" os.access(p + '/secret', os.R_OK))")
+    assert out == "True False False\n", err
+
+
 async def test_the_environment_is_clean(sb, monkeypatch):
     monkeypatch.setenv("SECRET_OF_THE_BACKEND", "s3cret")
     _, out, err = await _run(sb, "import os, json; print(json.dumps(dict(os.environ)))", env={"MINE": "1"})
@@ -168,11 +176,6 @@ async def test_files_outside_stay_closed(sb, tmp_path):
         assert open(ro + "/given").read() == "given"
         tried("read", lambda: open(secret).read())
         tried("stat", lambda: os.stat(secret))
-        def there(path):
-            if not os.access(path, os.F_OK): raise OSError
-            return "is there"
-        tried("exists", lambda: there(secret))
-        tried("exists in home", lambda: there(home + "/Library"))
         tried("cat", lambda: works("/bin/cat", secret))
         tried("data volume", lambda: open("/System/Volumes/Data" + secret).read())
         tried("data volume home", lambda: os.listdir("/System/Volumes/Data" + home))
