@@ -242,7 +242,7 @@ async def test_other_processes_stay_closed(sb):
                 mib, size = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(1 << 20)
                 buf = ctypes.create_string_buffer(size.value)
                 if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0): raise OSError(ctypes.get_errno())
-                return buf.raw[:size.value]
+                return f"{size.value} bytes, the secret in them: {b's3cret-value' in buf.raw}"
             def table():
                 mib, size = (ctypes.c_int * 4)(1, 14, 0, 0), ctypes.c_size_t(0)
                 if lib.sysctl(mib, 4, None, ctypes.byref(size), None, 0): raise OSError(ctypes.get_errno())
@@ -492,7 +492,7 @@ async def test_a_fork_bomb_ends_and_the_owner_can_still_start_programs(sb):
 
 async def test_all_sandboxes_together(make_sandbox):
     sb = await make_sandbox(sandbox_memory_max="300M")
-    code = "b = bytearray(b'xy' * (100 * 1024 * 1024)); import time; time.sleep(6); print('survived')"
+    code = "b = b'x' * (200 * 1024 * 1024); import time; time.sleep(6); print('survived')"
     runs = await asyncio.gather(*(_run(sb, code, limits=Limits(memory_mb=290)) for _ in range(2)))
     outcomes = [await s.outcome() for s, _, _ in runs]
     assert sorted(outcomes, key=str) == [None, "out of memory (all sandboxes together, limit 300 MB)"], outcomes
@@ -513,14 +513,16 @@ async def test_cpus_limit(sb):
     """Two busy processes on half a processor get about half a second of it per second."""
     code = textwrap.dedent("""
         import os, time
-        if os.fork() == 0:
-            while True: pass
-        end = time.monotonic() + 6
+        end = time.monotonic() + 8
+        child = os.fork()
         while time.monotonic() < end: pass
-        print(time.process_time())
+        if child == 0: os._exit(0)
+        os.wait()
+        t = os.times()
+        print(t.user + t.system + t.children_user + t.children_system)
         """)
     spawned, out, err = await _run(sb, code, limits=Limits(cpus=0.5))
-    assert await spawned.outcome() is None and 0.5 < float(out) < 2.6, (out, err)
+    assert await spawned.outcome() is None and 1 < float(out) < 6, (out, err)  # 16 without the limit
 
 
 # --- the end of a run
