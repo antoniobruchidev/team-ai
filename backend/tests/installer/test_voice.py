@@ -337,7 +337,8 @@ def test_installs_uv_and_the_service(ctx, home, server, downloads):
     assert all(path.startswith(f"{bin_folder}:") for path in c.sys.paths_given) and len(c.sys.paths_given) == 2
     assert shown(c).index("3 GB") < shown(c).index("Install it?")
     warned = shown(c).split("Now transcribe asks")[1]  # before it starts, because nothing moves then
-    assert all(part in warned for part in ("3 GB", "500 MB", "half an hour", "Ctrl-C is safe"))
+    assert all(part in warned for part in ("3 GB", "500 MB", "half an hour", "Ctrl-C is safe",
+                                          "from the beginning"))  # a stopped download of the model is not resumed
     assert "Waiting until the service" in shown(c) and "AMD" not in shown(c)
     assert setting(c, voice.TOKEN) == NEW and setting(c, voice.TIMEOUT) == "250"
     assert State.load(c.paths).voice == "local"

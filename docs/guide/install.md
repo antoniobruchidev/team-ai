@@ -96,7 +96,7 @@ With voice, you record a message on the phone and it reaches the Operator as tex
 - use one on another computer (you give its address and token);
 - install it here, with the tool `uv`, which it offers to install too.
 
-The model takes about 3 GB of disk with a graphics card, or about 500 MB for the small one that is suggested without one. Without a graphics card it works, more slowly and with more mistakes. With AMD graphics, you need a file that you download by hand, or you type `cpu`. The download can take half an hour or more, and nothing may move for long stretches. Ctrl-C is safe: later it goes on with what is there.
+The model takes about 3 GB of disk with a graphics card, or about 500 MB for the small one that is suggested without one. Without a graphics card it works, more slowly and with more mistakes. With AMD graphics, you need a file that you download by hand, or you type `cpu`. The download can take half an hour or more, and nothing may move for long stretches. Ctrl-C is safe: run the command again later. The model is then downloaded from the beginning.
 
 The installer sends a test recording of about a minute through the service. If it is slow, it warns you that long recordings may fail. A problem with voice never stops the install.
 
