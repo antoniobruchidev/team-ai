@@ -45,6 +45,18 @@ INBOUND_ONLY_RULES = (
     "    drop\n" + LAN_TAIL
 )
 LAN_RULES = LAN_HEAD + LAN_DROP + LAN_TAIL
+# For a pasta that cannot find this machine's name servers (Debian 12: its AppArmor profile keeps it from
+# /etc/resolv.conf when that is a link into /run), so that its own forwarding leads nowhere. The kernel
+# then sends on what goes to the forwarder. The address of the name server itself stays closed: the
+# accept is only for packets that were sent to the forwarder.
+SENT_TO_FORWARDER = f"    ct original ip daddr {DNS_FORWARD} udp dport 53 accept\n"
+
+
+def forwarder_rules(nameserver: str) -> str:
+    return ("table ip teamai_dns {\n"
+            "  chain out {\n"
+            "    type nat hook output priority -100; policy accept;\n"
+            f"    ip daddr {DNS_FORWARD} udp dport 53 dnat to {nameserver}\n" + LAN_TAIL)
 
 
 def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
@@ -112,8 +124,10 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
                   lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
-                  inbound_ports: list[int | tuple[int, int]] | None = None) -> list[str]:
-    """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
+                  inbound_ports: list[int | tuple[int, int]] | None = None,
+                  nameserver: str | None = None) -> list[str]:
+    """argv run in a transient service with the limits, seeing only the system, its Python and mounts.
+    `nameserver` is for a pasta that finds none itself (forwarder_rules)."""
     forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
         raise ValueError("lan needs network")
@@ -121,7 +135,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         raise ValueError("host_ports needs network")
     cmd = ["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"--unit={unit}", f"--slice={slice_}"]
     props = [f"MemoryMax={limits.memory_mb}M", "MemorySwapMax=0", f"CPUQuota={round(limits.cpus * 100)}%",
-             f"TasksMax={limits.tasks}", "OOMPolicy=continue"]
+             f"TasksMax={limits.tasks}", "OOMPolicy=continue",
+             "IgnoreSIGPIPE=no"]  # systemd's default is yes, and with it Debian 12's pasta does not start
     if runtime_max_s is not None:
         props.append(f"RuntimeMaxSec={runtime_max_s}")
     for prop in props:
@@ -137,6 +152,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     inbound = "127.0.0.1/" + ",".join(str(h) if h == i else f"{h}:{i}" for h, i in forwards) if forwards else "none"
     if inbound_ports and network:  # replies to the forwarded connections must never meet the LAN drop
         rules = rules.replace(LAN_HEAD, LAN_HEAD + ESTABLISHED, 1)
+    if nameserver and network:
+        rules = rules.replace(LAN_HEAD, LAN_HEAD + SENT_TO_FORWARDER, 1) + forwarder_rules(nameserver)
     if inbound_ports and not network:
         rules, routes = INBOUND_ONLY_RULES, []
     shared_ns = network or bool(inbound_ports)  # the sandbox lives in pasta's namespace

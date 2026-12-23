@@ -12,7 +12,7 @@ When a Claude Code Operator starts or restarts, wakes wait about 8 seconds befor
 
 ## Choosing the agent
 
-A workflow's Operator is Claude Code by default. To use OpenCode instead, stop the Operator and, on the Operator node, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
+A workflow's Operator is Claude Code by default. `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env` (`claude_code`, `opencode` or `codex`), read when TeamAI starts, changes that default, for example to `codex` on a machine set up with Codex alone. It applies to workflows whose settings were never saved; the others keep the agent they have. To use OpenCode instead, stop the Operator and, on the Operator node, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
 
 - **The key.** Paste the provider's key in Settings → Models (see `docs/guide/settings.md`), or put it in `.env` under that provider's `api_key_env` (`OPENAI_API_KEY` for `openai`). A saved key wins over `.env`. Start is refused with "add a key for openai in Settings → Models" when a provider that needs a key has neither. With no model chosen, Start is refused with "choose a model for OpenCode (provider/model)". The key is read by the backend and never reaches OpenCode.
 - **Suggestions.** The Model field suggests the models in Settings → Models whose provider has a key (saved or in `.env`) or is local. To see another model suggested, add its key, or add the model there with its price.
@@ -60,6 +60,8 @@ Restarting the backend stops the Operator; Start resumes the same conversation.
 
 ## Operator as its own OS user
 
+If you installed TeamAI with [the one-command installer](install.md) and connected Claude or Codex there, it has run this setup for you. To connect or change one, run `teamai setup`.
+
 The Operator always runs as its own OS user, `harness-operator`. This is a required step before the first Start. Without it, Start is refused and the node shows:
 
 > The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the variables it prints in .env (see docs/guide/operator.md).
@@ -88,6 +90,9 @@ sudo scripts/setup-operator-user.sh --opencode $(command -v opencode)
 # with a Codex Operator too (then sign it in, once, as in "Codex" above):
 sudo scripts/setup-operator-user.sh --codex $(command -v codex)
 
+# Codex alone, on a machine without Claude Code:
+sudo scripts/setup-operator-user.sh --no-claude --codex $(command -v codex)
+
 # print the sudo rules without changing anything (needs no root):
 scripts/setup-operator-user.sh --print-sudoers --opencode $(command -v opencode)
 ```
@@ -101,9 +106,13 @@ HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
 HARNESS_OPERATOR_REPOS=/var/lib/harness/repos
 ```
 
-The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
+With Codex alone, also add `HARNESS_DEFAULT_OPERATOR_AGENT=codex`, so that new workflows do not get a Claude Code Operator that cannot start. The super-operator is not available then: it needs Claude Code.
+
+The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary. Re-run it also after a system upgrade that brings a new Python: without that, the Operator starts without its tools.
 
 Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default Operator directory sits under your own token directory, which the Operator's user cannot read.
+
+The Operator can read files of yours that are open to other users of the computer. The script checks your token, your tickets and `workflows`, not the rest. If your home folder is open to others, you can close it with `chmod o-rwx ~`, but not when TeamAI's own folder is in there: the Operator has to read that.
 
 ### The Operator's own repos
 

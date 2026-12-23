@@ -26,3 +26,5 @@ mobile/expo-env.d.ts
 
 # Firebase config for Android push: supplied at build time, never committed
 mobile/google-services.json
+# the files of a release, made by scripts/build-release.sh
+dist-release/

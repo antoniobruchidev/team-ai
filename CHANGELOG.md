@@ -6,6 +6,24 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Setting up the Operator's user again no longer starts a program of the Operator in the folder that you start the setup in. Before, a changed program could read files in and below that folder that are open to other users, also inside a closed home folder.
+
+### Added
+
+- Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards.
+- The Operator can be set up with Codex alone, without Claude Code.
+- A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
+
+### Fixed
+
+- Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
+- TeamAI runs on Python 3.11 again, so also on Debian 12.
+- Code nodes with network work on Debian 12, and TeamAI notices when names cannot be looked up in the sandbox.
+- When the sandbox cannot start because your account has no D-Bus, as on Debian's cloud images, TeamAI says what to install.
+- After a system upgrade that brings a new Python, running the setup of the Operator's user again repairs the Operator's tools. Before, it stopped with an error.
+
 ## [0.3.2] - 2026-12-23
 
 ### Security

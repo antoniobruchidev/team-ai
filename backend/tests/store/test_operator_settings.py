@@ -101,3 +101,33 @@ async def test_cap_column_defaults_to_5_and_accepts_null(store, legacy_db_store)
     assert (await store.get_workflow_settings("wf"))["operator_cap_usd"] == 0.5
     # a database made before the column: the row reads as the default
     assert (await legacy_db_store.get_workflow_settings("wf"))["operator_cap_usd"] == 5.0
+
+
+@pytest.fixture
+async def codex_store(tmp_path):
+    s = RunStore(tmp_path / "codex.sqlite", default_agent="codex")
+    await s.open()
+    yield s
+    await s.close()
+
+
+async def test_default_agent_is_used_for_a_workflow_with_no_row(codex_store):
+    assert (await codex_store.get_workflow_settings("new"))["operator_agent"] == "codex"
+
+
+@pytest.mark.parametrize("setter", [
+    lambda s: s.set_notify_phone("new", True, "owner"),
+    lambda s: s.set_limits("new", 1.0, 2.0, "owner"),
+    lambda s: s.set_operator_mode("new", "monitor", "owner"),
+], ids=["notify_phone", "limits", "mode"])
+async def test_default_agent_survives_the_row_a_setter_inserts(codex_store, setter):
+    await setter(codex_store)
+    assert (await codex_store.get_workflow_settings("new"))["operator_agent"] == "codex"
+
+
+async def test_a_chosen_agent_is_kept_over_the_default(codex_store):
+    await codex_store.set_operator_agent("wf", "claude_code", "", "owner")
+    await codex_store.set_notify_phone("wf", True, "owner")
+    await codex_store.set_limits("wf", 1.0, 2.0, "owner")
+    await codex_store.set_operator_mode("wf", "monitor", "owner")
+    assert (await codex_store.get_workflow_settings("wf"))["operator_agent"] == "claude_code"

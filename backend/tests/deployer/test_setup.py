@@ -162,6 +162,7 @@ def _apparmor_block(script: str) -> str:
 
 def _run_apparmor_block(tmp_path: Path, block: str) -> subprocess.CompletedProcess[str]:
     body = block.replace("/etc/apparmor.d", str(tmp_path)).replace("apparmor_parser -r", "echo parsed")
+    body = body.replace("apparmor_parser -R", "echo removed")
     return subprocess.run(["bash", "-c", "set -euo pipefail\n" + body], text=True, capture_output=True)
 
 
@@ -189,3 +190,73 @@ def test_a_pasta_profile_of_the_distro_is_left_alone(tmp_path):
     assert not (tmp_path / "teamai-pasta").exists()
     assert "teamai-pasta" not in proc.stdout
     assert (tmp_path / "teamai-bwrap").exists()
+
+
+DISTRO_BWRAP = "profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n"
+
+
+def test_a_bwrap_profile_of_the_distro_is_left_alone(tmp_path):
+    # Ubuntu 26.04 ships its own profile for bwrap (file bwrap-userns-restrict).
+    (tmp_path / "bwrap-userns-restrict").write_text(DISTRO_BWRAP)
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / "teamai-bwrap").exists()
+    assert "teamai-bwrap" not in proc.stdout
+    assert (tmp_path / "teamai-pasta").exists()
+
+
+def test_our_bwrap_profile_is_removed_when_the_distro_has_one(tmp_path):
+    (tmp_path / "bwrap-userns-restrict").write_text(DISTRO_BWRAP)
+    (tmp_path / "teamai-bwrap").write_text("profile teamai-bwrap /usr/bin/bwrap flags=(unconfined) {\n}\n")
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / "teamai-bwrap").exists()
+    assert f"removed {tmp_path}/teamai-bwrap" in proc.stdout
+
+
+BINARIES = [("bwrap", "/usr/bin/bwrap"), ("pasta", "/usr/bin/pasta")]
+
+
+@pytest.mark.parametrize("name,path", BINARIES)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  Px {path} -> other//sandbox,",
+        "  {path} ix,",
+        "  {path} Px -> other//{{a,b}},",
+        "{path} rix,  # {{",
+        "# profile x {path} {{",
+        "  # runs {path} to sandbox itself",
+        "  profile child {path} {{",  # a child profile does not attach system-wide
+        "profile other {path}-helper {{",
+    ],
+)
+def test_a_line_that_only_names_the_binary_leaves_our_profile(tmp_path, name, path, line):
+    other = "profile other /usr/bin/other {\n" + line.format(path=path) + "\n}\n"
+    (tmp_path / "usr.bin.other").write_text(other)
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert f"profile teamai-{name} {path}" in (tmp_path / f"teamai-{name}").read_text()
+    assert f"parsed {tmp_path}/teamai-{name}" in proc.stdout
+
+
+@pytest.mark.parametrize("name,path", BINARIES)
+@pytest.mark.parametrize(
+    "header",
+    [
+        "profile theirs {path} flags=(attach_disconnected,mediate_deleted) {{",
+        "profile theirs {path} {{",
+        'profile theirs "{path}" flags=(unconfined) {{',
+        '"{path}" {{',
+        "{path} {{",
+        "{path} flags=(complain) {{",
+        "profile {path} {{",
+        "profile theirs {path}{{,.avx2}} flags = (unconfined) {{  # theirs",
+    ],
+)
+def test_a_profile_header_for_the_binary_keeps_ours_out(tmp_path, name, path, header):
+    (tmp_path / "theirs").write_text(header.format(path=path) + "\n  userns,\n}\n")
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / f"teamai-{name}").exists()
+    assert f"teamai-{name}" not in proc.stdout

@@ -4,14 +4,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## (root)/
 
-- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:f4e0c88b-->
-- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:df02f3a3-->
+- `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
+- `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:6c08017a-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:c5669c44-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:98c7e261-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:a55066ce-->
 
 ## .claude/
 
@@ -147,16 +147,18 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/
 
-- `pyproject.toml` — Python project metadata, runtime dependencies and pytest settings for the backend. <!--hash:f6612077-->
+- `pyproject.toml` — Python project metadata, runtime dependencies and pytest settings for the backend. <!--hash:1499db77-->
+- `requirements.lock` — The libraries of TeamAI's Python environment, pinned with hashes, which the installer installs. <!--hash:79615622-->
 
 ## backend/app/
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
 - `aio.py` — end_tasks: how a connection handler cancels and waits for its child tasks without losing its own cancellation <!--hash:2b6d3fcf-->
-- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:857c6179-->
+- `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:6b411d44-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
-- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:cbf076c5-->
+- `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:1b48c899-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
@@ -235,14 +237,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the deployer module; holds no code. <!--hash:e69de29b-->
 - `entries.py` — Describes a deploy server's services and named read-only folders, validating their addresses and paths. <!--hash:c6dba075-->
 - `folders.py` — Keeps local snapshots of a deploy server's folders for canvas runs, fetching again only when they change. <!--hash:edc413b3-->
-- `inputs.py` — Checks what a deploy needs before the owner is asked: keys, destinations, port, instance and approval text. <!--hash:817a7a91-->
+- `inputs.py` — Checks what a deploy needs before the owner is asked: keys, destinations, port, instance and approval text. <!--hash:4d3dc792-->
 - `listener.py` — Separate internet-facing HTTP listener that serves only signed hook and package health posts, under connection limits. <!--hash:71bcc419-->
 - `ops.py` — Runs deploy, update, rollback, settings, stop, start and remove operations on a server under a per-server lock. <!--hash:52b7343c-->
 - `package_settings.py` — Builds the settings.json a deployed package reads: listen addresses, TeamAI link, agents, services and folders, never key values. <!--hash:53b4be65-->
 - `proposals.py` — Turns deploy, update, settings and remove requests into owner-approved proposals before the Deployer runs them. <!--hash:961b3a52-->
 - `servers.py` — Registry and setup wizard for deploy servers: scan, host-key confirmation, connection tests and transport for connected ones. <!--hash:a86ef2ef-->
 - `settings.py` — Stores the Deployer's own settings, whether the package listener is on and its port, and per-deployment webhook secrets. <!--hash:687d4656-->
-- `setup.py` — Generates the root setup script a deploy host runs once to create the team-ai user and install the deploy command. <!--hash:362cbdce-->
+- `setup.py` — Generates the root setup script a deploy host runs once to create the team-ai user and install the deploy command. <!--hash:c524e99f-->
 - `transport.py` — SSH and local-sudo transport that runs the deploy command's verbs with pinned host keys and no shell. <!--hash:33f03750-->
 
 ## backend/app/deployer/remote/
@@ -258,7 +260,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `graph.py` — Workflow graph models for nodes, edges, positions and box agents, with validation and slug helpers. <!--hash:78a245cd-->
 - `limits.py` — Watches each live run's cost against its budget and ceiling, sending owner heads-ups and stopping runs at the ceiling. <!--hash:a64358d1-->
 - `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
-- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:3421bb16-->
+- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:b816ce21-->
 - `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:2444525c-->
 - `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:e217868d-->
 
@@ -268,6 +270,27 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `service.py` — The owner's GitHub access: one token, the origin repository, and the REST calls that tickets need. <!--hash:c0008c2e-->
 - `watch.py` — Polls GitHub for the pull request of each sent ticket and marks tickets merged or closed unmerged. <!--hash:7ddb8469-->
 
+## backend/app/installer/
+
+- `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
+- `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
+- `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:3ffe1fd3-->
+- `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:977daac0-->
+- `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:f107abe4-->
+- `service.py` — TeamAI's private files, sandbox permissions, systemd user service, health check, owner API calls and the teamai command file. <!--hash:61111fa7-->
+- `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:44964592-->
+- `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:3dca0739-->
+- `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:6db7132a-->
+- `uninstall.py` — Removes TeamAI with one agreed list of sudo commands, archives the Operator's files and the settings, moves aside what it has no copy of, deletes the data only on request, and puts what it saved back at the next install. <!--hash:8cd3e349-->
+- `unpack.py` — A program of its own that puts one part of an Operator archive back as whole repos, work folders or conversations, through no link and with no extra rights. <!--hash:6a2fc87d-->
+- `upgrade.py` — Switches to a new version with a backup and a journal, goes back when it fails, and recovers an interrupted upgrade. <!--hash:e7255464-->
+- `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:a804e9aa-->
+- `vpn.py` — The installer's phone step: gets and signs in Tailscale, serves TeamAI inside the tailnet (never Funnel) and writes its address. <!--hash:f3f9d99e-->
+
+## backend/app/installer/assets/
+
+- `voice-test.ogg` — About a minute of made-up English spoken by a computer (espeak-ng), the installer's test recording for the voice service. <!--hash:286160e4-->
+
 ## backend/app/library/
 
 - `__init__.py` — Empty package marker for the library module; holds no code. <!--hash:e69de29b-->
@@ -276,11 +299,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `inside_changes.py` — Lists the changes a master proposal makes inside a box, one line each, so the owner sees every change. <!--hash:e80cfe49-->
 - `node.py` — Builds library node types from approved versions, running them in the sandbox with their secrets and services. <!--hash:24197abc-->
 - `node_tests.py` — Node test definitions and checks: what the Operator runs a node on, the outputs it expects, and how they are matched. <!--hash:adbb3f0b-->
-- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:1a13bd36-->
+- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:861a24fd-->
 - `registry_index.py` — Index of library node families and variants, with the names and sorting used to show them. <!--hash:3ac801f6-->
 - `spec.py` — Models for library node and master specs: ports, config schema, secrets, services and draft naming. <!--hash:ff5da5ce-->
 - `store.py` — On-disk store of library node versions, numbered and never rewritten, with deleted numbers never reused. <!--hash:60b28633-->
-- `test_storage.py` — Gives a node test its Storage mounts: read-only real folders the Operator names, scratch folders otherwise. <!--hash:d9e917d1-->
+- `test_storage.py` — Gives a node test its Storage mounts: read-only real folders the Operator names, scratch folders otherwise. <!--hash:f06e213b-->
 - `tester.py` — Runs node tests as one-node runs, queues them for owner approval and records their pass or fail results. <!--hash:6b4e779a-->
 
 ## backend/app/nodes/
@@ -413,12 +436,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/sandbox/
 
 - `__init__.py` — Entry point for the sandbox that runs workflow code, holding the current sandbox and starting it. <!--hash:f35789ec-->
-- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:8211341d-->
+- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:902deb64-->
 - `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:95765ab8-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:aee64a71-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:b7d1d8ce-->
 - `paths.py` — Decides which folders a storage node may never use, such as system, home, secret and harness folders, and where managed storage lives. <!--hash:0f85a90c-->
-- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:74bd65b1-->
+- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:9a6d31d0-->
 
 ## backend/app/services/
 
@@ -450,7 +473,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `bus.py` — In-process publish and subscribe fan-out that delivers each payload to every queue subscribed to a key. <!--hash:41af00b9-->
 - `destinations.py` — Owner-set webhook destinations, each a URL and signing secret, kept in a file only the owner can read. <!--hash:a047dc5b-->
 - `private_file.py` — Atomic writer for JSON files that only the owner can read. <!--hash:4dcd8954-->
-- `runs.py` — SQLite store for workflow runs, events, operator sessions, approvals and other run-related tables, with pruning and renames. <!--hash:a350f83f-->
+- `runs.py` — SQLite store for workflow runs, events, operator sessions, approvals and other run-related tables, with pruning and renames. <!--hash:ccd696ad-->
 - `secrets.py` — Write-only secret store read only by node runs, plus a helper that masks secret values in log text. <!--hash:585d4ec6-->
 - `tickets.py` — Store for operator tickets: filing, revisions, returns and lifecycle states, with limits on open tickets and format checks. <!--hash:d5020e80-->
 - `volumes.py` — Record that maps each workflow's storage node to the Podman volume name it owns, written atomically. <!--hash:38a25550-->
@@ -505,12 +528,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `sandbox_fake.py` — Test-only passthrough sandbox that runs code without isolation, shared by tests that need a sandbox double. <!--hash:da92e3a8-->
 - `serving_fake.py` — Fake service and node used by API tests of serving runs, which exits only when stopped. <!--hash:cd9fc312-->
 - `test_aio.py` — Tests for end_tasks: whose cancellation propagates, and no exception reported as never retrieved <!--hash:bc8d82b2-->
-- `test_config.py` — Tests that a relative data directory setting is resolved to an absolute path regardless of working directory. <!--hash:50df886c-->
+- `test_config.py` — Tests settings: a relative data directory becomes absolute, and the default Operator agent is read and checked. <!--hash:cc9a22c8-->
 - `test_devices_store.py` — Tests the device store and pairing codes behind device approval: pending state, listing and file permissions. <!--hash:cf7bc44e-->
 - `test_example_workflow.py` — Runs the bundled example workflow end to end with the fake provider and checks it completes. <!--hash:cfef1e3c-->
 - `test_health.py` — Tests the health endpoint and the single-page app fallback that serves the built frontend. <!--hash:f5220dfc-->
 - `test_hooks_common.py` — Tests shared webhook helpers that parse JSON bodies strictly and read the post identifier header. <!--hash:e3a374f4-->
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
+- `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
 
 ## backend/tests/agents/
@@ -547,7 +571,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_library_api.py` — Tests the library API that registers code-backed node types, including failed environments and operator limits. <!--hash:77bb4398-->
 - `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:530e027f-->
 - `test_mode.py` — Tests that an Operator's writes are refused in monitor mode and allowed in edit mode, scoped to its workflow. <!--hash:f2daa8d7-->
-- `test_operator_api.py` — Tests the Operator API, including clearing leftover operator tokens and MCP configs after a crash. <!--hash:dd18b77a-->
+- `test_operator_api.py` — Tests the Operator API, including clearing leftover operator tokens and MCP configs after a crash. <!--hash:7257e38a-->
 - `test_operator_codex_api.py` — Tests the Codex Operator over the API with a fake codex binary: start, resume, stop and boot cleanup. <!--hash:9c477d81-->
 - `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume, stop, wakes, replies and its conversation. <!--hash:151a6433-->
 - `test_package_health_api.py` — Tests package instances and the signed health posts that deployed packages send back. <!--hash:873c5964-->
@@ -619,7 +643,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_listener.py` — Tests the deployer's optional signed listener on a second port, its two routes and key rotation grace. <!--hash:25314fec-->
 - `test_ops.py` — Tests deployer operations against a fake host: verb order, deployment steps, retries and single wake-ups. <!--hash:ead2f56b-->
 - `test_package_settings.py` — Tests the settings.json a deploy writes for a package, including services and folders when named. <!--hash:8f86b292-->
-- `test_setup.py` — Tests the generated host setup script for correctness and restricted keys, without running it as root. <!--hash:ebf54b40-->
+- `test_setup.py` — Tests the generated host setup script for correctness and restricted keys, without running it as root. <!--hash:6dcf1346-->
 - `test_store.py` — Tests the deployer's stored servers, deployments and settings files, including corrupt-file handling. <!--hash:0c02e29c-->
 - `test_teamai_deploy.py` — Tests the host-side deploy command run as a child process, covering verbs, slugs and archive install safety. <!--hash:aa6930fb-->
 - `test_transport.py` — Tests the SSH transport helpers using fake binaries: error parsing, key creation and known-hosts handling. <!--hash:1bb59044-->
@@ -659,6 +683,27 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_build_workflow.py` — Pins the security properties of the GitHub Actions fallback build workflow file. <!--hash:8e050b67-->
 - `test_service.py` — Tests GitHub remote URL parsing, repository refusal for non-GitHub remotes and GitHub service status. <!--hash:8485878c-->
 - `test_watch.py` — Tests polling GitHub to mark sent tickets as merged or closed with their pull request fields. <!--hash:fab67975-->
+
+## backend/tests/installer/
+
+- `__init__.py` — Empty package marker for the installer tests. <!--hash:e69de29b-->
+- `conftest.py` — Fixtures that keep the installer's tests off this computer: a made-up system, program folder and local TeamAI. <!--hash:8e33727c-->
+- `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list, and made-up paths. <!--hash:1f4ad09c-->
+- `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:c0cdddb4-->
+- `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:ca7a7df1-->
+- `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:fb63eae9-->
+- `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:e4818f73-->
+- `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->
+- `test_service.py` — Tests the unit, private files, sandbox permissions, start and stop, health, owner API and the teamai command file. <!--hash:58d26585-->
+- `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:fe075abe-->
+- `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:a3d9401f-->
+- `test_system.py` — Tests sudo consent, the questions, running commands, the masked log and the one-installer-at-a-time lock. <!--hash:08d6250c-->
+- `test_uninstall.py` — Tests uninstalling and coming back with real folders and made-up system commands, with the power going at every command and rename. <!--hash:0b1021fe-->
+- `test_uninstall_again.py` — Tests installing or uninstalling again after an uninstall that was cut off at any point: nothing left of the Operator is deleted. <!--hash:9590e1b2-->
+- `test_upgrade.py` — Tests upgrades, going back and recovery with real folders, with the power going at every command and rename. <!--hash:5b1e63b1-->
+- `test_vm_test_driver.py` — Tests the virtual machine test: how it answers and stops a program in a terminal, and that its checks fail when what they look at is broken. <!--hash:4611848e-->
+- `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:2e6d1778-->
+- `test_vpn.py` — Tests the phone step on a made-up Tailscale: which port, asking first, Funnel, giving up and the address check. <!--hash:8ee7c16a-->
 
 ## backend/tests/library/
 
@@ -754,7 +799,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_replies.py` — Tests the reply service that sends Operator replies to Telegram and reports send failures. <!--hash:4fb8cddf-->
 - `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:686378d5-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
-- `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, and that root follows no links of the Operator, without changing the system. <!--hash:02cb342f-->
+- `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, and that root follows no links of the Operator, without changing the system. <!--hash:c08cea7b-->
 - `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:7609cbad-->
 - `test_step_mcp.py` — Tests that the agent-step MCP tools map to the right step API routes and refuse unsafe run ids. <!--hash:8923ac95-->
 - `test_step_wakes.py` — Tests that a waiting agent step wakes the Operator until it is answered or its run ends. <!--hash:7a28d684-->
@@ -831,12 +876,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/sandbox/
 
-- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:d01c87ca-->
+- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:5f8ac0a4-->
 - `test_hostproxy.py` — Tests the sandbox host proxy: which destinations it connects to, its socket permissions and reached-site reporting. <!--hash:b68d58e1-->
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
-- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:cf713b6b-->
+- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:5c15d10b-->
 
 ## backend/tests/services/
 
@@ -865,7 +910,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `test_incidents.py` — Tests the incident store: one live incident per workflow, attempt counting and fix-pending state. <!--hash:6abadf2e-->
 - `test_node_tests_store.py` — Tests the store for node test records, covering status updates, open counts and reached-host results. <!--hash:fd997db0-->
-- `test_operator_settings.py` — Tests per-workflow Operator settings defaults, mode changes and the migration of an older database. <!--hash:fd4e0e54-->
+- `test_operator_settings.py` — Tests per-workflow Operator settings defaults, mode changes and the migration of an older database. <!--hash:3cdc03fe-->
 - `test_push_store.py` — Tests the run store's push tokens and notify_phone switch, including rename and the old-database migration. <!--hash:88d2ddad-->
 - `test_runs.py` — Tests the run store: creating runs, reading run snapshots and recording run events. <!--hash:d86a5675-->
 - `test_runs_operator.py` — Tests the run store's Operator-related records such as sessions and wake-related run data. <!--hash:79f56289-->
@@ -908,21 +953,22 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
+- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:782d6311-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:9d0546a9-->
-- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:70afa9b8-->
+- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:1f789be6-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
-- `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:01cf9daf-->
+- `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:860dfb69-->
 - `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:5561a760-->
-- `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:375055e4-->
+- `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:229b15e0-->
 - `routine-prompt.md` — Saved prompt text for the scheduled build routine that TeamAI fires, with notes on why it is worded that way. <!--hash:95a600fd-->
 - `runpod.md` — User guide for renting RunPod GPU pods from nodes: provider and service setup, price ceilings and the node functions. <!--hash:16e35087-->
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
 - `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:f8934083-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
 - `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:02a70bf3-->
-- `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:71f88882-->
+- `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:16846fdb-->
 - `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:a54a1a73-->
 - `telegram.md` — Setup and use guide for the owner's Telegram bot, covering pairing, operator messages and escalation pages. <!--hash:879f3eba-->
 - `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:565e2ca4-->
@@ -979,6 +1025,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-12-tv-camera-tools.md` — Implementation plan for the Operator TV camera tools: camera state and name matching, camera routes and feed message, MCP tools with list_changed, the TV view and last run panel, docs. <!--hash:c252a18a-->
 - `2026-12-16-phone-answers.md` — Implementation plan for answering waiting nodes on the phone: backend waits route, push tokens and switch, Expo sender, phone card, Display media, dictation, notifications and owner setup docs. <!--hash:c249f540-->
 - `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:0daf0532-->
+- `2026-12-22-curl-installer.md` — Implementation plan for the one-command installer: first stage, walkthrough, upgrade, uninstall, release files and clean-machine tests. <!--hash:ee052f90-->
 
 ## docs/superpowers/specs/
 
@@ -1015,6 +1062,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
 - `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
+- `2026-12-22-curl-installer-design.md` — Design spec for a one-command installer that sets up TeamAI, the Operator's subscription, Tailscale, voice, the terminal password and phone pairing. <!--hash:4e1284a6-->
 
 ## docs/superpowers/spikes/
 
@@ -1518,18 +1566,22 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## scripts/
 
+- `build-release.sh` — Makes a release's files from the checked-out commit: the built web pages with the gesture model, and their checksum. Uploads nothing. <!--hash:60c8bda7-->
 - `clone-operator-repo.sh` — Clones or pulls one of the Operator's repos into the owner's dev folder through a restricted sudo git upload rule. <!--hash:28327605-->
 - `cloud-setup-field.sh` — Paste-in cloud environment setup script that installs the toolchain and hands off to the checkout's cloud setup script. <!--hash:2a01da35-->
 - `cloud-setup.sh` — Idempotent dependency installer for cloud sessions, setting up the backend virtualenv and frontend packages in the checkout. <!--hash:3dccb57f-->
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
+- `install.sh` — The one-command installer's first stage: checks the computer, installs packages with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:320835da-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
-- `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:67cf45e0-->
+- `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:9cdc1c12-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `spike-codex-history.py` — Owner-run spike: counts item types of a Codex thread history; prints no text <!--hash:3560fa49-->
 - `teamai-podman` — Root-installed wrapper running rootless Podman as the containers user with its runtime directory and session bus set. <!--hash:bcf46872-->
 - `test-mobile.sh` — Runs the mobile jest suite under a 3 GB memory cap with 4 workers, temporary files kept off /tmp. <!--hash:f8d314c8-->
 - `test-web.sh` — Runs frontend vitest tests capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:216344b7-->
 - `test.sh` — Runs backend pytest in parallel capped at 4 workers and 3 GB memory, the only sanctioned way to run them. <!--hash:80396941-->
+- `vm-test.sh` — Makes a throwaway virtual machine from an official cloud image, closed off from this computer, puts three scratch releases in it (old, newer, broken) and runs scenarios there; its power can be cut. <!--hash:9aa6f315-->
+- `vm_test_driver.py` — The scenarios of the virtual machine test: installs, stops, upgrades, uninstalls and power cuts through a real terminal, then checks service, data, sandbox, files, users, secrets and what is left. <!--hash:7200b912-->
 
 ## workflows/
 

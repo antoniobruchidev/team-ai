@@ -298,7 +298,7 @@ def summary(inp: DeployInputs, running: dict | None, running_agents_provider: st
         f"nodes: {_list(_nodes(m))}",
         f"sites: {_list(_sites(m))}",
         f"keys: {_list(inp.keys_needed)}",
-        f"destinations: {_list([f'{n} ({_host_of(d['url'])})' for n, d in sorted(inp.destinations.items())])}",
+        "destinations: " + _list([f"{n} ({_host_of(d['url'])})" for n, d in sorted(inp.destinations.items())]),
     ]
     if running is not None:
         lines.append(f"Changes from v{running.get('package_version', '?')}:")

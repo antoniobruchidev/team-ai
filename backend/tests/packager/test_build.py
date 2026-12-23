@@ -2,9 +2,12 @@ import io
 import json
 import tarfile
 import time
+import tomllib
+from importlib import metadata
 
 import pytest
 
+from app.config import REPO
 from app.engine.codegate import code_hash
 from app.library.node import library_node_type
 from app.library.spec import LibrarySpec, MasterSpec
@@ -105,6 +108,22 @@ def test_archive_has_the_layout(client):
     assert {n["id"] for n in saved["nodes"]} >= {"operator", "hook", "t"}
     from app.providers.catalog import Catalog
     assert Catalog(_write(client, files, "config/models.yaml")).errors == {}
+
+
+def test_packaging_needs_no_installed_teamai(client, monkeypatch):
+    """The installer's Python environment holds the dependencies only, so TeamAI itself has no metadata."""
+    version = metadata.version
+
+    def only_the_dependencies(name):
+        if name == "harness-canvas-backend":
+            raise metadata.PackageNotFoundError(name)
+        return version(name)
+
+    monkeypatch.setattr(metadata, "version", only_the_dependencies)
+    wf = _simple(client)
+    record = _build(client, wf["slug"])
+    project = tomllib.loads((REPO / "backend/pyproject.toml").read_text())["project"]
+    assert record.manifest["teamai_version"] == project["version"]
 
 
 def test_no_secret_value_in_the_archive(client):

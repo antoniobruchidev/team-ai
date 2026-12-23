@@ -16,7 +16,7 @@ If the Operator is stopped, a `Start operator` button takes the terminal's place
 
 Tap the button to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing leaves the phone before `Send`.
 
-The clip is transcribed on the machine that runs TeamAI, never by a third-party service (this page is about the web page; the phone app can instead use the phone's own speech service, see [The phone app](mobile-app.md)), and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
+The clip is transcribed on your own computer (the one that runs TeamAI, or the one that runs your transcribe service), never by a third-party service (this page is about the web page; the phone app can instead use the phone's own speech service, see [The phone app](mobile-app.md)), and typed into the Operator's session as one paste followed by Enter. The footer shows what was heard.
 
 Speak Italian, English or a mix of the two. The Operator always answers in English: the rule is in its system prompt as well as in its skill.
 
@@ -47,9 +47,25 @@ The window opens over the Operator's terminal, below the picker. `Collapse` shri
 - Rebuild the frontend after pulling: `cd frontend && npm run build`.
 - Restart a running Operator once, so it picks up the Stop hook that reports its replies and the current system prompt.
 
-## Transcription settings
+## The transcribe service
 
-Transcription runs faster-whisper in a separate Python environment with a GPU. The defaults reuse an existing environment and a model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
+The easiest way to set up voice is [transcribe](https://github.com/antoniobruchidev/transcribe), a small service that turns recordings into text, on this computer or another one of yours. It works without a graphics card, more slowly and with more mistakes.
+
+[The one-command installer](install.md) finds it, or installs it, tests it and writes the settings for you. In a TeamAI installed that way, run `teamai setup` and choose: Voice commands.
+
+To set it up by hand, follow its README (`transcribe setup`, then `transcribe token add teamai`) and set these in `.env`, then restart TeamAI:
+
+| Setting | Meaning |
+|---|---|
+| `HARNESS_VOICE_SERVICE_URL` | The address of the service, for example `http://127.0.0.1:7390`. When it is set, clips are sent there, and TeamAI no longer loads its own copy of the model. |
+| `HARNESS_VOICE_SERVICE_TOKEN` | The token the service asks for. |
+| `HARNESS_VOICE_TIMEOUT_S` | How long TeamAI waits for the text, 60 seconds by default. Raise it for a service without a graphics card; the installer sets 250. |
+
+The phone page itself is unchanged: it records and sends in the same way, whichever transcriber answers.
+
+## Transcription without the service
+
+Without `HARNESS_VOICE_SERVICE_URL`, transcription runs faster-whisper in a separate Python environment with a GPU. The defaults reuse an existing environment and a model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
 
 | Setting | Default |
 |---|---|
@@ -60,15 +76,6 @@ Transcription runs faster-whisper in a separate Python environment with a GPU. T
 | `HARNESS_VOICE_TIMEOUT_S` / `HARNESS_VOICE_LOAD_TIMEOUT_S` | `60` / `180` (extra time for the first clip, while the model loads) |
 
 A clip that is detected as neither the expected nor the fallback language is transcribed again as the fallback language.
-
-To use a separate transcribe service instead, set these in `.env`:
-
-| Setting | Meaning |
-|---|---|
-| `HARNESS_VOICE_SERVICE_URL` | The address of the service. When it is set, clips are sent there, and TeamAI no longer loads its own copy of the model. Leave it empty to use the settings above. |
-| `HARNESS_VOICE_SERVICE_TOKEN` | The token the service asks for, if it asks for one. |
-
-The phone page itself is unchanged: it records and sends in the same way, whichever transcriber answers.
 
 ## Limits and privacy
 

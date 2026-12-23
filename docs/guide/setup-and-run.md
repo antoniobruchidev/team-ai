@@ -2,6 +2,8 @@
 
 TeamAI is a ComfyUI-style canvas for agentic workflows: a FastAPI backend (port 7440) runs the graph and a Vite/React frontend (port 7441 in development) edits and observes it. This page covers installing it, running it, signing in, and running the tests.
 
+To only use TeamAI, run the one-command installer: see [Install TeamAI with one command](install.md). It takes the place of the prerequisites, the sandbox packages and permissions, the setup and the development servers on this page. It installs the sandbox packages itself only on Ubuntu 24.04 or newer and Debian 12 or newer; on another Linux it names the missing ones, and you install them. TeamAI then runs in the background, and `teamai open` signs you in. It does not ask for provider keys (add them in Settings → Models), and it does not set up a checkout to change or test.
+
 ## Prerequisites
 
 - Python 3.13 (installed with pyenv)
@@ -16,6 +18,8 @@ Code nodes run in a sandbox that needs three things on Linux. The backend checks
 - A systemd user session: `systemctl --user status` works.
 
 `bwrap --version` succeeding does not prove user namespaces work: AppArmor can block unprivileged bwrap, and the startup test says so. The real check is `GET /api/sandbox` (with your token). It answers `{"available", "network", "reason", "network_reason"}`: `reason` says why code nodes cannot run, and `network_reason` why network nodes cannot (for example "network helper failed: no nft command to block the home network"). The canvas notice shows the same reason. If `available` is false, code nodes fail with `sandbox unavailable: <reason>` and the canvas shows a notice; everything else keeps working. If only `passt` is missing, `network` is false: code nodes without network run, and nodes with network and package installs fail with `sandbox unavailable: no network helper (install passt)`.
+
+If the reason is that your account has no D-Bus (Debian's cloud images have none), install the package `dbus-user-session`. It starts at your next login; to start it now, run `systemctl --user daemon-reload` and `systemctl --user start dbus.socket`. Then restart TeamAI, which looks only when it starts.
 
 ## Setup
 

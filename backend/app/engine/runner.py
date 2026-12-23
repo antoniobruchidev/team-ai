@@ -619,7 +619,7 @@ class RunManager:
         if quote is not None:
             price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(
                 f"{clip(' '.join(visible(line).split()), 200)}. " for line in quote.lines)
-        text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
+        text = (f"{clip(' '.join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{price}"
                 f"{net + '. ' if net else ''}"
                 f"{summary + '. ' if summary else ''}"

@@ -29,6 +29,14 @@ def test_bearer_and_cookie_both_identify_owner(settings):
         assert c.get("/api/workflows").status_code == 200  # cookie jar now carries it
 
 
+@pytest.mark.parametrize("workflow, opens", [("example-loop", "/?workflow=example-loop"), ("", "/"),
+                                             ("//evil.example", "/"), ("a%26b=c", "/"), ("a%0d%0ax", "/")])
+def test_a_sign_in_link_can_open_a_workflow(settings, workflow, opens):
+    with TestClient(create_app(settings)) as c:
+        r = c.get(f"/login?token={c.app.state.tokens.owner_token()}&workflow={workflow}", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == opens
+
+
 def test_login_with_wrong_token_is_403(settings):
     with TestClient(create_app(settings)) as c:
         r = c.get("/login?token=nope", follow_redirects=False)
@@ -97,6 +105,12 @@ def test_owner_token_resolves_to_owner(settings):
 def test_tokens_url_prints_login_url(settings, capsys):
     main(["url", "--port", "7441"], settings)
     assert capsys.readouterr().out.strip().startswith("http://localhost:7441/login?token=")
+
+
+def test_url_names_the_workflow_to_open(settings, capsys):
+    main(["url", "--base", "http://127.0.0.1:7440", "--workflow", "example-loop"], settings)
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("http://127.0.0.1:7440/login?token=") and out.endswith("&workflow=example-loop")
 
 
 def test_non_ascii_token_is_nobody_not_a_500(settings):

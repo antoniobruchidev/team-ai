@@ -103,7 +103,7 @@ def _folder_lines(found: list[tuple[str, str]]) -> str:
     """`folder: <real path> (<access>)` for each (path, access), once each, joined by `. `."""
     lines: list[str] = []
     for path, access in found:
-        line = f"folder: {middle_cut("".join(" " if c.isspace() else c for c in visible(path)), FOLDER_MAX)} ({access})"
+        line = f"folder: {middle_cut(''.join(' ' if c.isspace() else c for c in visible(path)), FOLDER_MAX)} ({access})"
         if line not in lines:
             lines.append(line)
     return ". ".join(lines)

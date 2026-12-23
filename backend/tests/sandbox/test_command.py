@@ -33,7 +33,8 @@ def test_command_has_limits():
     assert cmd[:7] == ["systemd-run", "--user", "--pipe", "--wait", "--quiet",
                        "--unit=teamai-sbx-abc", "--slice=teamai-sandbox.slice"]
     assert "--collect" not in cmd
-    for prop in ("MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=100%", "TasksMax=64", "OOMPolicy=continue"):
+    for prop in ("MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=100%", "TasksMax=64", "OOMPolicy=continue",
+                 "IgnoreSIGPIPE=no"):
         assert _has_seq(cmd, "-p", prop), prop
     assert cmd[-3:] == ["python", "-c", "pass"]
 
@@ -93,6 +94,25 @@ async def test_start_names_the_missing_tool(monkeypatch, tmp_path):
     monkeypatch.setattr(systemd.shutil, "which", lambda name: None)
     sb = await app.sandbox.start_sandbox(Settings(data_dir=tmp_path))
     assert (sb.available, sb.reason) == (False, "bubblewrap not installed")
+
+
+@pytest.mark.parametrize("bus", [False, True])
+async def test_start_says_what_to_do_without_the_users_bus(monkeypatch, tmp_path, bus):
+    async def no_scope(*cmd, **kw):
+        return 1, "", "Failed to connect to user scope bus via local transport: No such file or directory"
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if bus:
+        (tmp_path / "bus").touch()
+    monkeypatch.setattr(systemd, "_run", no_scope)
+    monkeypatch.setattr(systemd.shutil, "which", lambda name: name)
+    with pytest.raises(SandboxUnavailable) as e:
+        await systemd.SystemdSandbox.start(Settings(data_dir=tmp_path))
+    if bus:  # another cause: systemd's own words
+        assert str(e.value).startswith("test sandbox failed: Failed to connect")
+    else:
+        for part in ("dbus-user-session", "systemctl --user start dbus.socket", "systemctl --user restart teamai"):
+            assert part in str(e.value)
 
 
 async def test_spawn_refuses_network_and_memory_it_cannot_give(tmp_path):
@@ -251,6 +271,116 @@ def test_command_host_ports_accept_before_drop():
 def test_command_host_ports_keep_lan_drop():
     rules = _wrapper(_cmd(network=True, blocked=["192.168.50.82"], host_ports=[8188]))[6]
     assert rules.index("tcp dport { 8188 } accept") < rules.index("192.168.50.82 } drop") < rules.index("10.0.0.0/8")
+
+
+def test_lookups_can_go_to_the_name_server_and_nothing_else_there_opens():
+    """For a pasta that cannot read the name servers. The server itself stays as closed as any other
+    address: only what was sent to the forwarder reaches it."""
+    [table] = [a for a in _cmd(network=True, blocked=["192.168.1.5"], nameserver="192.168.1.1") if "teamai_lan" in a]
+    lan, nat = table.split("table ip teamai_dns")
+    assert "ip daddr 169.254.1.1 udp dport 53 dnat to 192.168.1.1" in nat and nat.count("192.168.1.1") == 1
+    accept = "ct original ip daddr 169.254.1.1 udp dport 53 accept"
+    assert lan.index(accept) < lan.index("192.168.0.0/16") and "192.168.1.1" not in lan and "accept" not in nat.replace(
+        "policy accept", "")
+    [opened] = [a for a in _cmd(network=True, lan=True, nameserver="192.168.1.1") if "teamai_dns" in a]
+    assert "teamai_lan" not in opened
+    ports = [a for a in _cmd(network=True, host_ports=[8188], blocked=["10.0.0.5"], nameserver="10.0.0.1") if "teamai_dns" in a]
+    assert accept in ports[0] and "tcp dport { 8188 }" in ports[0]
+
+
+def test_without_a_name_server_the_rules_are_as_they_were():
+    assert not [a for a in _cmd(network=True) if "teamai_dns" in a or "ct original" in a]
+    assert not [a for a in _cmd(inbound_ports=[8501], nameserver="10.0.0.1") if "teamai_dns" in a]
+
+
+@pytest.mark.parametrize("files, found", [
+    ({"etc/resolv.conf": "# mine\nsearch x\nnameserver 192.168.1.1\nnameserver 9.9.9.9\n"}, "192.168.1.1"),
+    ({"etc/resolv.conf": "nameserver 192.168.1.1 # the router\n"}, "192.168.1.1"),
+    # systemd-resolved's own address is on the loopback, which the sandbox cannot reach: its other file has the real ones.
+    ({"etc/resolv.conf": "nameserver 127.0.0.53\n", "run/systemd/resolve/resolv.conf": "nameserver 10.0.0.1\n"}, "10.0.0.1"),
+    ({"etc/resolv.conf": "nameserver fe80::1\nnameserver nonsense; drop\nnameserver\n"}, None),
+    ({}, None)])
+def test_the_name_server_is_read_from_the_system(tmp_path, monkeypatch, files, found):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.setattr(systemd, "RESOLV_CONFS", [tmp_path / "etc/resolv.conf", tmp_path / "run/systemd/resolve/resolv.conf"])
+    assert systemd.nameserver() == found
+
+
+class _Network:
+    """The answers of the helper commands of _check_network. `sandbox` is what each run in it does."""
+    WARNS = "Couldn't get any nameserver address\n"
+
+    def __init__(self, monkeypatch, tmp_path, *sandbox, host_finds=True, server="10.0.0.1"):
+        self.runs, self.host = [], 0
+        self.sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
+        self.sb.ip, self.sb.nft = "ip", "nft"
+        answers = list(sandbox)
+
+        async def run(*cmd, **kw):
+            if cmd[:2] == ("ip", "-j"):
+                return 0, "[]", ""
+            if cmd[0] == "systemd-run":
+                self.runs.append(cmd)
+                return answers.pop(0)
+            if "getent" in cmd:
+                self.host += 1
+                return (0, "", "") if host_finds else (2, "", "")
+            return 0, "", ""
+
+        monkeypatch.setattr(systemd, "_run", run)
+        monkeypatch.setattr(systemd.shutil, "which", lambda name: name)
+        monkeypatch.setattr(systemd, "nameserver", lambda: server)
+
+    async def check(self):
+        await self.sb._check_network()
+        return self.sb.network
+
+    def direct(self) -> list[bool]:
+        return [any("teamai_dns" in word for word in cmd) for cmd in self.runs]
+
+
+GOOD, NO_NAMES = (0, "", ""), (0, "no-names\n", "")
+
+
+async def test_the_check_looks_up_a_name_once_when_all_is_well(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, GOOD)
+    assert await net.check() and net.direct() == [False] and net.host == 0
+
+
+async def test_a_pasta_that_finds_no_name_server_gets_help_also_in_later_runs(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, (0, "no-names\n", _Network.WARNS), GOOD)
+    assert await net.check() and net.direct() == [False, True]
+
+    sb, seen = _capture(monkeypatch, tmp_path, network=True)
+    for helped, server in ((False, None), (True, "10.0.0.1")):
+        sb.pasta_finds_dns = not helped
+        await sb.spawn(["true"], python="python", limits=Limits(), network=True, mounts=[], timeout_s=1)
+        assert seen["nameserver"] == server
+
+
+async def test_the_help_is_chosen_also_when_the_computer_is_offline(monkeypatch, tmp_path):
+    """TeamAI may start before the network does, and looks only then."""
+    net = _Network(monkeypatch, tmp_path, (0, "no-names\n", _Network.WARNS), NO_NAMES, host_finds=False)
+    assert await net.check() and not net.sb.pasta_finds_dns
+
+
+async def test_an_offline_computer_is_not_a_broken_sandbox(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, NO_NAMES, host_finds=False)
+    assert await net.check() and len(net.runs) == 1
+
+
+async def test_names_that_only_the_computer_finds_are_a_broken_network(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, NO_NAMES, NO_NAMES)
+    assert not await net.check() and "names" in net.sb.network_reason
+    net = _Network(monkeypatch, tmp_path, NO_NAMES, GOOD)  # it came up meanwhile
+    assert await net.check()
+
+
+async def test_a_network_that_does_not_start_is_told_as_before(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, (1, "", "pasta: no\n"))
+    assert not await net.check() and net.sb.network_reason == "network helper failed: pasta: no"
 
 
 def test_command_without_host_ports_unchanged():

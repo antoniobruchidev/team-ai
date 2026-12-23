@@ -4,13 +4,23 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 ## Install
 
-These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
+On Ubuntu 24.04 or newer, or Debian 12 or newer, run this as your normal user:
+
+```bash
+curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
+```
+
+It installs TeamAI and runs it in the background. It also connects Claude or Codex for the Operator and, if you want them, phone access, voice and the terminal password. First it says that it checks whether you may use `sudo`, and runs `sudo -n true` and, if that is not enough, `sudo -v`, which may ask for your password. After that, it shows every `sudo` command before it runs, and waits for your yes. What it does, other systems, upgrade and uninstall are in [docs/guide/install.md](docs/guide/install.md).
+
+## Install by hand
+
+For development, or to set each part up yourself. These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
 
 ### 1. Requirements
 
 - **Linux with systemd.** Code nodes run in a sandbox built on bubblewrap and a systemd user session, and there is no unsandboxed fallback. macOS and Windows are untested, and code nodes cannot run there.
 - **Python 3.11 or newer** (developed on 3.13) and **Node 24** (for example through [nvm](https://github.com/nvm-sh/nvm)).
-- **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
+- **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2 dbus-user-session`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
 - Docker is not needed to run TeamAI.
 
 ### 2. Clone, install, start
@@ -43,7 +53,7 @@ Then open `http://localhost:7441/?workflow=example-loop`.
 ### 4. Optional
 
 - **Serve the built UI from the backend** instead of the dev servers: see [Production](#production).
-- **Phone access** over Tailscale, and voice messages to the Operator: [docs/guide/phone-access.md](docs/guide/phone-access.md), [docs/guide/phone-voice.md](docs/guide/phone-voice.md). Voice transcription needs a Whisper environment of your own (see [Phone access](#phone-access) below).
+- **Phone access** over Tailscale, and voice messages to the Operator: [docs/guide/phone-access.md](docs/guide/phone-access.md), [docs/guide/phone-voice.md](docs/guide/phone-voice.md). Voice transcription needs the [transcribe](https://github.com/antoniobruchidev/transcribe) service or a Whisper environment of your own.
 - **Telegram** notifications through a bot of your own: [docs/guide/telegram.md](docs/guide/telegram.md).
 - **Packages and the deployer**, to run a workflow on a server: [docs/guide/packages.md](docs/guide/packages.md), [docs/guide/deployer.md](docs/guide/deployer.md).
 - **Eyeball** is a separate tool used while developing TeamAI itself. TeamAI runs without it.
@@ -91,7 +101,7 @@ At phone width (640px and below) the page shows the phone view instead of the ca
 The phone always gets this layout; the canvas is for the desktop. The `Display` button next to the picker opens a Display node's window (a list when there are several); a Display node with `buttons` that is waiting for a click opens its window by itself, below the picker; Collapse shrinks it to a bar so the operator pane is usable again.
 
 - **Recording.** Tap to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing is uploaded before `Send`.
-- **Transcription.** The clip is transcribed on this machine and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.
+- **Transcription.** The clip is transcribed by this computer, or by a [transcribe](https://github.com/antoniobruchidev/transcribe) service, which can be on another computer of yours, and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.
 - **Menus.** When the session shows a numbered menu, such as a permission prompt, the footer shows one button per choice, plus `Esc` and `Say it`. `Say it` records an answer and sends Esc first.
 - **Replies.** When a turn answered you, or a wake that needs you (`guard`, `waiting_input`, a ticket gone live), the page shows `New reply · ▶ Listen`. If Telegram is paired, the bot also sends the fixed line `Reply from <workflow>`, never the reply text. Listen reads the reply aloud with the phone's own English voice, pausing at each code block or table until you tap `Continue`. Replies are kept in memory only, the last 20 per workflow, and are lost on a backend restart.
 
@@ -99,7 +109,7 @@ The microphone needs https, so use the Tailscale address above (`tailscale serve
 
 To work the desktop canvas with your hands in front of the webcam, started and stopped by saying "start gestures" or "stop gestures" on the phone, see `docs/guide/gestures.md`.
 
-Transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
+With `HARNESS_VOICE_SERVICE_URL` set, clips go to that transcribe service (see [docs/guide/phone-voice.md](docs/guide/phone-voice.md)). Without it, transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
 
 | Setting | Default |
 |---|---|

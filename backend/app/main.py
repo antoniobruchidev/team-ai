@@ -165,7 +165,7 @@ async def lifespan(app: FastAPI):
         log.warning(SHELL_ON_WARNING)
         if not app.state.shell_lock.has_password():
             log.warning(SHELL_NO_PASSWORD_WARNING)
-    run_store = RunStore(settings.data_dir / "runs.sqlite")
+    run_store = RunStore(settings.data_dir / "runs.sqlite", default_agent=settings.default_operator_agent)
     await run_store.open()
     try:
         await run_store.mark_interrupted()

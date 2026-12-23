@@ -289,8 +289,10 @@ def _serialized(fn):
 
 
 class RunStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, default_agent: str = "claude_code"):
         self.path = Path(path)
+        # The agent of a workflow whose Operator agent nobody chose (HARNESS_DEFAULT_OPERATOR_AGENT).
+        self.default_agent = default_agent
         self._db: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
@@ -425,7 +427,7 @@ class RunStore:
             row = await cur.fetchone()
         if row is None:
             return {"operator_mode": "edit", "wake_on_run_end": True,
-                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0,
+                    "operator_agent": self.default_agent, "operator_model": "", "operator_cap_usd": 5.0,
                     "budget_usd": None, "ceiling_usd": None, "notify_phone": False}
         return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
                 "operator_agent": row["operator_agent"], "operator_model": row["operator_model"],
@@ -436,11 +438,11 @@ class RunStore:
     @_serialized
     async def set_notify_phone(self, slug: str, on: bool, by: str) -> None:
         await self.db.execute(
-            "INSERT INTO workflow_settings (workflow_slug, notify_phone, updated_at, updated_by)"
-            " VALUES (?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            "INSERT INTO workflow_settings (workflow_slug, operator_agent, notify_phone, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
             " notify_phone = excluded.notify_phone, updated_at = excluded.updated_at,"
             " updated_by = excluded.updated_by",
-            (slug, int(on), time.time(), by),
+            (slug, self.default_agent, int(on), time.time(), by),
         )
         await self.db.commit()
 
@@ -488,11 +490,12 @@ class RunStore:
     async def set_limits(self, slug: str, budget_usd: float | None, ceiling_usd: float | None,
                          by: str) -> None:
         await self.db.execute(
-            "INSERT INTO workflow_settings (workflow_slug, budget_usd, ceiling_usd, updated_at, updated_by)"
-            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            "INSERT INTO workflow_settings"
+            " (workflow_slug, operator_agent, budget_usd, ceiling_usd, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
             " budget_usd = excluded.budget_usd, ceiling_usd = excluded.ceiling_usd,"
             " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
-            (slug, budget_usd, ceiling_usd, time.time(), by),
+            (slug, self.default_agent, budget_usd, ceiling_usd, time.time(), by),
         )
         await self.db.commit()
 
@@ -516,11 +519,11 @@ class RunStore:
         if mode not in ("edit", "monitor"):
             raise ValueError(f"unknown operator mode {mode!r}")
         await self.db.execute(
-            "INSERT INTO workflow_settings (workflow_slug, operator_mode, updated_at, updated_by)"
-            " VALUES (?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            "INSERT INTO workflow_settings (workflow_slug, operator_agent, operator_mode, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
             " operator_mode = excluded.operator_mode, updated_at = excluded.updated_at,"
             " updated_by = excluded.updated_by",
-            (slug, mode, time.time(), by),
+            (slug, self.default_agent, mode, time.time(), by),
         )
         await self.db.commit()
 

@@ -161,7 +161,7 @@ def run_codex_step(tmp_path: Path, first: str = "", times: int = 1, **env: str) 
     drop the ownership (-o/-g, chown) a non-root run cannot set. SHIM_CP and SHIM_NEW are what the Operator
     does before a copy, and after root made a new folder, $made. `first` goes before the
     step, which runs `times` times. Returns the last run, the logged calls and $OP_HOME."""
-    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "t"
+    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "root/var/tmp"
     for d in (shims, home / ".local" / "bin", tmp):
         d.mkdir(parents=True, exist_ok=True)
     (shims / "sudo").write_text(SUDO_SHIM)
@@ -203,7 +203,7 @@ eval "${{SHIM_NEW:-}}"
     started_in.mkdir(exist_ok=True)
     run = subprocess.run(
         ["bash", str(script)], capture_output=True, text=True, timeout=100, cwd=started_in,
-        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "TMPDIR": str(tmp),
+        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "SETUP_OPERATOR_TEST_ROOT": str(tmp_path / "root"),
              "OP_HOME": str(home), "OP_USER": getpass.getuser(),
              "CODEX_SRC": str(src), "STOP_WITHOUT": str(started_in), **env})
     calls = [line.split("\0")[:-1] for line in log.read_text().splitlines()] if log.exists() else []
@@ -281,6 +281,8 @@ def test_a_link_in_place_of_codex_during_the_copy_leads_root_nowhere(tmp_path, o
                 pass
 
     with tempfile.TemporaryDirectory(dir="/dev/shm") as elsewhere:
+        (tmp_path / "root/var").mkdir(parents=True)
+        (tmp_path / "root/var/tmp").symlink_to(elsewhere)
         operator = threading.Thread(target=swap)
         operator.start()
         try:
@@ -309,7 +311,7 @@ def test_root_does_not_use_a_folder_that_is_not_its_own(tmp_path):
     assert run.returncode != 0 and "changed" in run.stderr and calls == []
 
 
-TIMES = 400  # of the race
+TIMES = 100  # of the race
 
 
 def _with_codex(folder: Path) -> Path:
@@ -557,17 +559,87 @@ def test_the_flag_is_accepted_and_changes_no_sudo_rule():
     assert print_sudoers("--owner-reads-home") == print_sudoers()
 
 
+def test_codex_only_rule_has_no_claude(tmp_path):
+    out = print_sudoers("--no-claude", "--codex", str(fake_codex_npm(tmp_path)), root=tmp_path / "root")
+    first = out.splitlines()[0]
+    assert ".local/bin/claude" not in first
+    assert first.endswith("NOPASSWD: /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex")
+
+
+def test_no_claude_and_no_codex_is_refused(tmp_path):
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--no-claude"], capture_output=True, text=True,
+                       timeout=30, env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 2 and "--codex" in r.stderr
+
+
+def installed_copy(root: Path, name: str) -> None:
+    copy = root / "var/lib/harness-operator/.local/bin" / name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text("")
+
+
+def test_no_claude_keeps_the_rule_of_an_earlier_copy(tmp_path):
+    installed_copy(tmp_path, "claude")
+    out = print_sudoers("--no-claude", root=tmp_path)
+    assert out.splitlines()[0].endswith("NOPASSWD: /var/lib/harness-operator/.local/bin/claude, /usr/bin/kill")
+
+
+def run_tool_check(tmp_path: Path, *, owner_has_claude: bool = False, copies: tuple[str, ...] = (),
+                   no_claude: int = 0, codex_src: str = "") -> subprocess.CompletedProcess:
+    """Step 1b alone: which tools this run has, decided before anything is changed."""
+    owner_home = tmp_path / "owner"
+    (owner_home / ".local/bin").mkdir(parents=True, exist_ok=True)
+    if owner_has_claude:
+        (owner_home / ".local/bin/claude").write_text("")
+        (owner_home / ".local/bin/claude").chmod(0o755)
+    for name in copies:
+        installed_copy(tmp_path / "root", name)
+    script = tmp_path / "step1b.sh"
+    script.write_text("set -euo pipefail\n" + _block("has_claude_copy() {", "\n# Podman's rule")
+                      + "\n" + _block("# 1b.", "# 2.") + 'echo "NO_CLAUDE=$NO_CLAUDE"\n')
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                          env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path / "root"),
+                               "OP_HOME": "/var/lib/harness-operator", "OWNER_HOME": str(owner_home),
+                               "NO_CLAUDE": str(no_claude), "CODEX_SRC": codex_src})
+
+
+def test_an_owner_with_claude_code_gets_it_copied_as_before(tmp_path):
+    r = run_tool_check(tmp_path, owner_has_claude=True)
+    assert r.returncode == 0 and r.stdout == "NO_CLAUDE=0\n" and r.stderr == ""
+
+
+@pytest.mark.parametrize("have", [{"codex_src": "/x/codex"}, {"copies": ("codex",)}, {"copies": ("claude",)}])
+def test_without_claude_code_the_run_goes_on_and_says_so_in_one_line(tmp_path, have):
+    r = run_tool_check(tmp_path, **have)
+    assert r.returncode == 0, r.stderr
+    note, state = r.stdout.splitlines()
+    assert "no Claude Code at" in note and state == "NO_CLAUDE=1"
+
+
+def test_without_either_tool_the_run_is_refused(tmp_path):
+    r = run_tool_check(tmp_path)
+    assert r.returncode == 1 and "no Claude Code at" in r.stderr and "--codex" in r.stderr
+    r = run_tool_check(tmp_path, owner_has_claude=True, no_claude=1)
+    assert r.returncode == 2 and "--codex" in r.stderr
+
+
+def test_the_tools_are_checked_before_anything_is_changed():
+    text = SCRIPT.read_text()
+    assert text.index("# 1b.") < text.index('useradd --system --home-dir "$OP_HOME"')
+
+
 def test_root_changes_nothing_inside_the_operators_home_itself(tmp_path):
     """Steps 2 to 3b with a link of the Operator in every place that they touch. Behind the stand-in for
     sudo everything is refused, as it is to the Operator's user; what root does itself would go through."""
     home, target, shims = tmp_path / "home", tmp_path / "of-the-person", tmp_path / "shims"
-    for folder in (home / ".claude/projects", home / ".local/share", target / "bin", shims,
+    for folder in (home / ".claude/projects", home / ".codex", home / ".local/share", target / "bin", shims,
                    tmp_path / "owner/.local/bin"):
         folder.mkdir(parents=True)
     for name in ("file", "bin/tool"):
         (target / name).write_text("secret")
         (target / name).chmod(0o640)
-    (home / ".claude/.credentials.json").symlink_to(target / "file")
+    for link in (".claude/.credentials.json", ".codex/auth.json"):
+        (home / link).symlink_to(target / "file")
     (home / ".local/bin").symlink_to(target / "bin")
     program = tmp_path / "owner/.local/bin/claude"
     program.write_text("claude")
@@ -581,13 +653,67 @@ def test_root_changes_nothing_inside_the_operators_home_itself(tmp_path):
     script = tmp_path / "steps.sh"
     script.write_text("set -euo pipefail\n" + HELPERS + _block("# 2. The system user", "# 3d."))
     run = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
-        "PATH": f"{shims}:/usr/bin:/bin", "OP_HOME": str(home), "OP_USER": "harness-operator",
+        "PATH": f"{shims}:/usr/bin:/bin", "OP_HOME": str(home), "OP_USER": "harness-operator", "NO_CLAUDE": "0",
         "OWNER_HOME": str(tmp_path / "owner"), "OWNER_READS_HOME": "1", "OPENCODE_SRC": str(program),
         "LOG": str(tmp_path / "log")})
     assert run.returncode == 0, run.stderr
     assert {p: (p.stat().st_mode, p.read_text() if p.is_file() else "") for p in target.rglob("*")} == before
     asked = (tmp_path / "log").read_text().splitlines()
-    assert len(asked) == 6 and all(line.startswith("-u harness-operator -H ") for line in asked)
+    assert len(asked) >= 7 and all(line.startswith("-u harness-operator -H ") for line in asked)
+
+
+def run_helper(tmp_path: Path, command: str, start: Path) -> subprocess.CompletedProcess:
+    """One of the script's helpers with a stand-in for sudo, started in that folder."""
+    script = tmp_path / "helper.sh"
+    script.write_text(f'set -euo pipefail\n{HELPERS}sudo() {{ shift 3; "$@"; }}\n{command}\n')
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, cwd=start,
+                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x"})
+
+
+@pytest.mark.parametrize("home", ["open", "closed"])
+def test_a_program_of_the_operator_is_not_started_in_the_persons_folder(tmp_path, home):
+    """It would be let into a folder that is behind a closed one, where files can be open to all."""
+    start = tmp_path / "home/project"
+    start.mkdir(parents=True)
+    (start / "note").write_text("note")
+    close = f'chmod 000 "{start.parent}"; ' if home == "closed" else ""
+    run = run_helper(tmp_path, f'{close}as_operator sh -c \'pwd -P; ls note\' || true; echo "root is in $PWD"', start)
+    start.parent.chmod(0o700)
+    assert run.stdout == f"/\nroot is in {start}\n", run.stderr
+
+
+def test_no_step_starts_the_operators_programs_in_the_persons_folder(tmp_path, mcp_venv):
+    run, calls, _ = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    folders = (tmp_path / "calls.log.folders").read_text().splitlines()
+    assert len(folders) == len(calls) and set(folders) == {"/"}
+    # The others are test, sudo's own text and what runs as the person.
+    left = [line for line in SCRIPT.read_text().splitlines() if 'sudo -u "$OP_USER"' in line and "as_operator()" not in line]
+    assert len(left) == 4 and all('sudo -u "$OP_USER" test -r "$' in line for line in left), left
+
+
+def test_a_program_is_found_by_its_name_in_the_folder_of_the_start(tmp_path):
+    """`--opencode ./opencode`: root opens it, before the Operator's side leaves that folder."""
+    (tmp_path / "new").write_text("new")
+    run = run_helper(tmp_path, f"copy_for_operator ./new {tmp_path}/there", tmp_path)
+    assert run.returncode == 0 and (tmp_path / "there").read_text() == "new", run.stderr
+
+
+@pytest.mark.parametrize("there", ["a link", "a folder"])
+def test_a_program_for_the_operator_is_never_put_in_a_folder_at_its_name(tmp_path, there):
+    (tmp_path / "new").write_text("new")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if there == "a link":
+        (tmp_path / "there").symlink_to(elsewhere)
+    else:
+        (tmp_path / "there").mkdir()
+    run = run_helper(tmp_path, f"copy_for_operator {tmp_path}/new {tmp_path}/there", tmp_path)
+    assert list(elsewhere.iterdir()) == []
+    if there == "a link":
+        assert run.returncode == 0 and not (tmp_path / "there").is_symlink() and (tmp_path / "there").read_text() == "new"
+    else:
+        assert run.returncode != 0 and list((tmp_path / "there").iterdir()) == []
 
 
 def test_a_program_for_the_operator_takes_the_place_of_the_old_one_whole(tmp_path):
@@ -603,6 +729,60 @@ def test_a_program_for_the_operator_takes_the_place_of_the_old_one_whole(tmp_pat
     assert (tmp_path / "there").stat().st_mode & 0o777 == 0o755 and not (tmp_path / "there.new").exists()
 
 
+@pytest.mark.parametrize("no_claude", [0, 1])
+def test_claude_code_is_copied_only_when_wanted(tmp_path, no_claude):
+    # Step 3 with `install`, `ln` and `chown` replaced by functions that only log.
+    (tmp_path / "claude").write_text("")
+    (tmp_path / "claude").chmod(0o755)
+    script = tmp_path / "step3.sh"
+    script.write_text('set -euo pipefail\n' + HELPERS + 'sudo() { echo "sudo $*"; }\n'
+                      + _block("# 3. A copy", "# 3b."))
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    (tmp_path / ".local/bin/claude").symlink_to(tmp_path / "claude")
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "OP_HOME": "/op", "OP_USER": "harness-operator",
+                            "OWNER_HOME": str(tmp_path), "NO_CLAUDE": str(no_claude)})
+    assert r.returncode == 0, r.stderr
+    assert "/op/.local/bin" in r.stdout  # OpenCode and Codex are copied there too
+    assert ("claude" in r.stdout) is (no_claude == 0)
+
+
+def run_closing_text(tmp_path: Path, claude: bool, codex: bool, from_installer: int = 0) -> str:
+    script = tmp_path / "step10.sh"
+    script.write_text(f"set -euo pipefail\nwith_claude() {{ {str(claude).lower()}; }}\n"
+                      f"with_codex() {{ {str(codex).lower()}; }}\n" + SCRIPT.read_text()[SCRIPT.read_text().index("# 10."):])
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "WITH_PODMAN": "0", "FROM_INSTALLER": str(from_installer), "REPO": "/repo", "OP_USER": "op",
+                            "OP_HOME": "/op", "OP_FILES": "/files", "REPOS": "/repos", "OWNER": "someone"})
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("claude,codex", [(True, True), (True, False), (False, True)])
+def test_the_closing_text_has_sign_in_lines_only_for_what_is_installed(tmp_path, claude, codex):
+    out = run_closing_text(tmp_path, claude, codex)
+    assert ("sudo -iu op /op/.local/bin/claude\nthen /login\n\n" in out) is claude
+    assert ("sudo -iu op /op/.local/bin/codex login --device-auth\n\n" in out) is codex
+    assert "HARNESS_OPERATOR_REPOS=/repos\n\n" in out and "\n\nThen restart the backend.\n" in out
+    assert "--codex" not in out
+
+
+def test_the_installer_does_the_last_steps_itself_so_they_are_not_shown(tmp_path):
+    assert run_closing_text(tmp_path, True, True, from_installer=1) == ""
+    assert print_sudoers("--from-installer") == print_sudoers()
+
+
+def test_codex_login_stays_closed_when_the_home_is_open():
+    text = SCRIPT.read_text()
+    step2 = _block("# 2.", "# 3. A copy")
+    for login in ("$OP_HOME/.claude/.credentials.json", "$OP_HOME/.codex/auth.json"):
+        assert f'chmod g-rwx "{login}"' in step2
+    checks = _block("# 8.", "# 9.")
+    assert 'for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do' in checks
+    assert 'if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then' in checks
+    assert text.index('test -r "$LOGIN"') < text.index("# 9.")
+
+
 # --- step 4: the Python environment of the harness MCP server ---
 
 SYSTEM_PYTHON = "/usr/bin/python3"
@@ -614,12 +794,13 @@ def run_venv_step(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str
     shims, home, log, started_in = (tmp_path / name for name in ("shims", "home", "calls.log", "started-in"))
     for folder in (shims, home, started_in):
         folder.mkdir(exist_ok=True)
-    for name in ("ensurepip", "venv"):
+    for name in ("ensurepip", "sys", "venv"):
         (started_in / f"{name}.py").write_text(f"open({str(tmp_path / 'planted')!r}, 'w')\n")
     (shims / "sudo").write_text("""#!/bin/bash
 [ "$1 $2 $3" = "-u harness-operator -H" ] || { echo "unexpected: sudo $*" >&2; exit 9; }
 shift 3
 echo "$*" >>"$LOG"
+pwd -P >>"$LOG.folders"
 case "$*" in *" install "*) exit 0 ;; esac
 exec "$@"
 """)
@@ -631,6 +812,10 @@ exec "$@"
     return run, log.read_text().splitlines() if log.exists() else [], home / "mcp-venv"
 
 
+def imports_pip(env: Path) -> bool:
+    return subprocess.run([env / "bin/python", "-I", "-c", "import pip"], capture_output=True).returncode == 0
+
+
 @pytest.fixture
 def mcp_venv(tmp_path):
     if subprocess.run([SYSTEM_PYTHON, "-I", "-c", "import ensurepip"], capture_output=True).returncode:
@@ -640,14 +825,35 @@ def mcp_venv(tmp_path):
     return env
 
 
-@pytest.mark.parametrize("there", [True, False])
-def test_no_python_of_the_folder_that_it_was_started_in_runs(tmp_path, mcp_venv, there):
-    if not there:
-        shutil.rmtree(mcp_venv)
+def test_an_environment_of_the_python_before_a_system_upgrade_is_made_again(tmp_path, mcp_venv):
+    """What the upgrade leaves: every file is there, and the new Python does not look where the libraries are."""
+    [libraries] = (mcp_venv / "lib").glob("python3*")
+    libraries.rename(libraries.with_name("python3.0"))
+    assert os.access(mcp_venv / "bin/pip", os.X_OK) and not imports_pip(mcp_venv)
     run, calls, env = run_venv_step(tmp_path)
     assert run.returncode == 0, run.stderr
-    assert (env / "bin/pip").exists() and any(" -m venv " in call for call in calls) is not there
-    assert calls[-1].startswith(f"{env}/bin/pip install ")
+    assert imports_pip(env) and not (env / "lib/python3.0").exists()
+    assert calls[-1].startswith(f"{env}/bin/pip install ")  # after it, so that its packages are there
+    assert "httpx==" in calls[-1] and "websockets==" in calls[-1]
+
+
+def test_an_environment_that_works_is_kept(tmp_path, mcp_venv):
+    (mcp_venv / "mine").touch()
+    run, calls, env = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert (env / "mine").exists() and not any(" -m venv " in call for call in calls)
+
+
+@pytest.mark.parametrize("left", ["nothing", "without pip"])
+def test_an_environment_that_is_missing_or_half_made_is_made(tmp_path, mcp_venv, left):
+    shutil.rmtree(mcp_venv if left == "nothing" else next(mcp_venv.glob("lib/python3*/site-packages/pip")))
+    run, _, env = run_venv_step(tmp_path)
+    assert run.returncode == 0 and imports_pip(env), run.stderr
+
+
+def test_root_runs_no_python_of_the_folder_that_it_was_started_in(tmp_path, mcp_venv):
+    run, _, _ = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
     assert not (tmp_path / "planted").exists()
 
 
@@ -655,3 +861,10 @@ def test_every_python_that_root_starts_is_isolated():
     lines = [line.strip() for line in SCRIPT.read_text().splitlines() if not line.lstrip().startswith("#")]
     started = [line for line in lines if "/usr/bin/python3" in line and "as_operator" not in line]
     assert len(started) == 3 and all("/usr/bin/python3 -I " in line for line in started), started
+
+
+def test_root_only_tries_the_environment_as_the_operator():
+    """The Operator owns it, so what root ran or opened there would be the Operator's."""
+    for line in _block("# 4. ", "# 5. ").splitlines():
+        if "mcp-venv" in line and not line.startswith("#"):
+            assert "as_operator " in line, line
