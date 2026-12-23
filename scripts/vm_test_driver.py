@@ -1669,7 +1669,7 @@ def voice(m: Machine) -> None:
     def some_of_it(shown: str) -> bool:
         nonlocal began
         began = began or ("Downloading Systran" in shown and time.monotonic())
-        return bool(began) and time.monotonic() - began > 60
+        return bool(began) and time.monotonic() - began > 8  # a fast line has it all in half a minute
 
     done = m.terminal("voice-stopped", "teamai setup", answers, stop=Stop(some_of_it, lambda type_: type_(b"\x03") and None))
     m.fact("voice, stopped in the download", done.text)
