@@ -640,6 +640,7 @@ def test_recover_from_every_phase(tmp_path, teamai, moments, restarted):
         top = tmp_path / f"{number}{restarted}"
         shutil.copytree(tmp_path / "pattern", top, symlinks=True)
         paths = made_paths(top)
+        paths.unit.write_text(service.unit_text(paths))  # it names the folders
         box = Box(paths, cut=number)
         if not cut_off(moments, box, lambda: run_upgrade(paths, box)):
             break
@@ -759,7 +760,7 @@ def test_a_new_version_that_works_after_a_power_cut_stays(ready, phase, execs):
 def test_finishing_after_a_power_cut_asks_before_it_stops_live_work(ready, teamai, unit, live, answer):
     box = cut_and_booted(ready, "START", answers=[answer] if answer else [])
     if unit == "older":
-        ready.unit.write_text("older unit")
+        ready.unit.write_text(service.unit_text(ready).replace("TimeoutStopSec=20\n", ""))
     if live:
         teamai.answers["/api/workflows"] = LIVE
     assert run("recover", box) == (answer == "n")
@@ -1043,7 +1044,7 @@ def test_finishing_that_is_cut_off_runs_again(ready, setups):
 
 def test_a_changed_unit_and_command_are_put_in_place(ready, monkeypatch):
     box = healthy(ready)
-    ready.unit.write_text("older unit")
+    ready.unit.write_text(service.unit_text(ready).replace("TimeoutStopSec=20\n", ""))
     ready.command.write_text("older command")
     calls = len(box.calls)
     assert run("finish-upgrade", box) == 0

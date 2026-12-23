@@ -186,12 +186,47 @@ port_in_use() {
   return 1
 }
 
+# is_our_unit FILE: whether an installer of ours wrote it, this release's or an earlier one's: only that runs
+# from here. backend/app/installer/service.py asks the same before it writes one.
+is_our_unit() {
+  local line folder=no program=no
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "WorkingDirectory=$OPT/app/backend") folder=yes ;;
+      "ExecStart=$OPT/app/backend/.venv/bin/python "*) program=yes ;;
+    esac
+  done <"$1"
+  [ "$folder$program" = yesyes ]
+}
+
+# Our service is teamai.service in the person's own folder. When it is there, it goes before the others, and
+# what the person added to it stays. Without it, one of that name from anywhere that systemd looks is another's.
+refuse_other_unit() {
+  local own="$HOME/.config/systemd/user" shown folders folder place
+  if is_our_unit "$own/teamai.service"; then return 0; fi
+  shown="$(systemctl --user show -p UnitPath --value 2>/dev/null)" || shown=""
+  [ -n "$shown" ] || die "Your systemd user session does not say where it looks for services. Nothing was changed."
+  read -ra folders <<<"$shown"
+  for folder in "$own" "${folders[@]}"; do
+    for place in "$folder/teamai.service" "$folder/teamai.service.d"/*.conf; do
+      if [ -e "$place" ] || [ -L "$place" ]; then
+        die "This computer already has a systemd service named teamai, which this installer did not set up:
+  $place
+It belongs to a TeamAI set up another way, or to another program. The installer leaves it alone. Nothing was changed.
+If nothing needs that file any more, remove it and run this command again."
+      fi
+    done
+  done
+}
+
 # A TeamAI that this installer did not set up is never adopted or changed. Ours leaves a record.
 refuse_other_teamai() {
   local config="$HOME/.config/harness" left="Nothing was changed." name
   if [ -d "$OPT" ] && [ ! -O "$OPT" ] && [ "$(stat -c %u "$OPT")" != 0 ]; then
     die "/opt/teamai belongs to another user of this computer. $left"
   fi
+  refuse_other_unit
   if [ -f "$config/.teamai-installer.json" ]; then return 0; fi
   # An upgrade that stopped while it put the backup back may have left no record for a moment.
   if [ -e "$OPT/upgrade.json" ]; then return 0; fi

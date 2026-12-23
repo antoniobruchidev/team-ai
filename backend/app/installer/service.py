@@ -229,6 +229,13 @@ WantedBy=default.target
 """
 
 
+def _is_our_unit(text: str, paths: Paths) -> bool:
+    """Whether an installer of ours wrote it, this release's or an earlier one's. As in scripts/install.sh."""
+    lines, backend = text.splitlines(), paths.app / "backend"
+    return (f"WorkingDirectory={backend}" in lines
+            and any(line.startswith(f"ExecStart={backend}/.venv/bin/python ") for line in lines))
+
+
 @dataclass(frozen=True)
 class _Service:
     active: str  # systemd's ActiveState
@@ -240,13 +247,16 @@ class _Service:
 def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     """Returns once the service that this starts answers, also to the owner. The installer's record
     must be saved before. With keep_unit a unit that is there stays: it is that of another version,
-    which this starts."""
+    which this starts. One that the installer did not write is never overwritten."""
+    unit = _read(paths.unit)
+    new_unit = unit is None or unit != unit_text(paths) and not keep_unit
+    if new_unit and os.path.lexists(paths.unit) and not _is_our_unit(unit or "", paths):
+        raise StepFailed(f"{paths.unit} was not written by this installer, so it is left alone and TeamAI was not "
+                         "started. If nothing needs that file any more, remove it.")
     if port_is_taken(sys):
         if _service(sys).active not in ("inactive", "failed"):  # systemd would restart it for ever
             _stop_quietly(sys)
         raise StepFailed(PORT_TAKEN)
-    unit = _read(paths.unit)
-    new_unit = unit is None or unit != unit_text(paths) and not keep_unit
     restart = (new_unit or State.load(paths).version != installed_version(paths)
                or _sandbox_was_broken(sys, paths))
     _make_owner_token(paths)

@@ -180,6 +180,22 @@ def with_token(paths, teamai):
     (paths.config / "owner_token").write_text(teamai.token + "\n")
 
 
+def older_unit(paths) -> str:
+    """One of an earlier release of this installer."""
+    return service.unit_text(paths).replace("TimeoutStopSec=20\n", "")
+
+
+def test_a_unit_that_the_installer_did_not_write_is_never_overwritten(paths, teamai):
+    """The first stage stops at it. This is for one that came after that."""
+    recorded(paths)
+    with_token(paths, teamai)
+    paths.unit.write_text("[Service]\nWorkingDirectory=/home/someone/team-ai/backend\nExecStart=/bin/true\n")
+    before, system = paths.unit.read_text(), ServiceSystem()
+    with pytest.raises(StepFailed, match=str(paths.unit)):
+        service.start(system, paths)
+    assert paths.unit.read_text() == before and system.calls == []
+
+
 def test_start_writes_the_unit_and_restarts(paths, teamai):
     recorded(paths)
     with_token(paths, teamai)
@@ -193,7 +209,7 @@ def test_start_writes_the_unit_and_restarts(paths, teamai):
 
 @pytest.mark.parametrize("change, verb", [
     (lambda paths, teamai: None, "start"),
-    (lambda paths, teamai: paths.unit.write_text("old"), "restart"),
+    (lambda paths, teamai: paths.unit.write_text(older_unit(paths)), "restart"),
     (lambda paths, teamai: recorded(paths, version="0.3.9"), "restart"),
     # It looks at the sandbox only when it starts, so a repaired one needs that.
     (lambda paths, teamai: teamai.sandbox.update(available=False, reason="no bwrap"), "restart"),

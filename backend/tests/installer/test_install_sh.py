@@ -12,10 +12,13 @@ import subprocess
 import tarfile
 import termios
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+
+from app.installer import service
+from app.installer.state import Paths
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
 VERSION = "0.4.0"
@@ -39,6 +42,7 @@ MACHINE = {
     "systemctl": r"""
 case "$*" in
   "--user show-environment") ;;
+  "--user show -p UnitPath --value") echo "$HOME/.config/systemd/user $FAKE/etc $FAKE/lib" ;;
   "--user daemon-reload"|"--user start dbus.socket") exit 1 ;;  # not there unless a test brings it
   *) echo "UNSTUBBED systemctl $*" >>"$CALLS"; exit 97 ;;
 esac""",
@@ -78,6 +82,7 @@ cp "$FAKE/release/${url##*/}" "$to" """,
 # The user's D-Bus once its package is there: `start` makes its socket, but only after a reload.
 BUS_STARTS = r"""
 case "$*" in
+  "--user show -p UnitPath --value") echo "$HOME/.config/systemd/user" ;;
   "--user daemon-reload") cat /dev/null >"$FAKE/reloaded" ;;
   "--user start dbus.socket") [ -e "$FAKE/reloaded" ] && [[ "$(<"$FAKE/packages")" == *dbus-user-session* ]] &&
     mv "$FAKE/bus-to-come" "$XDG_RUNTIME_DIR/bus" ;;
@@ -402,6 +407,79 @@ def test_kept_data_is_accepted(tmp_path, machine):
     assert (machine.config / "owner-token").read_text() == "kept"
 
 
+# --- a systemd unit named teamai.service that is not ours ---
+
+BY_HAND = "[Service]\nWorkingDirectory=/home/someone/team-ai/backend\nExecStart=/home/someone/team-ai/run\n"
+
+
+def units(machine) -> Path:
+    folder = machine.home / ".config/systemd/user"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+@pytest.mark.parametrize("record", [False, True])  # True: kept data of ours, and then one set up by hand
+@pytest.mark.parametrize("where", ["home", "etc", "lib"])
+def test_a_unit_of_another_teamai_stops_it(tmp_path, machine, where, record):
+    folder = units(machine) if where == "home" else machine.fake / where
+    folder.mkdir(exist_ok=True)
+    (folder / "teamai.service").write_text(BY_HAND)
+    if record:
+        machine.mark()
+    r = refused(tmp_path, machine)
+    assert f"{folder}/teamai.service" in r.said and "Nothing was changed" in r.said
+
+
+@pytest.mark.parametrize("where", ["home", "etc"])
+def test_a_drop_in_without_our_unit_stops_it(tmp_path, machine, where):
+    folder = (units(machine) if where == "home" else machine.fake / where) / "teamai.service.d"
+    folder.mkdir(parents=True)
+    (folder / "extra.conf").write_text("[Service]\nEnvironment=X=1\n")
+    assert f"{folder}/extra.conf" in refused(tmp_path, machine).said
+
+
+def test_a_unit_that_is_masked_or_a_dangling_link_stops_it(tmp_path, machine):
+    for target in ("/dev/null", "/nowhere/teamai.service"):
+        unit = units(machine) / "teamai.service"
+        unit.unlink(missing_ok=True)
+        unit.symlink_to(target)
+        assert f"{unit}" in refused(tmp_path, machine).said
+
+
+def test_a_unit_that_only_names_our_folder_is_not_ours(tmp_path, machine):
+    (units(machine) / "teamai.service").write_text(f"# not {machine.opt}/app/backend\n{BY_HAND}")
+    refused(tmp_path, machine)
+
+
+@pytest.mark.parametrize("comes", ["this release", "an earlier one"])
+def test_our_own_unit_goes_on_with_kept_data(tmp_path, machine, comes):
+    """Also with the person's changes beside it, and with another that it goes before."""
+    machine.mark()
+    paths = replace(Paths.default(), app=machine.opt / "app")
+    text = service.unit_text(paths)
+    if comes == "an earlier one":
+        text = text.replace("TimeoutStopSec=20\n", "").replace("--port 7440", "--port 7440 --no-access-log")
+    (units(machine) / "teamai.service").write_text(text)
+    (units(machine) / "teamai.service.d").mkdir()
+    (units(machine) / "teamai.service.d/override.conf").write_text("[Service]\nNice=5\n")
+    (machine.fake / "etc").mkdir()
+    (machine.fake / "etc/teamai.service").write_text(BY_HAND)
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\n"), machine, "app")
+
+
+def test_drop_ins_for_every_service_are_not_teamais(tmp_path, machine):
+    """Fedora has one."""
+    (machine.fake / "lib/service.d").mkdir(parents=True)
+    (machine.fake / "lib/service.d/10-timeout-abort.conf").touch()
+    (machine.fake / "lib/teamai.service.d").mkdir()
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\n"), machine, "app")
+
+
+def test_a_systemd_that_does_not_name_its_folders_stops_it(tmp_path, machine):
+    r = refused(tmp_path, machine, stubs={**WORLD, "systemctl": '[ "$2" = show-environment ]'})
+    assert "systemd" in r.said
+
+
 def test_what_an_uninstall_cut_off_left_is_not_an_installed_teamai(tmp_path, machine):
     machine.install("0.3.9", "app.previous")
     assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\ny\n"), machine, "app")
@@ -551,7 +629,7 @@ def test_nothing_missing_means_no_apt(tmp_path, machine):
     r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
     assert_handed_over(r, machine, "app")
     assert not r.called("apt-get")
-    assert r.called("systemctl") == ["systemctl --user show-environment"]
+    assert r.called("systemctl") == ["systemctl --user show-environment", "systemctl --user show -p UnitPath --value"]
 
 
 def test_the_users_bus_is_installed_and_starts_in_the_same_run(tmp_path, machine):
