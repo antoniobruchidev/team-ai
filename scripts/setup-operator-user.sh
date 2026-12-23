@@ -261,23 +261,30 @@ fi
 #     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
 #     matches the rule path). The native binary is static: no Node needed. The copy is root's: the
 #     operator only reads and runs it. The operator owns the lib dir it goes in, so it can rename
-#     anything there, or put a link in its place, at any moment. Root therefore enters the lib dir,
-#     makes a dir there that only root can enter, enters that too, and makes sure that no link led it
-#     elsewhere. From then on it works on names in its own dir only, which the operator cannot
-#     change, whatever it renames around it. Last, the finished copy gets its place with one rename:
-#     that follows no link at its new name, and is in one file system. (Not `mv`, which copies by
-#     name when a rename is not possible.)
+#     anything there, or put a link in its place, at any moment, and the lib dir itself too. So root
+#     looks where it is after it entered a dir, not before, and does nothing until that is right:
+#     - In the lib dir, it asks the kernel. Bash's own `pwd`, also with -P, tells the path that bash
+#       remembers, and a link may have been there while bash entered. The owner is checked too.
+#     - There it makes a dir that only root can enter, and enters that. (Not with mktemp: some
+#       make a whole path of the name, which goes through a link again.)
+#     From then on it works on names in its own dir only, which the operator cannot change, whatever
+#     it renames around it. Only `../codex` is outside: rm deletes a link there, not what it leads
+#     to, and the finished copy gets that name with one rename, which follows no link and is in one
+#     file system. (Not `mv`, which copies by name when a rename is not possible.)
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
   folders_of_operator "$OP_HOME/.local/lib"
   (
     cd -P "$OP_HOME/.local/lib"
-    [ "$(pwd -P)" = "$(readlink -f "$OP_HOME")/.local/lib" ] ||
-      { echo "$OP_HOME/.local/lib leads to $(pwd -P), so Codex is not put there" >&2; exit 1; }
+    HERE="$(readlink /proc/self/cwd)"
+    if [ "$HERE" != "$(readlink -f "$OP_HOME")/.local/lib" ] || [ "$(stat -c %U .)" != "$OP_USER" ]; then
+      echo "$OP_HOME/.local/lib leads to $HERE, or is not $OP_USER's, so Codex is not put there" >&2; exit 1
+    fi
     find . -maxdepth 1 -type d -uid "$(id -u)" -name '.teamai-codex.*' -exec rm -rf -- {} +  # of a run cut off
     LIB="$(stat -c %d:%i .)"
-    NEW="$(mktemp -d ./.teamai-codex.XXXXXX)"
+    NEW="./.teamai-codex.$BASHPID.$RANDOM"
+    (umask 077; mkdir "$NEW")
     cd -P "$NEW"
     # Root's, closed to others, and in the lib dir: the operator can neither make nor move such a dir.
     case "$(stat -c '%u %a' .) $(stat -c %d:%i ..)" in

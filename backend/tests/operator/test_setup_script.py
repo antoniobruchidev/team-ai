@@ -1,3 +1,5 @@
+import ctypes
+import getpass
 import os
 import platform
 import re
@@ -154,10 +156,11 @@ AS_OPERATOR=1 exec "$@"
 """
 
 
-def run_codex_step(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, list[list[str]], Path]:
+def run_codex_step(tmp_path: Path, first: str = "", times: int = 1, **env: str) -> tuple[subprocess.CompletedProcess, list[list[str]], Path]:
     """Step 3c alone, not as root: shims log each install/chown/chmod/cp/mv with the folder that it runs in, and
-    drop the ownership (-o/-g, chown) a non-root run cannot set. SHIM_CP and SHIM_MKTEMP are what the Operator
-    does before a copy and after a new folder. Returns the run, the logged calls and $OP_HOME."""
+    drop the ownership (-o/-g, chown) a non-root run cannot set. SHIM_CP and SHIM_NEW are what the Operator
+    does before a copy, and after root made a new folder, $made. `first` goes before the
+    step, which runs `times` times. Returns the last run, the logged calls and $OP_HOME."""
     shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "root/var/tmp"
     for d in (shims, home / ".local" / "bin", tmp):
         d.mkdir(parents=True, exist_ok=True)
@@ -178,10 +181,13 @@ for a in "$@"; do
 done
 exec {real} "${{args[@]}}"
 """)
-    (shims / "mktemp").write_text("""#!/bin/bash
-made="$(/usr/bin/mktemp "$@")"
-eval "${SHIM_MKTEMP:-}"
-echo "$made"
+    for name in ("mkdir", "mktemp"):
+        (shims / name).write_text(f"""#!/bin/bash
+[ -z "${{AS_OPERATOR:-}}" ] || exec /usr/bin/{name} "$@"
+echo "{name} ${{!#}}" >> "$SHIM_LOG.new"
+made="$(/usr/bin/{name} "$@")" || exit
+[ {name} = mktemp ] && echo "$made" || made="${{!#}}"
+eval "${{SHIM_NEW:-}}"
 """)
     for shim in shims.iterdir():
         shim.chmod(0o755)
@@ -189,15 +195,17 @@ echo "$made"
     if not src.is_symlink():
         src = fake_codex_npm(tmp_path)
     script = tmp_path / "step3c.sh"
-    script.write_text("set -euo pipefail\n" + HELPERS + _block("resolve_codex_vendor() {", "\n# The sudo rules")
-                      + "\n" + _block("# 3c.", "# 4."))
+    # Each time in a shell of its own, which stops at an error as the script does.
+    script.write_text(HELPERS + _block("resolve_codex_vendor() {", "\n# The sudo rules") + f"\n{first}\n"
+                      + f"for i in $(seq {times}); do (\nset -euo pipefail\n" + _block("# 3c.", "# 4.")
+                      + '\n); code=$?; [ ! -e "$STOP_WITHOUT" ] && break; done; exit $code\n')
     started_in = tmp_path / "started-in"  # SHIM_CP may rename the folder that cp runs in: never the one of the tests
     started_in.mkdir(exist_ok=True)
     run = subprocess.run(
-        ["bash", str(script)], capture_output=True, text=True, timeout=30, cwd=started_in,
+        ["bash", str(script)], capture_output=True, text=True, timeout=100, cwd=started_in,
         env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "SETUP_OPERATOR_TEST_ROOT": str(tmp_path / "root"),
-             "OP_HOME": str(home), "OP_USER": "harness-operator",
-             "CODEX_SRC": str(src), **env})
+             "OP_HOME": str(home), "OP_USER": getpass.getuser(),
+             "CODEX_SRC": str(src), "STOP_WITHOUT": str(started_in), **env})
     calls = [line.split("\0")[:-1] for line in log.read_text().splitlines()] if log.exists() else []
     return run, calls, home
 
@@ -207,9 +215,11 @@ def test_codex_copy_is_root_owned_and_made_where_only_root_can_enter(tmp_path):
     assert run.returncode == 0, run.stderr
     lib = home / ".local" / "lib" / "codex"
     assert {call[2] for call in calls} == {"install", "cp", "chown", "chmod"}  # and no mv, which may copy
+    # Nor mktemp: Ubuntu 26.04's makes a whole path of ./name, where the Operator can put a link meanwhile.
+    assert re.fullmatch(r"mkdir \./\.teamai-codex\.[\w.]+\n", (tmp_path / "calls.log.new").read_text())
     for folder, mode, *call in calls:
         assert Path(folder).parent == lib.parent and mode == "700", call
-        assert call[-1].startswith("./codex") and "harness-operator" not in " ".join(call), call
+        assert call[-1].startswith("./codex") and getpass.getuser() not in " ".join(call), call
     assert ["chown", "-R", "root:root", "./codex"] in [call[2:] for call in calls]
     # The source's own modes may be group-writable (umask 002); the copy is not.
     assert all(p.stat().st_mode & 0o022 == 0 for p in [lib, *lib.rglob("*")])
@@ -289,7 +299,7 @@ def test_root_does_not_enter_a_folder_that_took_the_place_of_its_own(tmp_path, o
     lib = tmp_path / "home/.local/lib"
     (lib / "open").mkdir(parents=True)
     run, calls, _ = run_codex_step(
-        tmp_path, SHIM_MKTEMP=f'/usr/bin/mv "$made" "$made.away"; ln -s "{tmp_path / leads_to}" "$made"')
+        tmp_path, SHIM_NEW=f'/usr/bin/mv "$made" "$made.away"; ln -s "{tmp_path / leads_to}" "$made"')
     assert run.returncode != 0 and "changed" in run.stderr and calls == []
     assert not (lib / "codex").exists() and list((lib / "open").iterdir()) == []
 
@@ -299,6 +309,65 @@ def test_root_does_not_use_a_folder_that_is_not_its_own(tmp_path):
     (tmp_path / "shims/id").write_text("#!/bin/bash\necho 4242\n")
     run, calls, _ = run_codex_step(tmp_path)
     assert run.returncode != 0 and "changed" in run.stderr and calls == []
+
+
+TIMES = 400  # of the race
+
+
+def _with_codex(folder: Path) -> Path:
+    """A folder of the person that holds one named codex. Returns what is in that."""
+    (folder / "codex").mkdir(parents=True)
+    (folder / "codex/precious").write_text("precious")
+    return folder / "codex/precious"
+
+
+def test_root_asks_the_kernel_where_it_is_and_not_its_shell(tmp_path):
+    """The link is there only while root enters. What bash remembers is then the right path, but it is not there."""
+    lib, elsewhere = tmp_path / "home/.local/lib", tmp_path / "elsewhere"
+    precious = _with_codex(elsewhere)
+    before = sorted(elsewhere.rglob("*"))
+    run, calls, _ = run_codex_step(tmp_path, first=f"""cd() {{
+  if [ "${{!#}}" != "{lib}" ]; then builtin cd "$@"; return; fi
+  /usr/bin/mv "{lib}" "{lib}.away"; ln -s "{elsewhere}" "{lib}"
+  builtin cd -L "{lib}"
+  rm "{lib}"; /usr/bin/mv "{lib}.away" "{lib}"
+}}""")
+    assert precious.exists() and sorted(elsewhere.rglob("*")) == before
+    assert run.returncode != 0 and "leads to" in run.stderr and calls == []
+
+
+def test_root_does_not_use_a_folder_of_somebody_else_at_the_right_place(tmp_path):
+    """The Operator can move a folder there that it may change but that is not its own."""
+    precious = _with_codex(tmp_path / "home/.local/lib")
+    run, calls, _ = run_codex_step(tmp_path, OP_USER="root")
+    assert run.returncode != 0 and precious.exists() and calls == []
+
+
+def test_a_link_that_comes_and_goes_in_place_of_lib_leads_root_nowhere(tmp_path):
+    """The race itself, many times: a busy program of the Operator swaps `lib` and a link."""
+    home, elsewhere = tmp_path / "home/.local", tmp_path / "elsewhere"
+    precious = _with_codex(elsewhere)
+    (home / "lib").mkdir(parents=True)
+    (home / "link").symlink_to(elsewhere)
+    exchange = ctypes.CDLL(None, use_errno=True).renameat2
+    lib, link = os.fsencode(home / "lib"), os.fsencode(home / "link")
+    if exchange(-100, lib, -100, link, 2):  # AT_FDCWD, RENAME_EXCHANGE
+        pytest.skip("this file system cannot swap two names")
+    ended, swaps = threading.Event(), [1]
+
+    def swap() -> None:
+        while not ended.is_set():
+            swaps[0] += not exchange(-100, lib, -100, link, 2)
+
+    operator = threading.Thread(target=swap)
+    operator.start()
+    try:
+        run_codex_step(tmp_path, times=TIMES, STOP_WITHOUT=str(precious))
+    finally:
+        ended.set()
+        operator.join()
+    assert swaps[0] > 1000
+    assert precious.exists() and [p.name for p in elsewhere.iterdir()] == ["codex"]
 
 
 def test_a_new_name_for_the_folder_during_the_copy_changes_nothing(tmp_path, of_the_person):
