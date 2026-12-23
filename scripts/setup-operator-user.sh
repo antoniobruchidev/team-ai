@@ -170,7 +170,9 @@ fi
 
 # The operator can put a link anywhere in its home, and its own programs may run meanwhile. So what
 # is done in there is done as that user: a link then leads to nothing that it could not change itself.
-as_operator() { sudo -u "$OP_USER" -H "$@"; }
+# From /, not from the folder of the start: that is the person's, and a program that begins in it can read what is
+# open there, also when the folders above are closed. So every path given to it is a whole one.
+as_operator() { (cd / && sudo -u "$OP_USER" -H "$@"); }
 
 folders_of_operator() { as_operator sh -c 'umask 022; mkdir -p -- "$@" && chmod 755 -- "$@"' sh "$@"; }
 
@@ -333,11 +335,11 @@ install -d -o "$OP_USER" -g "$OP_USER" -m 2750 "$REPOS"
 if ! id -nG "$OWNER" | tr ' ' '\n' | grep -x "$OP_USER" >/dev/null; then
   usermod -aG "$OP_USER" "$OWNER"
 fi
-if ! sudo -u "$OP_USER" -H git config --global --get user.name >/dev/null; then
-  sudo -u "$OP_USER" -H git config --global user.name "TeamAI Operator"
+if ! as_operator git config --global --get user.name >/dev/null; then
+  as_operator git config --global user.name "TeamAI Operator"
 fi
-if ! sudo -u "$OP_USER" -H git config --global --get user.email >/dev/null; then
-  sudo -u "$OP_USER" -H git config --global user.email harness-operator@localhost
+if ! as_operator git config --global --get user.email >/dev/null; then
+  as_operator git config --global user.email harness-operator@localhost
 fi
 UPLOAD_PACK="$(command -v git-upload-pack || true)"
 if [ -z "$UPLOAD_PACK" ]; then

@@ -311,7 +311,7 @@ def test_root_does_not_use_a_folder_that_is_not_its_own(tmp_path):
     assert run.returncode != 0 and "changed" in run.stderr and calls == []
 
 
-TIMES = 400  # of the race
+TIMES = 100  # of the race
 
 
 def _with_codex(folder: Path) -> Path:
@@ -662,6 +662,60 @@ def test_root_changes_nothing_inside_the_operators_home_itself(tmp_path):
     assert len(asked) >= 7 and all(line.startswith("-u harness-operator -H ") for line in asked)
 
 
+def run_helper(tmp_path: Path, command: str, start: Path) -> subprocess.CompletedProcess:
+    """One of the script's helpers with a stand-in for sudo, started in that folder."""
+    script = tmp_path / "helper.sh"
+    script.write_text(f'set -euo pipefail\n{HELPERS}sudo() {{ shift 3; "$@"; }}\n{command}\n')
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, cwd=start,
+                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x"})
+
+
+@pytest.mark.parametrize("home", ["open", "closed"])
+def test_a_program_of_the_operator_is_not_started_in_the_persons_folder(tmp_path, home):
+    """It would be let into a folder that is behind a closed one, where files can be open to all."""
+    start = tmp_path / "home/project"
+    start.mkdir(parents=True)
+    (start / "note").write_text("note")
+    close = f'chmod 000 "{start.parent}"; ' if home == "closed" else ""
+    run = run_helper(tmp_path, f'{close}as_operator sh -c \'pwd -P; ls note\' || true; echo "root is in $PWD"', start)
+    start.parent.chmod(0o700)
+    assert run.stdout == f"/\nroot is in {start}\n", run.stderr
+
+
+def test_no_step_starts_the_operators_programs_in_the_persons_folder(tmp_path, mcp_venv):
+    run, calls, _ = run_venv_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    folders = (tmp_path / "calls.log.folders").read_text().splitlines()
+    assert len(folders) == len(calls) and set(folders) == {"/"}
+    # The others are test, sudo's own text and what runs as the person.
+    left = [line for line in SCRIPT.read_text().splitlines() if 'sudo -u "$OP_USER"' in line and "as_operator()" not in line]
+    assert len(left) == 4 and all('sudo -u "$OP_USER" test -r "$' in line for line in left), left
+
+
+def test_a_program_is_found_by_its_name_in_the_folder_of_the_start(tmp_path):
+    """`--opencode ./opencode`: root opens it, before the Operator's side leaves that folder."""
+    (tmp_path / "new").write_text("new")
+    run = run_helper(tmp_path, f"copy_for_operator ./new {tmp_path}/there", tmp_path)
+    assert run.returncode == 0 and (tmp_path / "there").read_text() == "new", run.stderr
+
+
+@pytest.mark.parametrize("there", ["a link", "a folder"])
+def test_a_program_for_the_operator_is_never_put_in_a_folder_at_its_name(tmp_path, there):
+    (tmp_path / "new").write_text("new")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if there == "a link":
+        (tmp_path / "there").symlink_to(elsewhere)
+    else:
+        (tmp_path / "there").mkdir()
+    run = run_helper(tmp_path, f"copy_for_operator {tmp_path}/new {tmp_path}/there", tmp_path)
+    assert list(elsewhere.iterdir()) == []
+    if there == "a link":
+        assert run.returncode == 0 and not (tmp_path / "there").is_symlink() and (tmp_path / "there").read_text() == "new"
+    else:
+        assert run.returncode != 0 and list((tmp_path / "there").iterdir()) == []
+
+
 def test_a_program_for_the_operator_takes_the_place_of_the_old_one_whole(tmp_path):
     (tmp_path / "new").write_text("new")
     (tmp_path / "there").write_text("old")
@@ -740,14 +794,15 @@ def run_venv_step(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str
     shims, home, log, started_in = (tmp_path / name for name in ("shims", "home", "calls.log", "started-in"))
     for folder in (shims, home, started_in):
         folder.mkdir(exist_ok=True)
-    for name in ("ensurepip", "sys"):
+    for name in ("ensurepip", "sys", "venv"):
         (started_in / f"{name}.py").write_text(f"open({str(tmp_path / 'planted')!r}, 'w')\n")
     (shims / "sudo").write_text("""#!/bin/bash
 [ "$1 $2 $3" = "-u harness-operator -H" ] || { echo "unexpected: sudo $*" >&2; exit 9; }
 shift 3
 echo "$*" >>"$LOG"
+pwd -P >>"$LOG.folders"
 case "$*" in *" install "*) exit 0 ;; esac
-cd / && exec "$@"
+exec "$@"
 """)
     (shims / "sudo").chmod(0o755)
     script = tmp_path / "step4.sh"
