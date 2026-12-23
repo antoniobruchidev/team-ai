@@ -188,3 +188,22 @@ async def test_a_spec_umask_reaches_the_child(tmp_path):
                                       umask=0o007))
     assert b"umask:0007" in await _read_until(proc, b"umask:")
     await proc.terminate()
+
+
+async def test_after_an_early_eof_what_is_left_of_the_group_is_killed(tmp_path, monkeypatch):
+    """macOS ends the terminal when the session's leader exits, though a grandchild lives on. Here the
+    grandchild lets go of the terminal itself, so that EOF comes early on Linux too."""
+    leaver = ("import subprocess, sys\n"
+              "p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGHUP, signal.SIG_IGN);"
+              " time.sleep(60)'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+              "import time; time.sleep(0.5)\nprint(p.pid, flush=True)\n")
+    monkeypatch.setattr("app.operator.launcher.sys.platform", "darwin")
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", leaver]))
+    seen = b""
+    while chunk := await asyncio.wait_for(proc.read(), 8):
+        seen += chunk
+    grandchild = int(seen.split()[0])
+    deadline = time.monotonic() + 5
+    while procs.alive(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not procs.alive(grandchild)
