@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import errno
 import ipaddress
 import json
 import os
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from .command import DNS_FORWARD, build_command
 from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
+from .paths import open_unlinked
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -58,6 +60,29 @@ async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
 def _last_line(text: str) -> str:
     lines = [ln for ln in text.strip().splitlines() if ln.strip()]
     return lines[-1] if lines else "no output"
+
+
+def _open_mounts(mounts: list[Mount]) -> tuple[list[int], dict[str, str]]:
+    """Each mount's folder held open, and what it is (device:inode) by its path inside. Callers give the real path
+    they checked: a link there now was put later, perhaps by a run that may write in a folder above."""
+    held: list[int] = []
+    seen: dict[str, str] = {}
+    try:
+        for m in mounts:
+            fd = open_unlinked(m.host)
+            held.append(fd)
+            st = os.fstat(fd)
+            seen[m.inside] = f"{st.st_dev}:{st.st_ino}"
+    except OSError as e:
+        _close_all(held)
+        why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
+        raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None
+    return held, seen
+
+
+def _close_all(fds: list[int]) -> None:
+    while fds:
+        os.close(fds.pop())
 
 
 def _memory_mb(value: str) -> int:
@@ -294,16 +319,25 @@ class SystemdSandbox:
         blocked = await self.host_addresses() if network else []
         runtime_max = None if timeout_s is None else math.ceil(timeout_s) + RUNTIME_SLACK_S
         paths = await self.python_paths(python)
+        nameserver = self._nameserver() if network else None
+        slice_oom = await self._slice_oom()
         unit = self._unit_name()
+        held, seen = _open_mounts(mounts)
         cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                             mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
                             runtime_max_s=runtime_max, blocked=blocked, ip=self.ip,
                             lan=lan, nft=self.nft, host_ports=host_ports, inbound_ports=inbound_ports,
-                            nameserver=self._nameserver() if network else None)
-        slice_oom = await self._slice_oom()
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        return SystemdSpawned(self, unit, proc, limits, slice_oom)
+                            nameserver=nameserver, seen=seen)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except BaseException:
+            _close_all(held)
+            raise
+        spawned = SystemdSpawned(self, unit, proc, limits, slice_oom)
+        # Open until the run is over: a deleted folder's inode number must not come back for another one.
+        spawned._exited.add_done_callback(lambda _: _close_all(held))
+        return spawned
 
     async def _slice_oom(self) -> int | None:
         """How often the slice's own memory limit has triggered the OOM killer so far."""

@@ -11,7 +11,7 @@ import pytest
 import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, Mount, SandboxUnavailable, UnavailableSandbox, systemd
-from app.sandbox.command import BLOCK_SCRIPT, build_command
+from app.sandbox.command import BLOCK_SCRIPT, CHECK_SCRIPT, build_command
 from sandbox_fake import PassthroughSandbox
 
 PY = [Path("/opt/venv"), Path("/opt/python/3.13")]
@@ -53,6 +53,14 @@ def test_command_network():
     assert "--config-net" in head and "--no-map-gw" in head
     for flag in ("-t", "-u", "-T", "-U"):
         assert _has_seq(head, flag, "none"), flag
+
+
+def test_command_checks_the_mounts_before_the_code_and_its_env():
+    cmd = _cmd(mounts=[Mount(Path("/a"), "/storage/a")], env={"LD_PRELOAD": "/storage/a/x.so"}, seen={"/storage/a": "1:2"})
+    assert not _has_seq(cmd, "--setenv", "LD_PRELOAD") and "--setenv" in cmd
+    tail = cmd[cmd.index(CHECK_SCRIPT) - 2:]
+    assert tail == ["/bin/sh", "-c", CHECK_SCRIPT, "sh", "1:2 ", "/storage/a", "--", "/usr/bin/env", "--",
+                    "LD_PRELOAD=/storage/a/x.so", "python", "-c", "pass"]
 
 
 def test_command_view():

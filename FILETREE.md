@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:c5669c44-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:453c5a89-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -260,7 +260,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `graph.py` — Workflow graph models for nodes, edges, positions and box agents, with validation and slug helpers. <!--hash:78a245cd-->
 - `limits.py` — Watches each live run's cost against its budget and ceiling, sending owner heads-ups and stopping runs at the ceiling. <!--hash:a64358d1-->
 - `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
-- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:b816ce21-->
+- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:798aba03-->
 - `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:2444525c-->
 - `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:e217868d-->
 
@@ -295,7 +295,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the library module; holds no code. <!--hash:e69de29b-->
 - `check_worker.py` — Isolated subprocess that judges a test's regex and schema checks so runaway patterns cannot freeze TeamAI. <!--hash:0d2ce718-->
-- `envs.py` — Builds and caches one virtualenv per set of pinned library packages, installing them through a sandboxed pip. <!--hash:50406cf2-->
+- `envs.py` — Builds and caches one virtualenv per set of pinned library packages, installing them through a sandboxed pip. <!--hash:9e532b39-->
 - `inside_changes.py` — Lists the changes a master proposal makes inside a box, one line each, so the owner sees every change. <!--hash:e80cfe49-->
 - `node.py` — Builds library node types from approved versions, running them in the sandbox with their secrets and services. <!--hash:24197abc-->
 - `node_tests.py` — Node test definitions and checks: what the Operator runs a node on, the outputs it expects, and how they are matched. <!--hash:adbb3f0b-->
@@ -309,17 +309,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/nodes/
 
 - `__init__.py` — Empty package marker for the nodes module; holds no code. <!--hash:e69de29b-->
-- `base.py` — Base types for node implementations: ports, storage mounts, cost quotes and the NodeType contract. <!--hash:7cd365ba-->
+- `base.py` — Base types for node implementations: ports, storage mounts, cost quotes and the NodeType contract. <!--hash:5b72c0f8-->
 - `expressions.py` — Safe expression evaluator for condition, loop and guard nodes, parsed from the syntax tree rather than run with eval. <!--hash:7b6c1e0e-->
 - `group.py` — Group node type: an unpublished box whose inner graph is unpacked into its nodes before each run. <!--hash:67bb703b-->
 - `registry.py` — Registry of node types by name, refusing duplicates and reporting each type's ports and whether it spends money. <!--hash:da56f595-->
-- `subprocess_runner.py` — Runs node code in a sandboxed subprocess with a host proxy, storage mounts, output capture and a forwarder for loopback. <!--hash:6629a5d2-->
+- `subprocess_runner.py` — Runs node code in a sandboxed subprocess with a host proxy, storage mounts, output capture and a forwarder for loopback. <!--hash:caa51e85-->
 
 ## backend/app/nodes/builtin/
 
 - `__init__.py` — Registers the built-in node classes, and the group node, into the node registry. <!--hash:ebafed8f-->
 - `agent_step.py` — Agent step node: sends instructions and inputs to an Operator subagent and checks its text or JSON answer. <!--hash:8ff1dadd-->
-- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:28731911-->
+- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:b333d01e-->
 - `codespace.py` — Codespace node: runs commands in a throwaway GitHub Codespace, returns the result and deletes the Codespace. <!--hash:b01f656c-->
 - `condition.py` — Condition node: routes its input to a true or false output by evaluating an expression. <!--hash:b71788f5-->
 - `display.py` — Display node: shows markdown, clips or sandboxed HTML to the owner in a canvas window, optionally waiting for a button. <!--hash:ebfb6a03-->
@@ -436,12 +436,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/sandbox/
 
 - `__init__.py` — Entry point for the sandbox that runs workflow code, holding the current sandbox and starting it. <!--hash:f35789ec-->
-- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:902deb64-->
+- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:28b898d1-->
 - `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:95765ab8-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:aee64a71-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:b7d1d8ce-->
-- `paths.py` — Decides which folders a storage node may never use, such as system, home, secret and harness folders, and where managed storage lives. <!--hash:0f85a90c-->
-- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:9a6d31d0-->
+- `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:ea77349e-->
+- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:d890fe40-->
 
 ## backend/app/services/
 
@@ -740,7 +740,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `fake_podman.py` — Fake rootless Podman command used by Docker node tests, driven by files in a state directory. <!--hash:915cd4ef-->
 - `test_agent_step.py` — Tests the agent step node's ports derived from its config and its output handling. <!--hash:89dcf807-->
-- `test_app_service.py` — Tests the App node, which serves an installed program from the sandbox for the life of its run. <!--hash:4e1a190e-->
+- `test_app_service.py` — Tests the App node, which serves an installed program from the sandbox for the life of its run. <!--hash:257fe138-->
 - `test_basic_nodes.py` — Tests the basic built-in nodes such as condition, display, goal, human input, loop and text. <!--hash:80ba9f78-->
 - `test_codespace_node.py` — Tests the codespace node: starting and running jobs in a GitHub codespace and its deadline and error handling. <!--hash:b23480fe-->
 - `test_display.py` — Tests the display node's ports and its HTML size cap. <!--hash:84169918-->
@@ -876,10 +876,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/sandbox/
 
-- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:5f8ac0a4-->
+- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:7ea3d2c7-->
 - `test_hostproxy.py` — Tests the sandbox host proxy: which destinations it connects to, its socket permissions and reached-site reporting. <!--hash:b68d58e1-->
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
+- `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:47569689-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
 - `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:5c15d10b-->
 

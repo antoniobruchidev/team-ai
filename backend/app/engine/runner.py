@@ -340,6 +340,10 @@ class NodeContext:
         settings = self._m.settings
         return None if settings is None else managed_dir(settings, self._live.slug, storage_id)
 
+    def approved(self, texts: list[str]) -> bool:
+        gate = self._m.code_gate
+        return gate is not None and all(gate.is_approved(t) for t in texts)
+
     def storage_mounts(self, node_type: NodeType, config) -> list[StorageMount]:
         """Resolved from the live workflow at this moment, with the config that runs: its
         texts (code and wires) are checked again, since the workflow may have been replaced

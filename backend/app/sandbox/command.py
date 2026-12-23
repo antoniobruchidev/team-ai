@@ -91,6 +91,26 @@ BLOCK_SCRIPT = (
 )
 
 
+# The first program inside a run with mounts. bwrap follows a link that was put on the way to a folder after it
+# was checked, so what it mounted is compared with what was opened (device:inode) before any code starts.
+CHECK_SCRIPT = (
+    'want=$1; shift; got=\n'
+    'while [ "$1" != -- ]; do got="$got$(/usr/bin/stat -c %d:%i -- "$1") "; shift; done\n'
+    'if [ "$got" != "$want" ]; then\n'
+    '  echo "sandbox: a folder given to this run was swapped for another while it started" >&2; exit 125\n'
+    'fi\n'
+    'shift; exec "$@"\n'
+)
+
+
+def _checked(argv: list[str], seen: dict[str, str], env: dict[str, str]) -> list[str]:
+    """argv after the check of the mounts. The caller's env comes only then: an LD_PRELOAD may point into one."""
+    if "=" in argv[0]:  # env(1) would take it for a variable
+        argv = ["/bin/sh", "-c", 'exec "$@"', "sh", *argv]
+    return ["/bin/sh", "-c", CHECK_SCRIPT, "sh", "".join(f"{i} " for i in seen.values()), *seen, "--",
+            "/usr/bin/env", "--", *(f"{k}={v}" for k, v in env.items()), *argv]
+
+
 def _top_dir(name: str) -> list[str]:
     """A merged-usr /bin is a symlink into /usr; anything else is bound as it is."""
     p = Path("/") / name
@@ -125,8 +145,9 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
                   lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
                   inbound_ports: list[int | tuple[int, int]] | None = None,
-                  nameserver: str | None = None) -> list[str]:
+                  nameserver: str | None = None, seen: dict[str, str] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts.
+    `seen`: what each mount must turn out to be inside, by its path there (device:inode).
     `nameserver` is for a pasta that finds none itself (forwarder_rules)."""
     forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
@@ -182,6 +203,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     for m in mounts:
         cmd += ["--bind" if m.writable else "--ro-bind", str(m.host), m.inside]
     base = {"PATH": PATH, "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    if seen:
+        argv, env = _checked(list(argv), seen, env), {}
     for key, value in {**base, **env}.items():
         cmd += ["--setenv", key, value]
     cmd += ["--chdir", "/tmp", "--"]

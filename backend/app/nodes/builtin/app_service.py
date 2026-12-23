@@ -169,9 +169,11 @@ class AppService(NodeType):
 
     def code_texts(self, config):
         # The real paths: a folder swapped for a link after approval needs approving again.
-        fields = config.model_dump(mode="json")
-        fields["mounts"] = [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts]
-        return [json.dumps(fields, sort_keys=True)]
+        return self._texts(config, [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts])
+
+    @staticmethod
+    def _texts(config, real: list[str]) -> list[str]:
+        return [json.dumps({**config.model_dump(mode="json"), "mounts": real}, sort_keys=True)]
 
     def problems(self, config):
         from app.config import get_settings
@@ -200,6 +202,8 @@ class AppService(NodeType):
         real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
+        if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
+            raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
         mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host, s.inside, s.writable) for s in storage]
         # A folder counts only what the app adds to it; a managed one counts everything in it.
         watched = []

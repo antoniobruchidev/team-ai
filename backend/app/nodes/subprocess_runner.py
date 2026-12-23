@@ -280,7 +280,7 @@ async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[s
             if blocked is None:
                 found = getattr(sandbox, "host_addresses", None)
                 blocked = found if callable(found) else _no_addresses
-            folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-"))
+            folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-", dir=os.path.realpath(tempfile.gettempdir())))
             proxy = HostProxy(list(hosts), blocked=blocked, log=lambda m: log("proxy: " + m))
             await proxy.start(folder)
             yield [Mount(folder, PROXY_DIR, writable=False)], dict(PROXY_ENV)
@@ -318,7 +318,7 @@ async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None])
     try:
         if local:
             ids = sorted(local)
-            folder = Path(tempfile.mkdtemp(prefix="teamai-local-"))
+            folder = Path(tempfile.mkdtemp(prefix="teamai-local-", dir=os.path.realpath(tempfile.gettempdir())))
             relay = LocalRelay([(local[i]["host"], int(local[i]["port"])) for i in ids], log=log)
             socks = await relay.start(folder)
             env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))

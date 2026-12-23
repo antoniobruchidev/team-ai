@@ -1,8 +1,10 @@
 """Folders a Storage node may never point at, and where a managed one lives."""
 from __future__ import annotations
 
+import errno
 import os
 import pwd
+import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,6 +15,27 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 SYSTEM_DIRS = ["/etc", "/usr", "/bin", "/boot", "/dev", "/proc", "/sys", "/var", "/root", "/run"]
+
+
+def open_unlinked(path: Path | str) -> int:
+    """A descriptor (O_PATH) of a real path, opened folder by folder so that no link on the way is followed,
+    whenever it was put there. OSError when there is one (ELOOP), or nothing."""
+    path = os.path.abspath(path)
+    flags = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
+    fd = os.open("/", flags | os.O_DIRECTORY)
+    for name in Path(path).parts[1:]:
+        try:
+            try:
+                nxt = os.open(name, flags | os.O_DIRECTORY, dir_fd=fd)  # as a folder: this also mounts an automount
+            except NotADirectoryError:
+                nxt = os.open(name, flags, dir_fd=fd)  # a file, or a link itself
+        finally:
+            os.close(fd)
+        fd = nxt
+        if stat.S_ISLNK(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError(errno.ELOOP, "there is a link on the way", path)
+    return fd
 
 
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:

@@ -171,6 +171,27 @@ async def test_a_mount_swapped_for_a_link_after_approval_is_refused_at_run(tmp_p
     assert sb.calls == []
 
 
+async def test_a_mount_that_leads_elsewhere_than_approved_is_refused_at_run(tmp_path, monkeypatch):
+    """The gate saw the folder; the link came after it, and leads to a folder that is not refused by itself."""
+    from types import SimpleNamespace
+    from app.nodes.base import NodeError
+    from app.nodes.builtin import app_service
+
+    _home_dir(tmp_path, monkeypatch)
+    folder, other = tmp_path / "app", tmp_path / "other"
+    folder.mkdir()
+    other.mkdir()
+    config = _cfg(program=PY, mounts=[str(folder)])
+    seen = AppService().code_texts(config)
+    folder.rmdir()
+    folder.symlink_to(other)
+    sb = _HostSandbox()
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+    with pytest.raises(NodeError, match="leads elsewhere"):
+        await AppService().run(SimpleNamespace(services=object(), approved=lambda texts: texts == seen), {}, config)
+    assert sb.calls == []
+
+
 def test_the_config_rejects_values_no_app_could_use():
     for bad in ({"port": 0}, {"port": 65536}, {"start_timeout_s": 0}, {"limits": {"memory_mb": -1}},
                 {"storage": ["not a name"]}, {"expose": [{"port": 9000, "reach": "internet"}]}):
@@ -209,7 +230,7 @@ async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypat
             raise RuntimeError("the run is ending; the service was stopped")
 
     services = Refusing()
-    ctx = SimpleNamespace(services=services, storage_mounts=lambda *a: [])
+    ctx = SimpleNamespace(services=services, storage_mounts=lambda *a: [], approved=lambda texts: True)
     mount = tmp_path / "app"
     mount.mkdir()
     config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=[str(mount)],
@@ -243,7 +264,7 @@ async def test_the_relaunch_spawns_the_same_app_on_the_same_port(monkeypatch, tm
     mount = tmp_path / "app"
     mount.mkdir()
     config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=[str(mount)])
-    out = await AppService().run(SimpleNamespace(services=services, storage_mounts=lambda *a: []), {}, config)
+    out = await AppService().run(SimpleNamespace(services=services, storage_mounts=lambda *a: [], approved=lambda texts: True), {}, config)
     first = services.service
     await first.stop()
     again = await services.relaunch()

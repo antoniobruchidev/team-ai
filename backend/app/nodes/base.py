@@ -142,6 +142,10 @@ class RunContext(Protocol):
         mount; raises NodeError when one may not be mounted."""
         ...
 
+    def approved(self, texts: list[str]) -> bool:
+        """Whether the owner approved every one of these code texts; False without a gate."""
+        ...
+
     def storage_wires(self, node_type: "NodeType", config: BaseModel) -> list[StorageWire]:
         """The Storage wires into this node's storage ports, after the same approval and wiring
         checks as storage_mounts, with nothing mounted; raises NodeError when one may not be used."""
