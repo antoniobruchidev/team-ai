@@ -134,7 +134,7 @@ sudo scripts/setup-operator-user-macos.sh --uninstall
 
 It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
 
-What is weaker there than on Linux: started from your desktop session (a terminal, or a login item), the Operator's programs are in that session with you. They can read and change your clipboard, and macOS then treats them as part of the app that started them, so what you allowed that app (screen recording, controlling other apps) is allowed to them too. They still cannot open your private files. The setup refuses to go on while your keychain's file is open to them.
+**Not safe yet on a Mac.** Started from your desktop session (a terminal, or a login item), the Operator's programs are in that session with you. They can read and change your clipboard, take pictures of the screen, and open apps and files in your session. An app they open may run as you, so do not count on the separate user to protect your private files there until this is closed. The setup refuses to go on while your keychain's file is open to the Operator.
 
 ### The Operator's own repos
 
