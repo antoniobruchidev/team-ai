@@ -67,7 +67,7 @@ def test_profile_shows_neither_homebrew_nor_the_whole_data_volume():
 def test_profile_lets_the_way_to_a_folder_be_looked_at_not_read():
     text, params = _profile()
     home = next(k for k, v in params.items() if v == "/Users/x")
-    assert f'(literal (param "{home}"))' in _rule(text, "(allow file-read-metadata file-test-existence ")
+    assert f'(literal (param "{home}"))' in _rule(text, "(allow file-read-metadata ")
     assert f'(param "{home}")' not in _rule(text, "(allow file-read* ")
     assert ancestors(["/a/b/c"]) == ["/", "/a", "/a/b"]
 

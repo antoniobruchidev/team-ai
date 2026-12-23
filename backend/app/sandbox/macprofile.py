@@ -26,7 +26,8 @@ SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperpro
            "kern.secure_kernel", "kern.usrstack64", "kern.ipc.somaxconn", "vm.loadavg", "sysctl.name2oid",
            "sysctl.proc_cputype", "sysctl.proc_native", "sysctl.proc_translated",
            "security.mac.lockdown_mode_state"]
-LEFT_OPEN = ["nvram*", "iokit*", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
+# By full name: "iokit*" does not close iokit-get-properties, which has the serial number.
+LEFT_OPEN = ["nvram*", "iokit-get-properties", "iokit-open-service", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
              "system-memorystatus-control", "system-privilege"]
 MARK = re.compile(r"[A-Za-z0-9._-]+")
 # Inside the sandbox, before the code: a hard ceiling on processes between two looks of the watcher, no core files.
@@ -88,10 +89,8 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(deny " + " ".join(LEFT_OPEN) + ")",
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
-        "(deny file-test-existence)",  # open by default too: any path could be asked for
-        "(allow file-read-metadata file-test-existence "
+        "(allow file-read-metadata "
         + each("literal", sorted({*LINKS, *seen, *ancestors([*folders, *SYSTEM_FILES, *seen])})) + ")",
-        "(allow file-test-existence " + each("literal", SYSTEM_FILES) + " " + each("subpath", folders) + ")",
         "(allow file-read* " + each("literal", SYSTEM_FILES) + " " + each("subpath", folders)
         + ' (subpath "/dev/fd"))',
         "(allow process-exec " + each("subpath", folders) + ")",
