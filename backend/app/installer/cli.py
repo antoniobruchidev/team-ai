@@ -235,9 +235,10 @@ def _setup(ctx: Ctx) -> int:
         options = [(name, SETUP[name] + (" (skipped)" if name in ctx.state.skipped else "")) for name in steps]
         name = ctx.sys.choose("What do you want to set up?", [*options, ("nothing", "Nothing else")], "nothing")
         if name == "nothing":
-            if put_off:
+            if put_off and not ctx.sys.put_off:
                 service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
             return 0
+        ctx.sys.put_off = False  # what they choose now may need it more
         if steps[name].needs_phone:
             ctx.state.phone = "yes"
         if name == "pairing":  # it needs TeamAI with its new settings

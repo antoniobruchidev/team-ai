@@ -185,15 +185,130 @@ def older_unit(paths) -> str:
     return service.unit_text(paths).replace("TimeoutStopSec=20\n", "")
 
 
-def test_a_unit_that_the_installer_did_not_write_is_never_overwritten(paths, teamai):
-    """The first stage stops at it. This is for one that came after that."""
+BY_HAND = "[Service]\nWorkingDirectory=/home/someone/team-ai/backend\nExecStart=/bin/true\n"
+
+
+def put_in_place_of_ours(paths, kind="file") -> None:
+    paths.unit.unlink(missing_ok=True)
+    if kind == "file":
+        paths.unit.write_text(BY_HAND)
+    else:
+        paths.unit.symlink_to("/dev/null" if kind == "masked" else "/nowhere/teamai.service")
+
+
+@pytest.mark.parametrize("kind", ["file", "masked", "dangling"])
+@pytest.mark.parametrize("act", [
+    service.start, lambda sys, paths: service.start(sys, paths, keep_unit=True), service.stop,
+    lambda sys, paths: service.restart_if_needed(sys, paths, State.load(paths))])
+def test_a_unit_that_the_installer_did_not_write_is_left_alone(paths, teamai, act, kind):
+    """The first stage stops at it. This is for one that came after that, and for `teamai setup`."""
+    recorded(paths, restart_needed=True)
+    with_token(paths, teamai)
+    teamai.answers["/api/workflows"] = WORK
+    put_in_place_of_ours(paths, kind)
+    before, system = (paths.unit.lstat(), service._read(paths.unit)), ServiceSystem(running=True)
+    with pytest.raises(StepFailed, match=str(paths.unit)):
+        act(system, paths)
+    assert (paths.unit.lstat(), service._read(paths.unit)) == before
+    assert system.calls == [] and system.output.getvalue() == ""  # and nobody is asked to stop anything
+    assert State.load(paths).restart_needed
+
+
+def torn_units(paths) -> list[str]:
+    """What a cut can leave of our unit when it was not written in one step: any beginning, or no text yet."""
+    text = service.unit_text(paths)
+    return ["", "\0" * len(text), *(text[:length] for length in range(1, len(text) - 1, 7))]
+
+
+def test_a_unit_of_ours_that_a_cut_left_torn_is_written_again(paths, teamai):
     recorded(paths)
     with_token(paths, teamai)
-    paths.unit.write_text("[Service]\nWorkingDirectory=/home/someone/team-ai/backend\nExecStart=/bin/true\n")
-    before, system = paths.unit.read_text(), ServiceSystem()
+    for text in torn_units(paths):
+        for keep in (False, True):
+            paths.unit.write_text(text)
+            system = ServiceSystem()
+            service.start(system, paths, keep_unit=keep)
+            assert service.unit_is_current(paths), text
+            assert "systemctl --user restart teamai" in system.calls
+
+
+@pytest.mark.parametrize("record, text", [(False, ""), (False, "[Unit]\nDescription=TeamAI\n"),
+                                          (True, "[Unit]\nDescription=Team tool\n"), (True, BY_HAND)])
+def test_a_beginning_counts_as_ours_only_with_our_record_and_our_words(paths, teamai, record, text):
+    with_token(paths, teamai)
+    if record:
+        recorded(paths)
+    paths.unit.write_text(text)
     with pytest.raises(StepFailed, match=str(paths.unit)):
-        service.start(system, paths)
-    assert paths.unit.read_text() == before and system.calls == []
+        service.start(ServiceSystem(), paths)
+    assert paths.unit.read_text() == text
+
+
+@pytest.mark.parametrize("act", [service.stop, service.remove])
+def test_a_torn_unit_is_mended_before_systemd_has_to_use_it(paths, act):
+    """systemd takes an empty unit for one that somebody switched off."""
+    recorded(paths)
+    paths.unit.write_text("")
+    seen = []
+
+    class Looks(ServiceSystem):
+        def run(self, argv, **kwargs):
+            seen.append((" ".join(argv[2:4]), service.unit_is_current(paths)))
+            return super().run(argv, **kwargs)
+    act(Looks(), paths)
+    assert seen[0] == ("daemon-reload", True) and seen[1][1]
+
+
+def test_the_unit_is_written_in_one_step(paths, teamai, monkeypatch):
+    """A cut or a full disk leaves the old one whole."""
+    recorded(paths)
+    with_token(paths, teamai)
+    paths.unit.write_text(older_unit(paths))
+    before, replaced = paths.unit.read_text(), []
+
+    def full(fd):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", full)
+        with pytest.raises(StepFailed, match="No space left"):
+            service.start(ServiceSystem(), paths)
+    assert paths.unit.read_text() == before and list(paths.unit.parent.glob(".teamai.service*")) == []
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda old, new: (replaced.append(str(new)), real(old, new)))
+    service.start(ServiceSystem(), paths)
+    assert str(paths.unit) in replaced and service.unit_is_current(paths)
+
+
+def test_remove_takes_our_unit(paths):
+    recorded(paths)
+    paths.unit.write_text(older_unit(paths))
+    system = ServiceSystem(running=True)
+    assert service.remove(system, paths) == ""
+    assert not paths.unit.exists() and system.calls == [
+        "systemctl --user disable --now teamai", "systemctl --user daemon-reload",
+        "systemctl --user reset-failed teamai*"]
+
+
+@pytest.mark.parametrize("kind", ["file", "masked", "dangling"])
+def test_remove_leaves_a_unit_of_the_person_and_says_so(paths, kind):
+    recorded(paths)
+    put_in_place_of_ours(paths, kind)
+    before, system = paths.unit.lstat(), ServiceSystem(running=True)
+    assert str(paths.unit) in service.remove(system, paths)
+    assert paths.unit.lstat() == before
+    assert not [call for call in system.calls if "disable" in call or "stop" in call or "teamai*" in call]
+
+
+def test_remove_ends_our_own_teamai_that_still_runs_under_a_unit_of_the_person(paths, system_root):
+    """The file was replaced, and systemd still runs what the old one said."""
+    recorded(paths)
+    put_in_place_of_ours(paths)
+    process = system_root / f"proc/{ServiceSystem.PID}"
+    process.mkdir(parents=True)
+    (process / "cwd").symlink_to(paths.app / "backend")
+    system = ServiceSystem(running=True)
+    assert str(paths.unit) in service.remove(system, paths)
+    assert "systemctl --user stop teamai" in system.calls and paths.unit.read_text() == BY_HAND
 
 
 def test_start_writes_the_unit_and_restarts(paths, teamai):
@@ -363,7 +478,8 @@ def test_stop(paths):
     system = FakeSystem()
     service.stop(system, paths)
     assert system.calls == []  # there is no service yet
-    paths.unit.write_text("")
+    recorded(paths)
+    paths.unit.write_text(older_unit(paths))
     service.stop(system, paths)
     assert system.calls == ["systemctl --user stop teamai"]
     with pytest.raises(StepFailed, match="busy"):
@@ -409,9 +525,9 @@ def test_a_teamai_that_does_not_tell_its_work_asks(paths, teamai, answer):
 def test_start_can_leave_the_unit_as_it_is(paths, teamai):
     recorded(paths, version="0.4.0")
     with_token(paths, teamai)
-    paths.unit.write_text("an older version's")
+    paths.unit.write_text(older_unit(paths))
     service.start(ServiceSystem(), paths, keep_unit=True)
-    assert paths.unit.read_text() == "an older version's"
+    assert paths.unit.read_text() == older_unit(paths)
     paths.unit.unlink()
     service.start(ServiceSystem(), paths, keep_unit=True)
     assert paths.unit.read_text() == service.unit_text(paths)

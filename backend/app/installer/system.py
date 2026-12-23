@@ -45,6 +45,7 @@ class System:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
         self.log_may_fail = False  # for work that a full disk must not leave half done
+        self.put_off = False  # the person said no to a restart of TeamAI in this run
         self._hidden: set[str] = set()
         self._approved: set[tuple[str, ...]] = set()
 

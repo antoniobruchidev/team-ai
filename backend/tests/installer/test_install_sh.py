@@ -436,7 +436,55 @@ def test_a_drop_in_without_our_unit_stops_it(tmp_path, machine, where):
     folder = (units(machine) if where == "home" else machine.fake / where) / "teamai.service.d"
     folder.mkdir(parents=True)
     (folder / "extra.conf").write_text("[Service]\nEnvironment=X=1\n")
-    assert f"{folder}/extra.conf" in refused(tmp_path, machine).said
+    said = refused(tmp_path, machine).said
+    assert f"{folder}/extra.conf" in said and "Nothing was changed" in said
+    # It may be the person's change to our own service, from before an uninstall.
+    assert "another way" not in said and "another program" not in said
+    assert "To keep it, move it" in said and "put it back" in said
+
+
+def test_a_unit_is_named_before_a_drop_in(tmp_path, machine):
+    """The drop-in is that unit's."""
+    (units(machine) / "teamai.service.d").mkdir()
+    (units(machine) / "teamai.service.d/extra.conf").touch()
+    (machine.fake / "lib").mkdir()
+    (machine.fake / "lib/teamai.service").write_text(BY_HAND)
+    said = refused(tmp_path, machine).said
+    assert f"{machine.fake}/lib/teamai.service" in said and "extra.conf" not in said
+
+
+def our_unit(machine) -> str:
+    return service.unit_text(replace(Paths.default(), app=machine.opt / "app"))
+
+
+@pytest.mark.parametrize("cut", ["empty", "zeros", "in a line", "after a line", "in the program", "after the program"])
+@pytest.mark.parametrize("record", ["ours", "upgrade", ""])
+def test_our_own_unit_that_a_cut_left_torn_goes_on(tmp_path, machine, cut, record):
+    text = our_unit(machine)
+    torn = {"empty": "", "zeros": "\0" * len(text), "in a line": text[:30], "after a line": text[:text.index("Env")],
+            "in the program": text[:text.index("/.venv")], "after the program": text[:text.index(" -m uvicorn")]}[cut]
+    unit = units(machine) / "teamai.service"
+    unit.write_text(torn)
+    if not record:  # then nothing says that it is ours
+        assert str(unit) in refused(tmp_path, machine).said
+        return
+    if record == "ours":
+        machine.mark()
+    else:  # the record's folder is on its way back
+        machine.install(VERSION)
+        machine.config.joinpath(".teamai-installer.json").unlink(missing_ok=True)
+        (machine.opt / "upgrade.json").write_text("{}")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert "did not set up" not in r.said and r.code == 0
+    assert (r.called("recover") != []) == (record == "upgrade")
+
+
+@pytest.mark.parametrize("text", ["[Unit]\nDescription=Team tool\n", "[Service]\n", "\n"])
+def test_a_short_unit_with_other_words_is_not_ours(tmp_path, machine, text):
+    machine.mark()
+    unit = units(machine) / "teamai.service"
+    unit.write_text(text)
+    assert str(unit) in refused(tmp_path, machine).said
 
 
 def test_a_unit_that_is_masked_or_a_dangling_link_stops_it(tmp_path, machine):

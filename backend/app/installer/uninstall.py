@@ -392,7 +392,8 @@ def _data(paths: Paths) -> list[tuple[Path, str]]:
 
 def _show(ctx: "Ctx", plan: _Plan) -> None:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
-    goes = [f"TeamAI's service, {paths.unit}", f"the program, {paths.root}"]
+    goes = [f"TeamAI's service, {paths.unit}"] if not service.is_anothers(paths) else []
+    goes.append(f"the program, {paths.root}")
     if plan.command:
         goes.append(f"the command, {paths.command}")
     if plan.operator:
@@ -610,7 +611,7 @@ def _why(done) -> str:
 def _remove(ctx: "Ctx", plan: _Plan) -> None:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
     sys.say("Stopping TeamAI.")
-    service.remove(sys, paths)
+    left = service.remove(sys, paths)
     state.finished = False
     state.save()
     if not plan.delete:
@@ -619,7 +620,8 @@ def _remove(ctx: "Ctx", plan: _Plan) -> None:
     if plan.operator:
         _remove_operator(ctx, plan)
     service.take_permissions_back(sys, state)
-    by_hand = _stop_serving(ctx, plan)
+    by_hand = [left] if left else []
+    by_hand += _stop_serving(ctx, plan)
     if plan.delete:
         by_hand += _delete_data(ctx, plan)
     by_hand += [f"{place} is a disk of its own. It was emptied and is still there." for place in plan.disks]

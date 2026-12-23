@@ -192,6 +192,7 @@ port_in_use() {
 is_our_unit() {
   local line folder=no program=no
   [ -f "$1" ] && [ -r "$1" ] || return 1
+  if is_torn_unit "$1"; then return 0; fi
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "WorkingDirectory=$OPT/app/backend") folder=yes ;;
@@ -199,6 +200,28 @@ is_our_unit() {
     esac
   done <"$1"
   [ "$folder$program" = yesyes ]
+}
+
+# is_torn_unit FILE: whether it is only the beginning of our unit, or empty. Earlier builds of this installer did
+# not write it in one step, so a power cut could leave that. Without our record nothing says that it is ours.
+is_torn_unit() {
+  local part text="" rest="" backend="$OPT/app/backend" whole
+  [ ! -L "$1" ] || return 1
+  [ -f "$HOME/.config/harness/.teamai-installer.json" ] || [ -e "$OPT/upgrade.json" ] || return 1
+  whole="[Unit]
+Description=TeamAI
+After=network-online.target
+
+[Service]
+WorkingDirectory=$backend
+Environment=HARNESS_DATA_DIR=%h/.local/share/teamai
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$backend/.venv/bin/python "
+  { # the file may have zeros where its text was to be, and bash holds none
+    IFS= read -r -d '' text || true
+    while IFS= read -r -d '' part || [ -n "$part" ]; do rest+="$part"; done
+  } <"$1"
+  [ -z "$rest" ] && [[ "$whole" == "$text"* ]]
 }
 
 # Our service is teamai.service in the person's own folder. When it is there, it goes before the others, and
@@ -210,12 +233,23 @@ refuse_other_unit() {
   [ -n "$shown" ] || die "Your systemd user session does not say where it looks for services. Nothing was changed."
   read -ra folders <<<"$shown"
   for folder in "$own" "${folders[@]}"; do
-    for place in "$folder/teamai.service" "$folder/teamai.service.d"/*.conf; do
-      if [ -e "$place" ] || [ -L "$place" ]; then
-        die "This computer already has a systemd service named teamai, which this installer did not set up:
+    place="$folder/teamai.service"
+    if [ -e "$place" ] || [ -L "$place" ]; then
+      die "This computer already has a systemd service named teamai, which this installer did not set up:
   $place
 It belongs to a TeamAI set up another way, or to another program. The installer leaves it alone. Nothing was changed.
 If nothing needs that file any more, remove it and run this command again."
+    fi
+  done
+  for folder in "$own" "${folders[@]}"; do
+    for place in "$folder/teamai.service.d"/*.conf; do
+      if [ -e "$place" ] || [ -L "$place" ]; then
+        die "This file changes a systemd service named teamai, and there is no such service now:
+  $place
+It may be your own change to an earlier TeamAI. TeamAI's new service would follow it too, so the installer stops
+here and leaves it alone. Nothing was changed.
+If you do not need that file, remove it and run this command again. To keep it, move it to another folder, run this
+command again, and put it back when TeamAI is installed. Then run: systemctl --user daemon-reload"
       fi
     done
   done

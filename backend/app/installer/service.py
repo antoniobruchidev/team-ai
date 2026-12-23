@@ -20,7 +20,7 @@ from typing import Any
 
 from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK, opens_profile
 
-from .state import Paths, State, write_private
+from .state import RECORD, Paths, State, write_private
 from .system import Result, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
@@ -236,6 +236,39 @@ def _is_our_unit(text: str, paths: Paths) -> bool:
             and any(line.startswith(f"ExecStart={backend}/.venv/bin/python ") for line in lines))
 
 
+def _is_torn(paths: Paths) -> bool:
+    """Whether the unit is only the beginning of ours, or empty. Earlier builds did not write it in one step, so
+    a cut could leave that. Without our record nothing says that it is ours. As in scripts/install.sh."""
+    if paths.unit.is_symlink() or not paths.unit.is_file() or not (paths.config / RECORD).exists():
+        return False
+    text, whole = (_read(paths.unit) or "").rstrip("\0"), unit_text(paths)
+    return text != whole and whole.startswith(text)
+
+
+def is_anothers(paths: Paths) -> bool:
+    """Whether the person, or another program, put a unit in the place of ours. It is never changed or stopped."""
+    return os.path.lexists(paths.unit) and not _is_our_unit(_read(paths.unit) or "", paths) and not _is_torn(paths)
+
+
+def _refuse_another_unit(paths: Paths) -> None:
+    if is_anothers(paths):
+        raise StepFailed(f"This installer did not write {paths.unit}, so it leaves that file and its service alone: "
+                         "TeamAI was neither started nor stopped. If nothing needs that file any more, remove it. To "
+                         "keep it, move it to another folder.")
+
+
+def _write_unit(paths: Paths) -> None:
+    """In one step: a cut leaves the old one or this one."""
+    write_private(paths.unit, unit_text(paths))
+
+
+def _mend_unit(sys: System, paths: Paths) -> None:
+    """For a stop: systemd takes an empty unit for one that was switched off."""
+    if _is_torn(paths):
+        _write_unit(paths)
+        sys.run(["systemctl", "--user", "daemon-reload"])
+
+
 @dataclass(frozen=True)
 class _Service:
     active: str  # systemd's ActiveState
@@ -248,11 +281,9 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     """Returns once the service that this starts answers, also to the owner. The installer's record
     must be saved before. With keep_unit a unit that is there stays: it is that of another version,
     which this starts. One that the installer did not write is never overwritten."""
+    _refuse_another_unit(paths)
     unit = _read(paths.unit)
-    new_unit = unit is None or unit != unit_text(paths) and not keep_unit
-    if new_unit and os.path.lexists(paths.unit) and not _is_our_unit(unit or "", paths):
-        raise StepFailed(f"{paths.unit} was not written by this installer, so it is left alone and TeamAI was not "
-                         "started. If nothing needs that file any more, remove it.")
+    new_unit = unit is None or unit != unit_text(paths) and not keep_unit or _is_torn(paths)
     if port_is_taken(sys):
         if _service(sys).active not in ("inactive", "failed"):  # systemd would restart it for ever
             _stop_quietly(sys)
@@ -262,8 +293,7 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     _make_owner_token(paths)
     hide_tokens(sys, paths)
     if new_unit:
-        paths.unit.parent.mkdir(parents=True, exist_ok=True)
-        paths.unit.write_text(unit_text(paths), encoding="utf-8")
+        _write_unit(paths)
     sys.say("Starting TeamAI in the background. The first start can take a few minutes.")
     for command in (["daemon-reload"], ["enable", "teamai"], ["restart" if restart else "start", "teamai"]):
         _check(sys.run(["systemctl", "--user", *command]), "TeamAI's service could not be started")
@@ -353,9 +383,12 @@ def _stop_quietly(sys: System) -> None:
 def restart_if_needed(sys: System, paths: Paths, state: State) -> bool:
     """Makes TeamAI read .env again, and returns whether it has. A step sets state.restart_needed and
     saves it before it changes .env, so that this happens on the next run when something stops the step,
-    or when the person puts it off because of live work."""
+    or when the person puts it off because of live work. Their no holds until sys.put_off is taken back."""
     if not state.restart_needed:
         return True
+    _refuse_another_unit(paths)
+    if sys.put_off:
+        return False
     if not agree_to_stop(sys, paths):
         sys.say("TeamAI goes on with its old settings. To restart it with the new ones later, run: teamai setup")
         return False
@@ -368,8 +401,14 @@ def restart_if_needed(sys: System, paths: Paths, state: State) -> bool:
 
 def agree_to_stop(sys: System, paths: Paths) -> bool:
     """Whether TeamAI may be stopped. Asks only when that would end a run or an Operator."""
-    if not is_running(sys):
-        return True
+    if is_anothers(paths) or not is_running(sys):
+        return True  # there is nothing that this would stop
+    agreed = _ask_to_stop(sys, paths)
+    sys.put_off = not agreed
+    return agreed
+
+
+def _ask_to_stop(sys: System, paths: Paths) -> bool:
     try:
         live = [str(flow["name"]) for flow in owner_api(paths, "GET", "/api/workflows")
                 if flow["run"] or flow["operator"]]
@@ -385,18 +424,36 @@ def agree_to_stop(sys: System, paths: Paths) -> bool:
 
 
 def stop(sys: System, paths: Paths) -> None:
+    _refuse_another_unit(paths)
+    _mend_unit(sys, paths)
     if paths.unit.exists():
         _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
 
 
-def remove(sys: System, paths: Paths) -> None:
-    """Stops the service for good."""
+def remove(sys: System, paths: Paths) -> str:
+    """Stops the service for good. Returns what was left there, if the unit is not ours any more."""
+    if is_anothers(paths):
+        if _runs_our_program(sys, paths):  # what the old unit started, and it goes on until a stop
+            _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
+        sys.run(["systemctl", "--user", "reset-failed", "teamai-*"])
+        return f"This installer did not write {paths.unit}, so it was left there, and its service was not changed."
+    _mend_unit(sys, paths)
     if paths.unit.exists():
         _check(sys.run(["systemctl", "--user", "disable", "--now", "teamai"]), "TeamAI's service could not be stopped")
         paths.unit.unlink()
         sys.run(["systemctl", "--user", "daemon-reload"])
         # Also the runs of the sandbox: one that failed stays loaded until this. Without any it is an error.
         sys.run(["systemctl", "--user", "reset-failed", "teamai*"])
+    return ""
+
+
+def _runs_our_program(sys: System, paths: Paths) -> bool:
+    """Whatever its file says now."""
+    try:
+        folder = os.readlink(SYSTEM_ROOT / "proc" / str(_service(sys).pid) / "cwd")
+    except OSError:
+        return False
+    return Path(folder).is_relative_to(paths.app)
 
 
 def wait_healthy(timeout_s: float = 90) -> bool:

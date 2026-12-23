@@ -285,6 +285,24 @@ def assert_removed(paths):
     assert USER not in etc(paths, "passwd").read_text() + etc(paths, "group").read_text()
 
 
+# --- a unit that the person put in place of ours ---
+
+@pytest.mark.parametrize("answers", [ALL, ["y", "delete", "y"]])
+def test_a_unit_of_the_person_stays_and_the_uninstall_finishes(ready, teamai, answers):
+    teamai.answers["/api/workflows"] = [{"slug": "a", "name": "Leaflets", "run": "running", "operator": True}]
+    theirs = "[Service]\nWorkingDirectory=/home/someone/team-ai/backend\nExecStart=/bin/true\n"
+    ready.unit.write_text(theirs)
+    box = Computer(ready, answers)
+    assert run(box) == 0
+    assert ready.unit.read_text() == theirs and not ready.root.exists() and not ready.command.exists()
+    assert not [call for call in box.calls if call.startswith("systemctl --user") and
+                call.split()[2] in ("stop", "disable")]
+    removes = box.shown[box.shown.index("This removes:"):box.shown.index("This stays")]
+    assert str(ready.unit) not in removes and "Leaflets" not in box.shown
+    end = box.shown[box.shown.index("TeamAI", box.shown.index("Removing the program")):]
+    assert str(ready.unit) in end and "did not write" in end
+
+
 # --- the questions ---
 
 def test_the_list_comes_first_and_no_changes_nothing(ready, tmp_path):

@@ -136,6 +136,36 @@ def test_a_first_run_says_it_too(paths, steps):
 
 # --- restarts that would end live work ---
 
+def test_one_no_holds_for_the_whole_run(paths, running, monkeypatch):
+    asks = lambda ctx: service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)  # noqa: E731
+    pairing = Step("pairing", lambda ctx: False, lambda ctx: None, True)
+    monkeypatch.setattr(cli, "STEPS", [*cli.STEPS, Step("other", lambda ctx: False, asks, True), pairing])
+    installed(paths, phone="yes", restart_needed=True)
+    system = ServiceSystem(["n"], running=True)
+    assert cli.main(["install"], system, paths) == 0
+    assert system.output.getvalue().count("[y/N]") == 1 and restarts(system) == []
+    assert system.output.getvalue().count("teamai setup") >= 1 and State.load(paths).restart_needed
+
+
+def test_setup_asks_once_for_each_choice_and_not_again_at_the_end(paths, running, monkeypatch):
+    def change(ctx):
+        ctx.state.restart_needed = True
+    monkeypatch.setattr(cli, "STEPS", [Step(name, lambda ctx: False, change, True) for name in ("voice", "password")])
+    installed(paths, restart_needed=True)
+    system = ServiceSystem(["voice", "n", "password", "n", ""], running=True)
+    assert cli.main(["setup"], system, paths) == 0
+    assert system.output.getvalue().count("Stop them now?") == 2 and restarts(system) == []
+
+
+def test_setup_leaves_a_unit_of_the_person_running(paths, running):
+    installed(paths, restart_needed=True)
+    paths.unit.write_text("[Service]\nExecStart=/bin/true\n")
+    system = ServiceSystem([""], running=True)
+    assert cli.main(["setup"], system, paths) in (0, 1)
+    assert restarts(system) == []
+
+
+
 LIVE = [{"slug": "a", "name": "Leaflets", "run": None, "operator": True}]
 
 
