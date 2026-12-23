@@ -339,7 +339,11 @@ def repair(ctx: "Ctx") -> bool:
              "the Operator would start without its tools.")
             + " So that user is set up again, as it was. Its files and sign-ins stay.")
     state.operator_python = state.operator_python or _UNKNOWN
+    was_pending = state.setup_pending
     operator_setup(sys, ctx.paths, state)
+    if was_pending:  # an upgrade that could not do this has marked it; what is still missing is found by done()
+        _unskip(state, SKIPPED)
+        state.save()
     return True
 
 

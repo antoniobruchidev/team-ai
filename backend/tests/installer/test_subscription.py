@@ -890,6 +890,12 @@ def test_an_operator_with_one_of_two_sign_ins_is_repaired_too(paths, upgraded):
     assert State.load(paths).skipped == ["subscription"]
 
 
+def test_a_repair_that_an_upgrade_could_not_do_leaves_no_mark_once_it_is_done(paths, upgraded):
+    code, system = upgraded("setup", ["y", ""], operator_python="3.11", skipped=["subscription"], setup_pending=True)
+    assert code == 0 and SCRIPT in setup_call(system)
+    assert State.load(paths).skipped == [] and "(skipped)" not in system.output.getvalue()
+
+
 @pytest.mark.parametrize("recorded", [{"agents": []}, {"operator_python": "", "setup_pending": True},
                                       {"operator_python": "3.99"}])
 def test_nothing_is_repaired_that_was_not_there(paths, upgraded, recorded):
