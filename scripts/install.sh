@@ -501,7 +501,7 @@ main() {
   # The script itself arrives on standard input: no command it runs may read from there.
   exec </dev/null
   # Settings of the person's shell that would change what Python and git do here.
-  unset PYTHONPATH PYTHONHOME GIT_DIR GIT_WORK_TREE CDPATH
+  unset PYTHONPATH PYTHONHOME GIT_DIR GIT_WORK_TREE CDPATH TEAMAI_BUS_STARTED
   set_places
   cd /
   umask 022 # the Operator's user must be able to read the program
@@ -516,11 +516,12 @@ main() {
   finish_interrupted_upgrade
   compare_versions
   if [ "$PLAN" = ready ]; then
-    # TeamAI already runs. If its sandbox was off only because the bus was missing, start the bus and
-    # restart it so it finds the sandbox now; when the bus is still missing, the sandbox check says what to do.
+    # TeamAI already runs. If its sandbox was off only because the bus was missing, start the bus. TeamAI finds
+    # its sandbox after a restart: that is for the next stage, which asks first when an Operator or a run is at
+    # work. When the bus is still missing, the sandbox check says what to do.
     if [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ] && start_user_bus; then
-      say "Your account's D-Bus was not running and is now. TeamAI restarts once, so that it finds its sandbox."
-      systemctl --user restart teamai >/dev/null 2>&1 9<&- || true
+      say "Your account's D-Bus was not running and is now. TeamAI has to restart once to find its sandbox."
+      export TEAMAI_BUS_STARTED=yes
     fi
     hand_over app
   fi

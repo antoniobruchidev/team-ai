@@ -963,3 +963,16 @@ def test_a_home_that_stays_open_is_not_called_closed(paths, home, answer, result
     assert mode_of(home) == 0o755 and "cannot read" not in shown
     assert "stays open" in shown and SCRIPT in system.calls[-1]
     assert ("not permitted" in shown) == bool(results)
+
+
+# --- a no to the look-ups, once all is installed ---
+
+def test_enter_at_the_look_ups_of_a_finished_install_is_already_installed(paths, connect, claude, monkeypatch):
+    connect(Computer(["claude", "", *["y"] * 4]), finished=True)
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    monkeypatch.setattr(cli, "STEPS", [step for step in STEPS if step.name == "subscription"])
+    system = Computer([""])
+    assert cli.main(["install"], system, paths) == 0
+    shown = system.output.getvalue()
+    assert system.calls == [] and "TeamAI 0.4.0 is already installed" in shown
+    assert "Not checked" in shown and cli.COMMAND not in shown and "Stopped" not in shown

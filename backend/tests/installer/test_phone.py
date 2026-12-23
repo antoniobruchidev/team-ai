@@ -1,7 +1,9 @@
 """The terminal password, pairing a phone, the browser and the summary. TeamAI is a made-up one."""
 import io
+import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import segno
@@ -266,9 +268,12 @@ def test_the_browser_gets_a_private_file(ctx, monkeypatch, variable, tmp_path):
     assert LINK not in shown(c) and "owner-token-1" not in c.sys.log.read_text()
 
 
-@pytest.mark.parametrize("recorded, tunnel", [({}, False), ({"skipped": ["phone"]}, True)])
+@pytest.mark.parametrize("recorded, tunnel", [({}, False), ({"skipped": ["phone"]}, True), ({"serve_port": None}, True)])
 def test_without_a_desktop_the_link_is_shown(ctx, recorded, tunnel):
-    c = ctx(Computer(), **recorded)
+    served = {"TCP": {"443": {"HTTPS": True}},
+              "Web": {f"{urlsplit(ADDRESS).netloc}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7440"}}}}}
+    c = ctx(Computer(results={"tailscale serve status": Result(0, json.dumps(served), "")}),
+            **{"serve_port": 443, **recorded})
     phone.open_signed_in(c)
     assert ("ssh -L 7440:127.0.0.1:7440" in shown(c)) == tunnel and (ADDRESS in shown(c)) != tunnel
     assert c.sys.opened == [] and LINK in shown(c) and "owner-token-1" not in c.sys.log.read_text()
@@ -469,7 +474,8 @@ def test_without_phone_access_the_phone_steps_are_left_out(ctx, paths, teamai, d
     assert shown(c).count("left out") == 1 and State.load(paths).finished
     again = Computer([])
     assert cli.main(["install"], again, paths) == 0
-    assert again.calls == [] and "left out" not in again.output.getvalue()
+    assert again.calls == [] and again.output.getvalue().count("left out") == 1  # with how to do them
+    assert "is already installed" in again.output.getvalue()
     assert teamai.requests and asked(teamai, "/api/devices/pair-code") == []
 
 

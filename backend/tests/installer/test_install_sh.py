@@ -107,6 +107,7 @@ case "$*" in
     [ -e "$FAKE/recover-fails" ] && exit 1
     rm "$TEAMAI_TEST_ROOT/opt/teamai/upgrade.json" ;;
   "-m app.installer install") flock -n "$HOME" true || echo held >"$FAKE/lock-at-the-end"
+    [ -z "${TEAMAI_BUS_STARTED:-}" ] || echo "$TEAMAI_BUS_STARTED" >"$FAKE/told-of-the-bus"
     echo "install in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS" ;;
   *) echo "UNSTUBBED venv python $*" >>"$CALLS"; exit 97 ;;
 esac"""
@@ -663,7 +664,7 @@ def test_the_same_command_again_starts_a_bus_that_was_installed_meanwhile(tmp_pa
     r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS})
     assert_handed_over(r, machine, "app")
     assert (machine.fake / "run/bus").is_socket() and not r.called("sudo")
-    assert "TeamAI restarts" in r.out
+    assert "D-Bus was not running and is now" in r.out
 
 
 @pytest.mark.parametrize("bus", ["runs", "does not start"])
@@ -673,16 +674,23 @@ def test_a_teamai_that_a_restart_would_not_help_is_not_restarted(tmp_path, machi
         machine.without_bus(comes=False)
     r = run_installer(tmp_path, stubs=WORLD)
     assert_handed_over(r, machine, "app")
-    assert "TeamAI restarts" not in r.out and not [call for call in r.calls if "restart teamai" in call]
+    assert "is now" not in r.out and not (machine.fake / "told-of-the-bus").exists()
 
 
-def test_teamai_restarts_after_its_users_bus_started(tmp_path, machine):
+def test_the_restart_after_the_bus_started_is_left_to_the_next_stage(tmp_path, machine):
+    """That one asks when an Operator or a run is at work, and says when it fails."""
     machine.install(VERSION)
     machine.without_bus()
     r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS})
-    calls = r.called("systemctl")
-    assert calls[-1] == "systemctl --user restart teamai" and calls.count(calls[-1]) == 1
-    assert calls.index("systemctl --user start dbus.socket") < len(calls) - 1
+    assert_handed_over(r, machine, "app")
+    assert (machine.fake / "told-of-the-bus").read_text() == "yes\n"
+    assert r.called("systemctl")[-1] == "systemctl --user start dbus.socket"
+
+
+def test_a_variable_of_the_persons_shell_restarts_nothing(tmp_path, machine):
+    machine.install(VERSION)
+    assert_handed_over(run_installer(tmp_path, stubs=WORLD, env={"TEAMAI_BUS_STARTED": "yes"}), machine, "app")
+    assert not (machine.fake / "told-of-the-bus").exists()
 
 
 def test_other_linux_waits_for_the_users_bus(tmp_path, machine):

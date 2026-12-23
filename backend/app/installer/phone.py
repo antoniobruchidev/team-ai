@@ -237,7 +237,7 @@ def open_signed_in(ctx: "Ctx", workflow: str = "") -> None:
     sys.say("Open this link in a browser on this computer. It signs you in, so keep it to yourself:")
     sys.show(link)
     if not desktop:
-        address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
+        address = vpn.served_address(ctx)
         if address and vpn.SKIPPED not in ctx.state.skipped:
             sys.say(f"If you are connected to it over SSH, your own computer can use {address} once it is in the same "
                     "Tailscale network. For a link that signs it in, run `teamai setup` and choose: Pair a phone")

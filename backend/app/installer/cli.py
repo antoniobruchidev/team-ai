@@ -2,15 +2,17 @@
 
 To add a step, add a line to STEPS; for `teamai setup` to offer it, its name must be in SETUP. To add
 a command, add a line to COMMANDS."""
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
-from .state import Paths, State, env_get
+from .state import Paths, State
 from .system import Declined, SaysWhatNext, StepFailed, System, hold_lock
 
+BUS_STARTED = "TEAMAI_BUS_STARTED"  # set by scripts/install.sh for the run that follows it
 PROGRAM = Path(__file__).resolve().parents[3]  # the folder this program runs from
 
 
@@ -40,10 +42,17 @@ class Command:
 # --- the steps ---
 
 def _start(ctx: Ctx) -> None:
+    """Also of one that runs, but not as it should. The person may put that off because of live work: then
+    nothing is said of its sandbox, which it looks at only when it starts."""
     if ctx.state.restart_needed:
-        service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
-    else:
+        if not service.restart_if_needed(ctx.sys, ctx.paths, ctx.state):
+            return
+    elif service.agree_to_stop(ctx.sys, ctx.paths):
         service.start(ctx.sys, ctx.paths)
+    else:
+        ctx.state.restart_needed = True
+        ctx.sys.say("TeamAI goes on as it is. To restart it later, run: teamai setup")
+        return
     ctx.state.version = service.installed_version(ctx.paths)  # only now: it has been healthy
     service.check_sandbox(ctx.sys, ctx.paths, ctx.state)
 
@@ -89,22 +98,30 @@ def _install(ctx: Ctx) -> int:
         return 0
     uninstall.forget_the_rest(ctx.sys, ctx.paths)
     version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, []
+    if os.environ.pop(BUS_STARTED, ""):  # TeamAI looks for its sandbox, which needs the bus, only when it starts
+        ctx.state.restart_needed = True
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
     left_out = False
     for step in STEPS:
         if step.needs_phone and not _uses_phone(ctx):
             continue
         if step.needs_phone and step.name != "phone" and vpn.SKIPPED in ctx.state.skipped:
-            if not left_out and not was_finished:
-                ctx.sys.say("Voice, the terminal password and pairing are left out, because this computer cannot be "
-                            "reached from a phone yet.")
+            if not left_out:
+                _tell_what_waits_for_the_phone(ctx)
             left_out = True
             continue
         if step.name == "pairing":  # one restart for what voice and the password changed
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
         if step.name == "subscription" and subscription.repair(ctx):
             ran.append("repair")
-        if step.done(ctx):
+        try:
+            done = step.done(ctx)
+        except Declined:
+            if not was_finished:
+                raise
+            ctx.sys.say(f"Not checked, because you did not allow it: {step.name}.")
+            done = True  # all was set up, and nothing says that it is not any more
+        if done:
             if not was_finished:
                 state = "Left for later" if step.name in ctx.state.skipped else "Already done"
                 ctx.sys.say(f"{state}: {step.name}.")
@@ -120,6 +137,14 @@ def _install(ctx: Ctx) -> int:
     else:
         ctx.sys.say(f"TeamAI {version} is installed. To open it, run: teamai open")
     return 0
+
+
+def _tell_what_waits_for_the_phone(ctx: Ctx) -> None:
+    waiting = [SETUP.get(step.name, step.name) for step in STEPS
+               if step.needs_phone and step.name != "phone" and not step.done(ctx)]
+    if waiting:
+        ctx.sys.say(f"These are left out, because this computer cannot be reached from a phone yet: {', '.join(waiting)}. "
+                    f"To set them up, run `teamai setup` and choose first: {SETUP['phone']}")
 
 
 def _run(ctx: Ctx, step: Step) -> None:
@@ -238,11 +263,10 @@ def _status(ctx: Ctx) -> int:
             running, sandbox = False, f"not known: {error}"
     elif service.port_is_taken(ctx.sys):
         ctx.sys.say(service.PORT_TAKEN)
-    address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
     ctx.sys.say(f"TeamAI {service.installed_version(ctx.paths)}\n"
                 f"Running: {'yes' if running else 'no'}\n"
                 f"Sandbox: {sandbox}\n"
-                f"Phone address: {address or 'not set up'}")
+                f"Phone address: {vpn.served_address(ctx) or 'not set up'}")
     return 0 if running else 1
 
 

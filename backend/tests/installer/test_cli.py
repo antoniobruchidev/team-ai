@@ -1,7 +1,9 @@
 """The commands and the order of the steps. The steps are mostly made-up ones; one test runs the real."""
+import json
+
 import pytest
 
-from app.installer import cli, service
+from app.installer import cli, service, vpn
 from app.installer.cli import Step
 from app.installer.state import RECORD, State, env_set
 from app.installer.system import Declined, Result, StepFailed
@@ -108,6 +110,88 @@ def test_a_teamai_set_up_by_hand_is_left_alone(paths, steps, command):
     assert cli.main([command], system, paths) == 1
     assert ran == [] and system.calls == []
     assert [p.name for p in paths.config.iterdir()] == ["owner_token"]
+
+
+def test_a_second_run_names_what_waits_for_the_phone(paths, steps):
+    """Voice was declined, or set up: it is not named."""
+    ran = steps(("files", True), ("phone", True, None, True), ("voice", True, None, True), ("password", False, None, True),
+                ("pairing", False, None, True))
+    installed(paths, phone="yes", skipped=["phone"])
+    system = FakeSystem()
+    assert cli.main(["install"], system, paths) == 0
+    shown = system.output.getvalue()
+    [told] = [line for line in shown.splitlines() if "left out" in line]
+    assert cli.SETUP["password"] in told and cli.SETUP["pairing"] in told and cli.SETUP["voice"] not in told
+    assert "`teamai setup`" in told and cli.SETUP["phone"] in told
+    assert ran == [] and "is already installed" in shown
+
+
+def test_a_first_run_says_it_too(paths, steps):
+    steps(("phone", True, None, True), ("voice", False, None, True), ("last",))
+    installed(paths, finished=False, phone="yes", skipped=["phone"])
+    system = FakeSystem()
+    assert cli.main(["install"], system, paths) == 0
+    assert system.output.getvalue().count("left out") == 1 and "`teamai setup`" in system.output.getvalue()
+
+
+# --- restarts that would end live work ---
+
+LIVE = [{"slug": "a", "name": "Leaflets", "run": None, "operator": True}]
+
+
+@pytest.fixture
+def running(paths, teamai, monkeypatch):
+    """A finished install that runs, with an Operator at work."""
+    monkeypatch.setattr(cli, "STEPS", [step for step in cli.STEPS if step.name == "TeamAI running"])
+    installed(paths)
+    (paths.config / "owner_token").write_text(teamai.token)
+    paths.unit.write_text(service.unit_text(paths))
+    teamai.answers["/api/workflows"] = LIVE
+    return teamai
+
+
+def restarts(system) -> list[str]:
+    return [call for call in system.calls if call.split()[2] in ("stop", "start", "restart")]
+
+
+@pytest.mark.parametrize("answer, restarted", [("", False), ("y", True)])
+def test_a_bus_that_was_just_started_restarts_teamai_only_after_a_yes(paths, running, monkeypatch, answer, restarted):
+    monkeypatch.setenv(cli.BUS_STARTED, "yes")
+    system = ServiceSystem([answer], running=True)
+    assert cli.main(["install"], system, paths) == 0
+    shown = system.output.getvalue()
+    assert "Leaflets" in shown and shown.index("Leaflets") < shown.index("Stop them now? [y/N]")
+    assert bool(restarts(system)) is restarted and State.load(paths).restart_needed is not restarted
+    assert restarted or "teamai setup" in shown
+
+
+def test_without_live_work_it_restarts_without_a_question(paths, running, monkeypatch):
+    running.answers["/api/workflows"] = []
+    monkeypatch.setenv(cli.BUS_STARTED, "yes")
+    system = ServiceSystem([], running=True)
+    assert cli.main(["install"], system, paths) == 0
+    assert restarts(system) == ["systemctl --user stop teamai", "systemctl --user start teamai"]
+    again = ServiceSystem([], running=True)
+    assert cli.main(["install"], again, paths) == 0 and again.calls == []  # it is for one run
+
+
+def test_a_restart_after_the_bus_that_fails_says_why_and_what_to_do(paths, running, monkeypatch):
+    running.answers["/api/workflows"] = []
+    monkeypatch.setenv(cli.BUS_STARTED, "yes")
+    system = ServiceSystem([], {"systemctl --user start": Result(1, "", "no room")}, running=True)
+    assert cli.main(["install"], system, paths) == 1
+    assert "could not be started: no room" in system.output.getvalue() and CURL in system.output.getvalue()
+    assert State.load(paths).restart_needed  # so the next run does it
+
+
+@pytest.mark.parametrize("answer, restarted", [("", False), ("y", True)])
+def test_a_restart_for_a_broken_sandbox_asks_too(paths, running, answer, restarted):
+    running.sandbox.update(available=False, reason="no bwrap")
+    system = ServiceSystem([answer, "y"], running=True)
+    assert cli.main(["install"], system, paths) == 0
+    assert bool(restarts(system)) is restarted and "Leaflets" in system.output.getvalue()
+    # A sandbox that only the restart can bring back is not asked about before it.
+    assert ("Go on without it?" in system.output.getvalue()) is restarted
 
 
 def test_the_whole_install(paths, teamai, system_root):
@@ -245,15 +329,48 @@ def test_a_restart_that_was_put_off_is_done_at_the_end_of_setup(paths, steps, te
 
 # --- status, open, uninstall ---
 
+ADDRESS = "https://box.example.ts.net"
+SERVED = {"TCP": {"443": {"HTTPS": True}},
+          "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7440"}}}}}
+ASK_SERVE = "tailscale serve status --json"
+
+
 def test_status_when_all_is_well(paths, teamai, locks):
-    installed(paths)
+    installed(paths, phone="yes", serve_port=443)
     (paths.config / "owner_token").write_text(teamai.token)
-    env_set(paths.app / ".env", {"HARNESS_PUBLIC_URL": "https://box.example.ts.net"})
-    system = ServiceSystem(running=True)
+    env_set(paths.app / ".env", {"HARNESS_PUBLIC_URL": ADDRESS})
+    system = ServiceSystem(running=True, results={ASK_SERVE: Result(0, json.dumps(SERVED), "")})
     assert cli.main(["status"], system, paths) == 0
     shown = system.output.getvalue()
-    assert "0.4.0" in shown and "https://box.example.ts.net" in shown and "Running: yes" in shown
-    assert teamai.token not in shown and locks == [] and system.calls == []
+    assert "0.4.0" in shown and ADDRESS in shown and "Running: yes" in shown
+    assert teamai.token not in shown and locks == [] and system.calls == system.private == [ASK_SERVE]
+
+
+@pytest.mark.parametrize("port, answer, shown", [
+    (None, SERVED, False),  # an .env from before an uninstall, and no phone since
+    (443, {}, False),  # the person turned it off
+    (443, {**SERVED, "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:80"}}}}}, False),
+    (443, None, True)])  # Tailscale does not tell this account: then the record counts
+def test_status_and_open_show_no_address_that_nothing_serves(paths, teamai, port, answer, shown):
+    installed(paths, serve_port=port)
+    (paths.config / "owner_token").write_text(teamai.token)
+    env_set(paths.app / ".env", {"HARNESS_PUBLIC_URL": ADDRESS})
+    told = Result(1, "", "Access denied") if answer is None else Result(0, json.dumps(answer), "")
+    python = paths.app / "backend/.venv/bin/python"
+    results = {ASK_SERVE: told, f"{python} -m app.tokens url": Result(0, "http://127.0.0.1:7440/login?token=x\n", "")}
+    for command in ("status", "open"):
+        system = ServiceSystem(running=True, results=results)
+        assert cli.main([command], system, paths) == 0
+        assert (ADDRESS in system.output.getvalue()) is shown, command
+        assert command == "open" or shown or "Phone address: not set up" in system.output.getvalue()
+        assert not any(call.startswith("sudo") for call in system.calls)  # neither asks for anything
+
+
+def test_an_address_without_tailscale_is_not_served(paths):
+    state = installed(paths, serve_port=443)
+    env_set(paths.app / ".env", {"HARNESS_PUBLIC_URL": ADDRESS})
+    system = FakeSystem(results={"tailscale": Result(127, "", "No such file")})
+    assert vpn.served_address(cli.Ctx(system, paths, state)) == ""
 
 
 def test_status_when_teamai_is_stopped(paths):

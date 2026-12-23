@@ -258,6 +258,21 @@ def still_ours(sys: System, port: int) -> bool | None:
     return None if config is None else _only_ours(config, port)
 
 
+def served_address(ctx: "Ctx") -> str:
+    """TeamAI's address for a phone, or nothing when it is not served. The one in .env may be from before an
+    uninstall. Asks the person nothing: where Tailscale does not tell their account, the record counts."""
+    port = ctx.state.serve_port
+    address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
+    if port is None or not address:
+        return ""
+    shown = ctx.sys.run(["tailscale", *_SERVE_STATUS], private=True)
+    config, _ = _parse(shown)
+    if shown.code == NOT_STARTED or config is not None and not any(
+            _serves_us(config, key, port) for key in config.get("Web") or {} if key.endswith(f":{port}")):
+        return ""
+    return address
+
+
 def off_command(port: int) -> list[str]:
     return ["sudo", "tailscale", "serve", f"--https={port}", "off"]
 
