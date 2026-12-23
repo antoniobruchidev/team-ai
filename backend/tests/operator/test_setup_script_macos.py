@@ -12,6 +12,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "setup-operator-user-macos.sh"
 HOME = "/private/var/lib/harness-operator"
+RUN = "/private/var/lib/harness/bin/run-as-operator"
 
 
 def run(*args: str, root: Path | None = None) -> subprocess.CompletedProcess:
@@ -52,36 +53,41 @@ def fake_codex(tmp_path: Path, arch: str = "arm64") -> Path:
 
 # --- the sudo rule ---
 
-def test_the_rule_names_only_the_operators_programs_kill_and_upload_pack(tmp_path):
-    lines = print_sudoers(root=tmp_path).splitlines()
-    assert lines[0] == f"someone ALL=(harness-operator) NOPASSWD: {HOME}/.local/bin/claude, /bin/kill"
-    assert re.fullmatch(r"someone ALL=\(harness-operator\) NOPASSWD: /\S+/git-upload-pack", lines[1])
-    # macOS keeps SSH_AUTH_SOCK through sudo: the Operator is not told where the owner's SSH agent is.
-    assert lines[2:] == ['Defaults>harness-operator env_keep -= "SSH_AUTH_SOCK", use_pty']
+def test_the_rule_names_only_the_way_into_the_operators_session_and_kill(tmp_path):
+    """Nothing of the Operator's own is in it: started from the owner's desktop session, it could act as the owner."""
+    assert print_sudoers(root=tmp_path).splitlines() == [
+        f"someone ALL=(root) NOPASSWD: {RUN}",
+        "someone ALL=(harness-operator) NOPASSWD: /bin/kill",
+        # macOS keeps SSH_AUTH_SOCK through sudo: the Operator is not told where the owner's SSH agent is.
+        'Defaults>harness-operator env_keep -= "SSH_AUTH_SOCK", use_pty',
+        f'Defaults!{RUN} env_keep -= "SSH_AUTH_SOCK"',
+    ]
 
 
 @pytest.mark.parametrize("arch", ["arm64", "x86_64"])
 def test_the_rule_with_codex_alone(tmp_path, arch):
-    out = print_sudoers("--no-claude", "--codex", str(fake_codex(tmp_path, arch)), root=tmp_path / "root")
-    assert out.splitlines()[0].endswith(f"NOPASSWD: /bin/kill, {HOME}/.local/bin/codex")
-    assert (f'Defaults!{HOME}/.local/bin/codex env_keep += "HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG '
-            'HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN"') in out.splitlines()
-    assert "claude" not in out and "*" not in out
+    lines = print_sudoers("--no-claude", "--codex", str(fake_codex(tmp_path, arch)), root=tmp_path / "root").splitlines()
+    kept = '"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN"'
+    # Through both sudos: into the launcher, and from it to Codex.
+    assert f"Defaults!{RUN} env_keep += {kept}" in lines
+    assert f"Defaults!{HOME}/.local/bin/codex env_keep += {kept}" in lines
+    assert lines[:2] == [f"someone ALL=(root) NOPASSWD: {RUN}", "someone ALL=(harness-operator) NOPASSWD: /bin/kill"]
+    assert "*" not in "".join(lines) and "SETENV" not in "".join(lines)
 
 
 def test_the_kept_variables_are_those_of_the_linux_script():
     def kept(script: Path) -> list[str]:
-        return re.findall(r'env_keep \+= \\"([A-Z_ ]+)\\"', script.read_text())
-    assert kept(SCRIPT) == kept(REPO / "scripts/setup-operator-user.sh") != []
+        return re.findall(r'"((?:HARNESS|OPENCODE)_\w+ [A-Z_ ]+)\\?"', script.read_text())
+    assert sorted(kept(SCRIPT)) == sorted(kept(REPO / "scripts/setup-operator-user.sh")) and len(kept(SCRIPT)) == 2
 
 
-@pytest.mark.parametrize("name", ["codex", "opencode", "claude"])
-def test_a_run_without_the_option_keeps_the_rule_while_the_copy_exists(tmp_path, name):
+@pytest.mark.parametrize("name", ["codex", "opencode"])
+def test_a_run_without_the_option_keeps_the_variables_while_the_copy_exists(tmp_path, name):
     copy = tmp_path / HOME.lstrip("/") / ".local/bin" / name
     copy.parent.mkdir(parents=True)
     copy.write_text("")
-    out = print_sudoers(*(["--no-claude"] if name != "opencode" else []), root=tmp_path)
-    assert f"{HOME}/.local/bin/{name}" in out.splitlines()[0] and str(tmp_path) not in out
+    out = print_sudoers(root=tmp_path)
+    assert f"Defaults!{HOME}/.local/bin/{name} env_keep" in out and str(tmp_path) not in out
 
 
 @pytest.mark.parametrize("option", ["--owner-reads-home", "--from-installer"])
@@ -143,7 +149,7 @@ def test_root_finds_no_program_in_a_folder_of_the_person():
 
 def test_root_never_runs_the_given_python():
     used = [line for line in code() if '"$PYTHON" -' in line]
-    assert len(used) == 3 and all(line.strip().startswith('as_operator "$PYTHON" -I ') for line in used), used
+    assert len(used) == 3 and all(re.match(r'\s*(told="\$\()?as_operator "\$PYTHON" -I ', line) for line in used), used
 
 
 def test_no_pipeline_ends_in_grep_q():
@@ -151,8 +157,86 @@ def test_no_pipeline_ends_in_grep_q():
 
 
 def test_the_rule_is_checked_before_it_is_put_in_place():
+    text = block("put_rule() {", "\n}\n")
+    assert text.index('visudo -cf "$tmp"') < text.index('mv -f "$tmp" "$SUDOERS"')
+    whole = SCRIPT.read_text()
+    assert whole.index("sudoers_text | put_rule") < whole.index('sudo -l -U "$OWNER"')
+
+
+def test_the_operator_gets_a_terminal_of_its_own_before_any_of_its_programs_runs():
+    """An uninstall removes the rule, and what is left of the home may have been changed by the Operator."""
+    steps = [line.strip() for line in code()]
+    steps = steps[steps.index('if [ "$UNINSTALL" -eq 1 ]; then uninstall; exit 0; fi'):]
+    first = next(i for i, line in enumerate(steps) if line.startswith("as_operator ") or line.startswith("if as_operator "))
+    assert any("pty_text | put_rule" in line for line in steps[:first])
+
+
+def test_the_operators_programs_are_never_started_from_the_persons_session():
+    launcher = block("launcher_text() {", "\n}\n").splitlines()
+    starts = [line for line in code() if re.search(r'sudo\b.*-u "?\$OP_USER', line)]
+    assert len(starts) == 2 and all("asuser" in line or line in launcher for line in starts), starts
+
+
+def test_the_folders_are_checked_before_the_record_is_written_and_before_an_uninstall():
     text = SCRIPT.read_text()
-    assert text.index('visudo -cf "$TMP"') < text.index('mv -f "$TMP" "$SUDOERS"') < text.index('sudo -l -U "$OWNER"')
+    main = text[text.index("# 2. The folders around"):]
+    assert main.index("check_folders") < main.index("write_record")
+    text = block("uninstall() {", "\n}\n")
+    assert text.index("check_folders") < text.index('rm -f "$SUDOERS"')
+
+
+# --- the way into the Operator's session ---
+
+def launcher(tmp_path: Path, *args: str, uid: str = "351", euid: str = "0") -> tuple[subprocess.CompletedProcess, list[str]]:
+    """The launcher that the setup writes, with a launchctl that says it is in the session of `uid`."""
+    made, log = tmp_path / "run-as-operator", tmp_path / "log"
+    script = tmp_path / "write.sh"
+    script.write_text(f"OP_USER=harness-operator OP_HOME={HOME} OP_ID=351 GIT_DIR=/usr/bin RUN={made}\n"
+                      + block("launcher_text() {", "\n}\n") + "\n}\nlauncher_text\n")
+    text = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True).stdout
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (fake / "launchctl").write_text(
+        f'#!/bin/bash\nif [ "$1" = manageruid ]; then echo {uid}; exit; fi\n'
+        f'printf "%s\\n" launchctl "$@" - >>{log}\nif [ "$1" = asuser ]; then shift 2; exec "$@"; fi\n')
+    (fake / "sudo").write_text(f'#!/bin/bash\nprintf "%s\\n" sudo "$@" - >>{log}\n')
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    assert "/bin/launchctl" in text and "/usr/bin/sudo" in text and "$EUID" in text
+    made.write_text(text.replace("/bin/launchctl", str(fake / "launchctl")).replace("/usr/bin/sudo", str(fake / "sudo"))
+                    .replace("$EUID", euid))
+    made.chmod(0o755)
+    r = subprocess.run(["bash", "-p", str(made), *args], capture_output=True, text=True, timeout=10)
+    return r, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("name, program", [("claude", f"{HOME}/.local/bin/claude"), ("codex", f"{HOME}/.local/bin/codex"),
+                                           ("opencode", f"{HOME}/.local/bin/opencode"), ("git-upload-pack", "/usr/bin/git-upload-pack")])
+def test_the_launcher_goes_into_the_operators_session_and_then_becomes_it(tmp_path, name, program):
+    odd = ["--flag", "a b", "", "$(id)", "-u", "root", "*"]
+    r, log = launcher(tmp_path, name, *odd)
+    assert r.returncode == 0, r.stderr
+    assert log == ["launchctl", "asuser", "351", str(tmp_path / "run-as-operator"), "--inside", name, *odd, "-",
+                   "sudo", "-n", "-H", "-u", "harness-operator", "--", program, *odd, "-"]
+
+
+@pytest.mark.parametrize("args", [[], ["sh"], ["/bin/sh"], ["../claude"], ["--inside"], ["--inside", "sh"], ["-u", "root"], ["claude "],
+                                  ["--inside", "--inside", "claude"]])
+def test_the_launcher_starts_nothing_else(tmp_path, args):
+    r, log = launcher(tmp_path, *args)
+    assert r.returncode == 2 and log == []
+
+
+@pytest.mark.parametrize("uid", ["501", "0", ""])
+def test_the_launcher_starts_nothing_when_it_is_not_in_the_operators_session(tmp_path, uid):
+    for args in (["claude"], ["--inside", "claude"]):
+        r, log = launcher(tmp_path, *args, uid=uid)
+        assert r.returncode == 1 and "session" in r.stderr and "sudo" not in log
+
+
+def test_the_launcher_is_only_for_root(tmp_path):
+    r, log = launcher(tmp_path, "claude", euid="501")
+    assert r.returncode == 1 and log == []
 
 
 # --- the helpers ---
@@ -162,11 +246,11 @@ HELPERS = block("as_operator() {", "# --- the record")
 
 def helper(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
     script = tmp_path / "helper.sh"
-    script.write_text(f'set -euo pipefail\n{HELPERS}\nsudo() {{ shift 3; "$@"; }}\n{command}\n')
+    script.write_text(f'set -euo pipefail\n{HELPERS}\nlaunchctl() {{ shift 7; "$@"; }}\n{command}\n')
     start = tmp_path / "start"
     start.mkdir(exist_ok=True)
     return subprocess.run(["bash", str(script)], capture_output=True, text=True, cwd=start,
-                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "PYTHON": sys.executable})
+                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "OP_ID": "351", "PYTHON": sys.executable})
 
 
 def test_the_operators_programs_start_outside_the_persons_folder(tmp_path):
@@ -299,3 +383,119 @@ def test_the_operator_gets_a_keychain_that_refuses_at_once(tmp_path, there):
     r = helper(tmp_path, f"OP_HOME={tmp_path}/home\n" + step.replace("/Library/Keychains/System.keychain", str(system)))
     assert r.returncode == 0, r.stderr
     assert (folder / "login.keychain-db").read_text() == ("own" if there == "a keychain" else "system")
+
+
+# --- what the Operator can open ---
+
+@pytest.mark.parametrize("answer, code", [("yes", 0), ("no", 1)])
+def test_an_answer_is_taken(tmp_path, answer, code):
+    r = helper(tmp_path, f'fail() {{ echo "$*" >&2; exit 9; }}\nas_operator() {{ echo {answer}; }}\n'
+                         'if can as_operator -r /x; then exit 0; else exit 1; fi')
+    assert r.returncode == code, r.stderr
+
+
+@pytest.mark.parametrize("says", ["return 1", "return 137", "kill -9 $BASHPID", "echo no; return 1", "true", "echo; echo no", "echo nothing"])
+def test_no_answer_is_not_taken_for_a_no(tmp_path, says):
+    """The Operator can kill the program that asks for it."""
+    r = helper(tmp_path, f'fail() {{ echo "$*" >&2; exit 9; }}\nas_operator() {{ ( {says.replace("return", "exit")} ); }}\n'
+                         'if can as_operator -r /x; then exit 0; else exit 1; fi')
+    assert r.returncode == 9 and "/x" in r.stderr
+
+
+def test_the_question_is_about_the_file(tmp_path):
+    (tmp_path / "f").write_text("")
+    for path, code in ((tmp_path / "f", 0), (tmp_path / "gone", 1)):
+        r = helper(tmp_path, f'fail() {{ echo "$*" >&2; exit 9; }}\nif can as_operator -r {path}; then exit 0; else exit 1; fi')
+        assert r.returncode == code, r.stderr
+
+
+def test_nothing_is_taken_as_closed_from_a_bare_exit_status():
+    assert not [line for line in code() if re.search(r"as_(operator|member) /bin/test\b", line)]
+
+
+ENV = block("close_owners_files() {", "\n}\n") + "\n}\n"
+
+
+@pytest.mark.parametrize("before", [None, "KEY=1\n"])
+def test_the_env_file_is_there_and_closed(tmp_path, before):
+    """One that is made later, by an editor, would be open to every user of the computer."""
+    (tmp_path / "workflows").mkdir()
+    if before is not None:
+        (tmp_path / ".env").write_text(before)
+        (tmp_path / ".env").chmod(0o644)
+    r = subprocess.run(["bash", "-c", f'set -eu; umask 022\nas_owner() {{ "$@"; }}\n{ENV}\nclose_owners_files "$1"', "sh", str(tmp_path)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / ".env").read_text() == (before or "") and (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "data").stat().st_mode & 0o777 == 0o700
+    assert 'closed "$REPO/.env"\n' in SCRIPT.read_text() and "if [ -e \"$REPO/.env\" ]" not in SCRIPT.read_text()
+
+
+# --- folders that only root may change ---
+
+def root_only(tmp_path: Path, mode: str = "0 755", acl: str = "") -> subprocess.CompletedProcess:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    return subprocess.run(["bash", "-c", 'set -eu\nfail() { echo "$*" >&2; exit 9; }\nstat() { echo "$MODE"; }\n'
+                           'ls() { echo "drwxr-xr-x+ 3 root wheel 96 folder"; [ -z "$ACL" ] || echo "$ACL"; }\n'
+                           + block("root_only() {", "\n}\n") + '\n}\nroot_only "$1"', "sh", str(folder)],
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "MODE": mode, "ACL": acl})
+
+
+@pytest.mark.parametrize("mode, acl, fine", [
+    ("0 755", "", True), ("0 700", "", True), ("0 1755", "", True), ("501 755", "", False), ("0 775", "", False), ("0 757", "", False),
+    ("0 755", " 0: group:everyone deny delete", True), ("0 755", " 0: user:x allow list,search,readattr", True),
+    ("0 755", " 0: user:harness-operator allow add_file", False), ("0 755", " 0: group:everyone inherited allow list,delete_child", False),
+    ("0 755", " 0: group:everyone deny delete\n 1: user:x allow writesecurity", False),
+])
+def test_a_folder_that_others_can_change_is_refused_also_by_its_acl(tmp_path, mode, acl, fine):
+    r = root_only(tmp_path, mode, acl)
+    assert (r.returncode == 0) is fine, r.stderr
+
+
+# --- the given Python ---
+
+def python_check(tmp_path: Path, python: Path, writable: str) -> subprocess.CompletedProcess:
+    """`writable`: the one path that the Operator is said to be able to write."""
+    body = (block("folders_above() {", "\n}\n") + "\n}\n" + block("check_python() {", "\n}\n") + "\n}\n")
+    return subprocess.run(["bash", "-c", 'set -euo pipefail\nfail() { echo "$*" >&2; exit 9; }\nOP_USER=op\n'
+                           'as_operator() { "$@"; }\ncan_change() { [ "$1" = "$WRITABLE" ]; }\nopen_below() { case "$WRITABLE" in "$1"/*) echo "$WRITABLE" ;; esac; }\n'
+                           + body + '\nPYTHON="$1"\ncheck_python', "sh", str(python)],
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "WRITABLE": writable})
+
+
+def test_every_part_of_the_given_python_must_be_closed_to_the_operator(tmp_path):
+    python = tmp_path / "given" / "python3"
+    python.parent.mkdir()
+    step = tmp_path / "between" / "link"
+    step.parent.mkdir()
+    step.symlink_to(sys.executable)
+    python.symlink_to("../between/link")
+    r = python_check(tmp_path, python, "/nothing")
+    assert r.returncode == 0, r.stderr
+    real, base = Path(sys.executable).resolve(), Path(sys.base_prefix)
+    stdlib = Path(os.__file__).parent
+    for part in (python.parent, tmp_path, step.parent, real, real.parent, Path("/"), base, stdlib, stdlib / "os.py", stdlib.parent):
+        r = python_check(tmp_path, python, str(part))
+        assert r.returncode == 9 and str(part) in r.stderr, part
+
+
+# --- disk images in the Operator's folders ---
+
+def test_mounts_in_its_folders_or_made_by_it_are_found(tmp_path):
+    lines = ["/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
+             f"/dev/disk5s1 on {HOME}/m (hfs, local, nodev, nosuid)",
+             f"/dev/disk6s1 on {HOME}/a on b (x) (hfs, local)",
+             f"/dev/disk7s1 on {HOME}-other/m (hfs, local)",
+             "/dev/disk8s1 on /Volumes/Theirs (apfs, local, nobrowse, mounted by harness-operator)",
+             "/dev/disk9s1 on /Volumes/Mine (apfs, local, mounted by someone)",
+             "/dev/disk9s2 on /Volumes/x mounted by harness-operator) (apfs, local, mounted by someone)"]
+    r = subprocess.run(["bash", "-c", f"set -euo pipefail\nOP_USER=harness-operator OP_HOME={HOME} OP_FILES=/b/o REPOS=/b/r CX_LIB=/b/c\n"
+                        'mount() { printf "%s\\n" "$LINES_"; }\n' + block("mounts_of_operator() {", "\n}\n") + "\n}\nmounts_of_operator"],
+                       capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "LINES_": "\n".join(lines)})
+    assert r.stdout.splitlines() == [f"{HOME}/m", f"{HOME}/a on b (x)", "/Volumes/Theirs"], r.stderr
+
+
+def test_an_uninstall_unmounts_before_it_removes():
+    text = block("uninstall() {", "\n}\n")
+    assert text.index("stop_operator") < text.index("unmount_operator") < text.index("remove_folder")

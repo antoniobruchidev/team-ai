@@ -44,9 +44,8 @@ def of_the_operator() -> list[str]:
 
 
 async def app_server(settings) -> asyncio.subprocess.Process:
-    codex = f"{files.OPERATOR_HOME}/.local/bin/codex"
     return await asyncio.create_subprocess_exec(
-        *settings.operator_sudo, "-u", OP, "--", codex, "app-server", "--listen",
+        *files.start_as(settings, OP, "codex", None), "app-server", "--listen",
         f"ws://127.0.0.1:{server_proc.free_port()}", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, cwd="/", start_new_session=True)
 
@@ -167,8 +166,96 @@ async def test_a_claude_session_runs_in_the_pane_and_ends_with_it(settings):
             await files.sudo_kill(settings, OP, pid)
 
 
+TOOL = f"{files.OPERATOR_HOME}/.local/bin/opencode"  # a place in the Operator's home that this Mac does not use yet
+
+
+@pytest.fixture
+def tool(settings):
+    """Puts a program of ours where the launcher starts OpenCode: the test script's helper writes it as the Operator."""
+    def put(text: str) -> list[str]:
+        subprocess.run(["/opt/teamai/put-tool"], input="#!/usr/bin/perl\n$| = 1;\n" + text, text=True, check=True)
+        return files.start_as(settings, OP, "opencode", None)
+    return put
+
+
+def test_arguments_folder_output_and_exit_status_pass_the_launcher(tool, tmp_path):
+    argv = tool('use Cwd; print getcwd(), "\\n"; print "<$_>\\n" for @ARGV; print STDIN->getline; umask(umask); '
+                'printf "%o\\n", umask; print STDERR "error\\n"; exit 7;')
+    odd = ["", "a b", "--", "-u", "root", "$(id)", "*", "é", "a\nb"]
+    r = subprocess.run([*argv, *odd], input="typed\n", capture_output=True, text=True, cwd="/usr/share", umask=0o007)
+    assert r.returncode == 7 and "error" in r.stderr, r
+    assert r.stdout == "/usr/share\n" + "".join(f"<{a}>\n" for a in odd) + "typed\n27\n"
+
+
+def test_only_the_named_variables_reach_the_program(settings, tool):
+    tool('print "$_=$ENV{$_}\\n" for sort keys %ENV;')
+    planted = {"OPENCODE_PASSWORD": "kept", "HARNESS_OPERATOR_TOKEN": "not this program's", "BASH_ENV": "/tmp/x", "ENV": "/tmp/x",
+               "SHELLOPTS": "xtrace", "PS4": "x", "BASH_FUNC_exec%%": "() { id; }", "DYLD_INSERT_LIBRARIES": "/tmp/x", "PERL5OPT": "-w",
+               "SSH_AUTH_SOCK": "/tmp/agent", "IFS": "x", "LD_PRELOAD": "/tmp/x"}
+    for preserve in (["OPENCODE_PASSWORD", "HARNESS_OPERATOR_TOKEN"], None):
+        r = subprocess.run(files.start_as(settings, OP, "opencode", None, preserve), capture_output=True, text=True,
+                           env={**os.environ, **planted}, stdin=subprocess.DEVNULL)
+        assert r.returncode == 0, r.stderr
+        got = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+        print(got)
+        assert not {k for k in planted if k in got} - {"OPENCODE_PASSWORD"}
+        assert got["HOME"] == files.OPERATOR_HOME and got["USER"] == OP
+
+
+async def test_the_terminal_has_its_size_its_keys_and_its_end(settings, tool):
+    argv = tool("""$SIG{WINCH} = sub { print "size ", `stty size </dev/tty`; }; $SIG{HUP} = sub { exit 0 };
+$SIG{INT} = sub { print "interrupted\\n"; }; print "ready ", -t STDIN ? "tty" : "none", " ", `tty`;
+while (1) { my $l = <STDIN>; print "got $l" if defined $l; select(undef, undef, undef, 0.05); }""")
+    pane = Launcher().spawn(SpawnSpec(slug="mac-test", cwd="/", env={**os.environ, "TERM": "xterm"}, argv=argv, umask=0o007))
+    seen = b""
+
+    async def until(text: bytes):
+        nonlocal seen
+        async with asyncio.timeout(20):
+            while text not in seen:
+                chunk = await pane.read()
+                assert chunk, seen
+                seen += chunk
+
+    try:
+        await until(b"ready tty /dev/tty")
+        pids = server_proc.user_pids(pane.pid, OP)
+        assert len(pids) == 1
+        pane.resize(91, 37)
+        await until(b"size 37 91")
+        pane.write(b"typed\n")
+        await until(b"got typed")
+        pane.write(b"\x03")
+        await until(b"interrupted")
+        await pane.terminate(10, hang_up=True)
+        assert not pane.alive() and macproc.info(pids[0]) is None
+    finally:
+        for pid in server_proc.user_pids(pane.pid, OP):
+            await files.sudo_kill(settings, OP, pid)
+
+
+async def test_a_program_that_ignores_the_hang_up_is_killed(settings, tool):
+    argv = tool('$SIG{HUP} = $SIG{TERM} = $SIG{INT} = "IGNORE"; print "ready\\n"; sleep 1 while 1;')
+    pane = Launcher().spawn(SpawnSpec(slug="mac-test", cwd="/", env={**os.environ, "TERM": "xterm"}, argv=argv, umask=0o007))
+    async with asyncio.timeout(20):
+        while b"ready" not in await pane.read():
+            pass
+    pids = server_proc.user_pids(pane.pid, OP)
+
+    async def kill():
+        for pid in pids:
+            await files.sudo_kill(settings, OP, pid)
+
+    await pane.terminate(1, kill=kill, hang_up=True)
+    assert len(pids) == 1 and not pane.alive() and macproc.info(pids[0]) is None
+
+
 def test_the_owner_may_run_nothing_else_as_the_operator_or_as_root():
     for argv in (["-u", OP, "/bin/sh", "-c", "true"], ["-u", OP, "/usr/bin/id"], ["/usr/bin/id"],
+                 ["-u", OP, f"{files.OPERATOR_HOME}/.local/bin/claude", "--version"], ["-u", OP, "/usr/bin/git-upload-pack", "/"],
+                 ["--preserve-env=NOT_IN_THE_RULE", files.RUN_AS_OPERATOR, "claude", "--version"],
+                 ["NOT_IN_THE_RULE=1", files.RUN_AS_OPERATOR, "claude", "--version"], ["-u", OP, files.RUN_AS_OPERATOR, "claude", "--version"],
+                 [files.RUN_AS_OPERATOR, "sh", "-c", "true"], [files.RUN_AS_OPERATOR, "--inside", "claude", "--version"],
                  ["-u", OP, "--preserve-env=NOT_IN_THE_RULE", "/bin/kill", "-l"], ["-u", OP, "NOT_IN_THE_RULE=1", "/bin/kill", "-l"]):
         r = subprocess.run(["sudo", "-n", *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            env={**os.environ, "NOT_IN_THE_RULE": "1"})

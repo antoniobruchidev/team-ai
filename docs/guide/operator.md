@@ -126,7 +126,7 @@ scripts/setup-operator-user-macos.sh --print-sudoers     # changes nothing, need
 
 It takes the options above, except `--podman`: service nodes need Linux. The user is hidden and has no password. TeamAI itself, and that Python, must be in a folder that every user can open, such as `/opt/teamai`, not in your home folder. The folders are under `/private/var/lib` (the script prints the lines for `.env`), and `kill` is `/bin/kill`.
 
-To remove the user, its group, its sudo rule and its folders:
+To remove the user, its group, its sudo rule and its folders (the script first unmounts disk images that the Operator opened):
 
 ```bash
 sudo scripts/setup-operator-user-macos.sh --uninstall
@@ -134,7 +134,18 @@ sudo scripts/setup-operator-user-macos.sh --uninstall
 
 It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
 
-**Not safe yet on a Mac.** Started from your desktop session (a terminal, or a login item), the Operator's programs are in that session with you. They can read and change your clipboard, take pictures of the screen, and open apps and files in your session. An app they open may run as you, so do not count on the separate user to protect your private files there until this is closed. The setup refuses to go on while your keychain's file is open to the Operator.
+The sudo rule there is another: you may run one program of the system administrator's, `/private/var/lib/harness/bin/run-as-operator`, which starts `claude`, `codex`, `opencode` or `git-upload-pack` as the Operator and nothing else, and `/bin/kill` as the Operator. A program started from your desktop session belongs to that session, also when it runs as another user: it could read your clipboard and your screen, and open apps that run as you. So `run-as-operator` starts the Operator's programs in a session of their own, without a desktop, and starts nothing when macOS does not open one. Always use it, also to sign in:
+
+```bash
+sudo /private/var/lib/harness/bin/run-as-operator claude                       # then /login, once
+sudo /private/var/lib/harness/bin/run-as-operator codex login --device-auth
+```
+
+Do not start them with `sudo -u harness-operator` from your desktop: that goes around it. For the same reason, leave `HARNESS_OPERATOR_CLAUDE`, `HARNESS_OPERATOR_CODEX` and `HARNESS_OPERATOR_OPENCODE` unset on a Mac.
+
+To clone one of the Operator's repos, use the command that the script prints at its end.
+
+What is weaker there than on Linux: the Operator has no browser and no clipboard, so you open a sign-in page yourself, and pasting a picture works only through TeamAI. macOS puts the user in a few groups that every account is in. The Operator's jobs in `cron` and in its own session go on after Stop, as `cron` jobs do on Linux. The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
 
 ### The Operator's own repos
 

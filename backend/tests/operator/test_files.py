@@ -2,6 +2,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,6 +126,27 @@ def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
     s = Settings(tokens_dir=tmp_path, operator_os_user="harness-operator", operator_claude=Path("/x/claude"))
     assert files.argv(s, Path("m.json"), Path("s.json"), "p", None)[:7] == \
         ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
+
+
+def test_on_a_mac_the_operator_is_started_by_the_launcher_of_its_own_session(monkeypatch):
+    """`sudo -u` would start it in the owner's desktop session, where what it opens runs as the owner."""
+    monkeypatch.setattr(files, "_MAC", True)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    s = Settings(operator_os_user="harness-operator")
+    run = "/private/var/lib/harness/bin/run-as-operator"
+    assert files.command(s) == ["sudo", "-n", "-H", "--", run, "claude"]
+    assert files.start_as(s, "harness-operator", "codex", None, ["A", "B"]) == \
+        ["sudo", "-n", "-H", "--preserve-env=A,B", "--", run, "codex"]
+    with pytest.raises(RuntimeError, match="harness-operator"):  # the launcher knows no other
+        files.start_as(s, "somebody", "codex", None)
+
+
+def test_elsewhere_it_is_started_as_its_user(monkeypatch):
+    monkeypatch.setattr(files, "_MAC", False)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    s = Settings(operator_os_user="somebody")
+    assert files.start_as(s, "somebody", "codex", None, ["A"]) == \
+        ["sudo", "-n", "-H", "--preserve-env=A", "-u", "somebody", "--", "/home/of/it/.local/bin/codex"]
 
 
 def test_command_without_an_os_user_never_runs_the_owners_claude():
