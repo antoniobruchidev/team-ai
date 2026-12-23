@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -333,13 +334,16 @@ async def test_a_network_run_cannot_undo_its_own_block(make_sandbox):
     sb = await make_sandbox()
     if not sb.network:
         pytest.skip(sb.network_reason)
-    for cmd in ("import os; os.system('nft flush ruleset 2>/dev/null')",
-                "import subprocess; subprocess.run(['unshare','-Ur','nft','flush','ruleset'])"):
-        code = (cmd + "\n" + f"import socket\n"
+    nft = shutil.which("nft", path="/usr/sbin:/sbin:/usr/bin:/bin")  # PATH in the sandbox may lack sbin
+    assert nft
+    for argv in ([nft, "flush", "ruleset"], ["/usr/bin/unshare", "-Ur", nft, "flush", "ruleset"]):
+        code = (f"import socket, subprocess\ndone = subprocess.run({argv!r}, capture_output=True, text=True)\n"
+                "print('exit', done.returncode, done.stderr)\n"
                 "try: socket.create_connection(('10.255.255.1', 80), 2); print('REACHED')\n"
                 "except OSError: print('blocked')\n")
         spawned, out, err = await _run(sb, code, network=True)
-        assert "REACHED" not in out, (cmd, out, err)
+        assert "blocked" in out and "REACHED" not in out, (argv, out, err)
+        assert "exit 0" not in out and "ermi" in out, (argv, out, err)  # it ran, and was refused
 
 
 async def test_storage_full(make_sandbox, tmp_path, monkeypatch):
