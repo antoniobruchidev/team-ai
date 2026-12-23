@@ -568,6 +568,8 @@ def _put_folder_back(sys: System, folder: _Folder) -> None:
     if not folder.replaced.exists():
         if folder.work.exists():  # a copy cut short
             _do(sys, folder, "delete")
+        if not folder.present and not folder.path.exists():
+            return  # as it was; the folder above it may not be there either
         _do(sys, folder, "make")
         if folder.present:
             _do(sys, folder, "copy")

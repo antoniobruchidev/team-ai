@@ -1,5 +1,6 @@
 """An upgrade, going back and recovering, with real folders under tmp_path. The commands that handle
 files run for real there, without their sudo; systemd and TeamAI are made up."""
+import dataclasses
 import hashlib
 import json
 import os
@@ -267,6 +268,16 @@ def test_folders_that_are_links_or_missing(ready, tmp_path):
     assert not any("sudo" in call for call in box.calls)  # there are no Operator files
     assert ready.data.is_symlink() and tree(disk / "teamai") == before
     assert not ready.tickets.exists() and [p.name for p in disk.iterdir()] == ["teamai"]
+
+
+def test_going_back_without_a_ticket_ever_written(ready):
+    """Then not even the folder above the tickets is there."""
+    ready = dataclasses.replace(ready, tickets=ready.tickets.parent / "none/tickets")
+    before = stored(ready)
+    with pytest.raises(StepFailed, match=f"TeamAI {OLD} runs again"):
+        run_upgrade(ready, Box(ready, broken=(NEW,)))
+    assert_old(ready, before)
+    assert not ready.tickets.parent.exists()
 
 
 def test_a_link_to_a_disk_that_is_away_stops_it(ready):

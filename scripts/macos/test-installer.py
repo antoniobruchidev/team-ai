@@ -27,7 +27,8 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vm_test_driver import (ALLOW, DELETE, GONE, KEEP, PLAIN, RUNS, STAND_IN, UPGRADE, YES_TO_SUDO, Answer,  # noqa: E402
+import vm_test_driver  # noqa: E402
+from vm_test_driver import (ALLOW, DELETE, GONE, KEEP, RUNS, STAND_IN, UPGRADE, YES_TO_SUDO, Answer,  # noqa: E402
                             Finished, Stop, Unexpected, use_terminal)
 
 SOURCE, HOME = Path(__file__).resolve().parents[2], Path.home()
@@ -165,6 +166,10 @@ def give_git_back() -> None:
 
 
 # --- the terminal ---
+
+# Nobody is there to see it; then the link is shown.
+PLAIN = [*vm_test_driver.PLAIN, Answer(r"Did TeamAI open in your browser\? \[Y/n\] ?$", "n", limit=1)]
+
 
 def terminal(name: str, command: str, answers: list[Answer], stop: Stop | None = None) -> Finished:
     """What a person sees who types the command in the Terminal app: a login zsh with nothing set beforehand."""

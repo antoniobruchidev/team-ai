@@ -21,6 +21,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
+- An upgrade that does not work goes back to the old version also when no Operator ever wrote a ticket. Before, it stopped half way.
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
 - TeamAI runs on Python 3.11 again, so also on Debian 12.
 - Code nodes with network work on Debian 12, and TeamAI notices when names cannot be looked up in the sandbox.
