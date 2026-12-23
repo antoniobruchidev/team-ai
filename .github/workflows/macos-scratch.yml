@@ -1,0 +1,28 @@
+name: Mac scratch
+on:
+  push:
+    paths: ['scripts/macos/scratch-*']
+    branches: [feat/macos-operator]
+permissions:
+  contents: read
+jobs:
+  operator:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: A Python of our own, as the installer will bring it
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sudo mkdir -p /opt/teamai/python && sudo chown "$USER" /opt/teamai /opt/teamai/python
+          export UV_PYTHON_INSTALL_DIR=/opt/teamai/python
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          echo "MAC_PYTHON=$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)" >> "$GITHUB_ENV"
+      - name: Try
+        run: scripts/macos/scratch-desktop.sh "$MAC_PYTHON"
