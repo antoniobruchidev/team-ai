@@ -235,6 +235,9 @@ def _install(sys: System, paths: Paths) -> None:
         raise _Problem("uv did not put transcribe in ~/.local/bin. What it said is above.")
     sys.say("Now transcribe asks for the device, your language and the model, downloads the model and tests it. It "
             "then runs in the background.\n"
+            "The download is about 3 GB for a graphics card, or about 500 MB for the small model. It can take half an "
+            "hour or more, and for long stretches nothing on the screen may move: leave it alone then. If you have to "
+            "stop it, Ctrl-C is safe: run the same command again later, and it goes on with what is there.\n"
             + ("Do not press Enter for the device: type cpu at the first question, unless you downloaded the file for "
                "AMD graphics." if amd else "Enter takes what it suggests."))
     # It waits up to a minute for its service. It ends well also when the model is still loading then,

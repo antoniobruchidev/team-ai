@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .cli import Ctx
 
 SITE = "https://antoniobruchi.dev"
+EXAMPLE = "example-loop"  # the workflow that the installer ends at
 PASSWORD, PAIRING, NOT_WANTED = "password", "pairing", "no-phone"  # the first two are in state.skipped
 HANDOFF = "HARNESS_SHELL_HANDOFF"
 CODE_S, POLL_S = 600.0, 2.0  # a pair code lasts 10 minutes
@@ -218,14 +219,14 @@ def _columns(sys: System) -> int:
 
 # --- the browser ---
 
-def open_signed_in(ctx: "Ctx") -> None:
+def open_signed_in(ctx: "Ctx", workflow: str = "") -> None:
     """Opens TeamAI in the browser, signed in, or shows the link where there is no desktop."""
     sys = ctx.sys
     _check_running(sys)
     service.hide_tokens(sys, ctx.paths)
     backend = ctx.paths.app / "backend"
-    made = sys.run([str(backend / ".venv/bin/python"), "-m", "app.tokens", "url", "--port", str(service.PORT)],
-                   private=True)
+    made = sys.run([str(backend / ".venv/bin/python"), "-m", "app.tokens", "url", "--base",
+                    f"http://127.0.0.1:{service.PORT}", *(["--workflow", workflow] if workflow else [])], private=True)
     link = made.out.strip()
     if made.code or not link:
         raise StepFailed("The sign-in link could not be made. To see why, look at: journalctl --user -u teamai")
@@ -318,6 +319,9 @@ def finish(ctx: "Ctx") -> None:
                                          (PAIRING, "a paired phone")) if name not in skipped]
         lines.append(f"On your phone: {env_get(paths.app / '.env', 'HARNESS_PUBLIC_URL')}"
                      + (f", with {', '.join(works)}" if works else ""))
+    if state.restart_needed:
+        lines += ["", "TeamAI still runs with its old settings, because its restart was put off. To restart it, run "
+                  "`teamai setup` and choose: Nothing else"]
     if skipped:
         lines += ["", "Not set up, or not working:"]
         lines += [f"  - {text}" for name, text in left_out.items() if name in skipped]
@@ -336,8 +340,16 @@ def finish(ctx: "Ctx") -> None:
     state.finished = True  # all is set up: what the browser does changes nothing
     state.save()
     try:
-        open_signed_in(ctx)
+        open_signed_in(ctx, _example(paths))
     except KeyboardInterrupt:
         sys.say("\nNo longer waiting for the browser.")
     except StepFailed as problem:
         sys.say(str(problem))
+
+
+def _example(paths: Paths) -> str:
+    """Nothing when the person has deleted it."""
+    try:
+        return EXAMPLE if any(flow["slug"] == EXAMPLE for flow in service.owner_api(paths, "GET", "/api/workflows")) else ""
+    except (StepFailed, KeyError, TypeError):
+        return ""

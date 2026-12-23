@@ -419,7 +419,7 @@ def test_a_broken_sandbox_shows_why_and_asks(paths, teamai, sandbox, reason):
     with_token(paths, teamai)
     teamai.sandbox = sandbox
     state = State.load(paths)
-    with pytest.raises(StepFailed):
+    with pytest.raises(StepFailed, match="(?s)Restart the computer.*setup-and-run.md"):
         service.check_sandbox(FakeSystem([""]), paths, state)
     assert state.skipped == []
     system = FakeSystem(["y", "y"])

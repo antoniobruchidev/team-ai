@@ -107,8 +107,8 @@ def upgrade(ctx: "Ctx", to: str) -> None:
         sys.say(f"TeamAI {old} is already installed, so there is nothing to upgrade.")
         return
     if _numbers(to) < _numbers(old):
-        raise StepFailed(f"TeamAI {old} is installed, and the installer does not go back to an older version, "
-                         f"{to}. Nothing was changed.")
+        raise SaysWhatNext(f"TeamAI {old} is installed, and the installer does not go back to an older version, "
+                           f"{to}. Nothing was changed.")
     if not ctx.state.version:
         _replace(ctx, old, to)
         return

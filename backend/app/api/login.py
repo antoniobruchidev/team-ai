@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from app.api.devices import PAIRED_NAME
 from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE, SIGN_IN_MAX_AGE, device_gated, see_device
+from app.engine.graph import slugify
 
 router = APIRouter()
 
@@ -33,13 +34,15 @@ def hide_url_tokens() -> None:
 
 
 @router.get("/login", include_in_schema=False)
-async def login(request: Request, token: str = "", pair: str = "") -> RedirectResponse:
+async def login(request: Request, token: str = "", pair: str = "", workflow: str = "") -> RedirectResponse:
     """Sets the owner cookie. A valid one-time `pair` code (Connect phone) also allows the device
-    signing in from another machine; a used or expired one leaves it to wait for Allow."""
+    signing in from another machine; a used or expired one leaves it to wait for Allow. `workflow`
+    is the slug to open."""
     principal = request.app.state.tokens.resolve(token)
     if principal is None or principal.kind != "owner":
         raise HTTPException(status_code=403, detail="bad token")
-    response = RedirectResponse("/", status_code=303)
+    response = RedirectResponse(f"/?workflow={workflow}" if workflow and workflow == slugify(workflow) else "/",
+                                status_code=303)
     response.set_cookie(OWNER_COOKIE, token, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax", path="/")
     if pair and device_gated(request) and request.app.state.pair_codes.redeem(pair):
         device, _ = see_device(request, quiet=True)

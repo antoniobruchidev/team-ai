@@ -24,6 +24,7 @@ from .state import Paths, State, write_private
 from .system import Result, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
+GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/setup-and-run.md"
 PROBLEMS = "https://github.com/antoniobruchidev/team-ai/issues"
 PORT = 7440
 SANDBOX = "sandbox"  # in state.skipped: the person went on without a sandbox that fully works
@@ -428,7 +429,8 @@ def check_sandbox(sys: System, paths: Paths, state: State) -> None:
         return
     sys.say(f"TeamAI runs, but its sandbox does not fully work: {problem}")
     if not sys.yes("Go on without it?", default=False):
-        raise StepFailed("The installer stopped, so that you can repair the sandbox first.")
+        raise StepFailed("The installer stopped, so that you can repair the sandbox first. Restart the computer: that "
+                         f"is often enough. If it is not, {GUIDE} explains the reason above, under Sandbox.")
     state.skipped.append(SANDBOX)
 
 

@@ -16,7 +16,7 @@ from .fakes import ServiceSystem
 ADDRESS = "https://box.example.ts.net"
 SECRET, CODE = "f" * 64, "one-time-code"
 PAIR = f"{ADDRESS}/login?token={SECRET}&pair={CODE}"
-LINK = "http://localhost:7440/login?token=owner-token-1"
+LINK = "http://127.0.0.1:7440/login?token=owner-token-1"
 BLOCKS = "█▀▄"
 
 
@@ -34,7 +34,8 @@ class Computer(ServiceSystem):
             modes = (made.stat().st_mode & 0o777 for made in (file, file.parent))
             self.opened.append((file, file.read_text(), *modes))
         if argv[1:4] == ["-m", "app.tokens", "url"] and done == Result(0, "", ""):
-            return Result(0, LINK + "\n", "")
+            assert argv[4:6] == ["--base", "http://127.0.0.1:7440"]  # where the service listens
+            return Result(0, LINK + "".join(f"&workflow={name}" for name in argv[7:]) + "\n", "")
         return done
 
 
@@ -334,6 +335,21 @@ def test_the_summary_says_what_of_the_sandbox_does_not_work(ctx, teamai, sandbox
     assert State.load(c.paths).skipped == (["sandbox"] if said else [])
 
 
+@pytest.mark.parametrize("slugs, opens", [(["mine", "example-loop"], True), (["mine"], False)])
+def test_the_install_ends_at_the_example(ctx, teamai, slugs, opens):
+    teamai.answers["/api/workflows"] = [{"slug": slug, "name": slug, "run": None, "operator": False} for slug in slugs]
+    c = ctx(Computer(), phone="no")
+    phone.finish(c)
+    assert (f"{LINK}&workflow=example-loop\n" in shown(c)) == opens and LINK in shown(c)
+
+
+@pytest.mark.parametrize("needed", [True, False])
+def test_the_summary_says_that_a_restart_was_put_off(ctx, needed):
+    c = ctx(Computer(), phone="no", restart_needed=needed)
+    phone.finish(c)
+    assert ("still runs with its old settings" in shown(c)) == needed
+
+
 def test_the_summary_names_what_was_skipped(ctx, teamai):
     teamai.sandbox.update(available=False, reason="no bwrap")
     c = ctx(Computer(), agents=["codex"],
@@ -356,7 +372,7 @@ def test_the_summary_without_a_phone(ctx, recorded):
 def test_the_install_is_finished_before_the_browser_opens(ctx, paths, phone_steps, monkeypatch, failure):
     recorded = []
 
-    def stop(c):
+    def stop(c, workflow):
         recorded.append(State.load(paths).finished)
         raise failure
     monkeypatch.setattr(phone, "open_signed_in", stop)

@@ -190,7 +190,7 @@ def _uses_phone(ctx: Ctx) -> bool:
 
 def _setup(ctx: Ctx) -> int:
     if not ctx.state.version:
-        raise StepFailed(f"TeamAI is not fully installed yet. To go on, run: {COMMAND}")
+        raise SaysWhatNext(f"TeamAI is not fully installed yet. To go on, run: {COMMAND}")
     steps = {step.name: step for step in STEPS if step.name in SETUP}
     if not steps:
         ctx.sys.say("There is nothing to set up in this version.")
@@ -264,13 +264,12 @@ def main(argv: list[str], sys: System | None = None, paths: Paths | None = None)
             hold_lock(Path.home())
         interrupted = paths.journal.exists()
         if interrupted and command.locks and argv[0] not in ("recover", "finish-upgrade"):
-            raise StepFailed("An upgrade was interrupted, and has to be put right first."
-                             + ("" if argv[0] == "install" else f" To do it, run:\n  {COMMAND}"))
+            raise SaysWhatNext(f"An upgrade was interrupted, and has to be put right first. To do it, run:\n  {COMMAND}")
         state = State.load(paths)
         # `recover` may find the record's folder on its way back.
         if not interrupted and not state.path.exists() and (argv[0] != "install" or paths.config.exists()):
-            raise StepFailed("There is no TeamAI from this installer in your account. One that was set up by "
-                             "hand is left alone.")
+            raise SaysWhatNext("There is no TeamAI from this installer in your account. One that was set up by "
+                               "hand is left alone.")
         ctx = Ctx(sys, paths, state)
         if command.locks and argv[0] != "uninstall":
             uninstall.give_up(ctx)

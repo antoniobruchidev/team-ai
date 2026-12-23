@@ -39,7 +39,7 @@ It is `scripts/install.sh` in the TeamAI repository.
 2. **It installs the system packages** that are missing: git, curl, Python's venv, and the tools for the sandbox, with your account's own D-Bus where it has none.
 3. **It downloads TeamAI** into `/opt/teamai`, with the web pages already built, and checks their checksum. So you do not need Node. Then it installs the Python libraries, each with a fixed version and checksum.
 4. **It prepares the sandbox** that code in your workflows runs in, and lets your services start with the computer.
-5. **It starts TeamAI** in the background, as your systemd service `teamai`, on `127.0.0.1:7440`. If the sandbox does not work, it tells you why and asks whether to go on. Without it, code nodes do not run.
+5. **It starts TeamAI** in the background, as your systemd service `teamai`, on `127.0.0.1:7440`. If the sandbox does not work, it tells you why and asks whether to go on. Without it, code nodes do not run. If you say no, restart the computer and run the command again.
 6. **It adds the command** `teamai` in `/usr/local/bin`.
 7. **It connects your subscription** for the [Operator](operator.md).
 8. **It asks: "Will you use TeamAI from a phone?"** If you say no, steps 9 to 12 are left out.
@@ -96,7 +96,7 @@ With voice, you record a message on the phone and it reaches the Operator as tex
 - use one on another computer (you give its address and token);
 - install it here, with the tool `uv`, which it offers to install too.
 
-The model takes about 3 GB of disk with a graphics card, or about 500 MB for the small one that is suggested without one. Without a graphics card it works, more slowly and with more mistakes. With AMD graphics, you need a file that you download by hand, or you type `cpu`.
+The model takes about 3 GB of disk with a graphics card, or about 500 MB for the small one that is suggested without one. Without a graphics card it works, more slowly and with more mistakes. With AMD graphics, you need a file that you download by hand, or you type `cpu`. The download can take half an hour or more, and nothing may move for long stretches. Ctrl-C is safe: later it goes on with what is there.
 
 The installer sends a test recording of about a minute through the service. If it is slow, it warns you that long recordings may fail. A problem with voice never stops the install.
 

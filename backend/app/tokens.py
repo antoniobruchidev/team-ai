@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import quote
 
 from app.api.identity import Principal
 from app.config import Settings, get_settings
@@ -167,6 +168,7 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     url.add_argument("--port", type=int, default=None)
     url.add_argument("--remote", action="store_true", help="use the phone's remote token")
     url.add_argument("--base", default=None, help="replaces http://localhost:<port>")
+    url.add_argument("--workflow", default=None, help="the workflow that the owner's link opens")
     sub.add_parser("rotate-remote", help="replace the remote token; the old one stops working")
     args = parser.parse_args(argv)
     settings = settings or get_settings()
@@ -175,7 +177,7 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
         token = store.remote_token() if args.remote else store.owner_token()
         base = (args.base or f"http://localhost:{args.port or settings.port}").rstrip("/")
         if not args.remote:
-            print(f"{base}/login?token={token}")
+            print(f"{base}/login?token={token}" + (f"&workflow={quote(args.workflow)}" if args.workflow else ""))
             return
         # The phone's link carries a one-time pair code from the running backend, which allows the
         # phone with no Allow step (spec Part 4). Asked over loopback, as this machine.

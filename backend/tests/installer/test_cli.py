@@ -122,7 +122,7 @@ def test_the_whole_install(paths, teamai, system_root):
             if argv[-1] == "teamai" and argv[2] in ("start", "restart"):
                 record_at_start.append(State.load(paths).version)
             if "app.tokens" in argv:
-                return Result(0, "http://localhost:7440/login?token=x\n", "")
+                return Result(0, "http://127.0.0.1:7440/login?token=x\n", "")
             if argv[:2] == ["sudo", "install"]:
                 paths.command.write_text(service.command_text(paths))
             return super().run(argv, **kwargs)
@@ -289,9 +289,9 @@ def test_a_port_that_another_teamai_answers_on(paths, teamai, command):
 def test_open_shows_the_link_on_the_terminal_only(paths, teamai, locks):
     installed(paths)
     (paths.config / "owner_token").write_text(teamai.token)
-    link = f"http://localhost:7440/login?token={teamai.token}"
+    link = f"http://127.0.0.1:7440/login?token={teamai.token}"
     python = paths.app / "backend/.venv/bin/python"
-    system = ServiceSystem(running=True, results={f"{python} -m app.tokens url --port 7440": Result(0, link + "\n", "")})
+    system = ServiceSystem(running=True, results={f"{python} -m app.tokens url --base http://127.0.0.1:7440": Result(0, link + "\n", "")})
     assert cli.main(["open"], system, paths) == 0
     assert link in system.output.getvalue()
     assert teamai.token not in system.log.read_text() and locks == []
@@ -330,3 +330,17 @@ def test_another_installer_that_runs_stops_the_command(paths, steps, monkeypatch
     system = FakeSystem()
     assert cli.main(["install"], system, paths) == 1
     assert ran == [] and "already running" in system.output.getvalue() and not paths.config.exists()
+
+
+@pytest.mark.parametrize("state", ["not finished", "by hand", "interrupted"])
+def test_setup_does_not_name_two_ways_to_go_on(paths, state):
+    """`run the same command again: teamai setup` after a sentence that says to run another one."""
+    if state != "by hand":
+        State.load(paths).save()
+    if state == "interrupted":
+        paths.journal.parent.mkdir(parents=True, exist_ok=True)
+        paths.journal.write_text("{}")
+    system = FakeSystem()
+    assert cli.main(["setup"], system, paths) == 1
+    shown = system.output.getvalue()
+    assert "teamai setup" not in shown and (cli.COMMAND in shown) == (state != "by hand")

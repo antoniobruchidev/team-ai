@@ -2,7 +2,7 @@
 
 TeamAI is a ComfyUI-style canvas for agentic workflows: a FastAPI backend (port 7440) runs the graph and a Vite/React frontend (port 7441 in development) edits and observes it. This page covers installing it, running it, signing in, and running the tests.
 
-To only use TeamAI, run the one-command installer: see [Install TeamAI with one command](install.md). It takes the place of the prerequisites, the sandbox packages and permissions, the setup and the development servers on this page: TeamAI then runs in the background, and `teamai open` signs you in. It does not ask for provider keys (add them in Settings → Models), and it does not set up a checkout to change or test.
+To only use TeamAI, run the one-command installer: see [Install TeamAI with one command](install.md). It takes the place of the prerequisites, the sandbox packages and permissions, the setup and the development servers on this page. It installs the sandbox packages itself only on Ubuntu 24.04 or newer and Debian 12 or newer; on another Linux it names the missing ones, and you install them. TeamAI then runs in the background, and `teamai open` signs you in. It does not ask for provider keys (add them in Settings → Models), and it does not set up a checkout to change or test.
 
 ## Prerequisites
 
