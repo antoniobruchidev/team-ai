@@ -62,7 +62,7 @@ async def test_no_mount_lands_over_the_system_of_the_run(sb, tmp_path, monkeypat
         stop.clear()
         try:
             code, out, err = await _answer(await _start(sb, "print('the app ran')", mounts=mounts))
-            key = " ".join([str(code), *out.split(), err.strip()[:39]]).strip()
+            key = " ".join([str(code), *out.split(), err.strip()[:35]]).strip()
         except SandboxUnavailable:
             key = "refused"
         finally:

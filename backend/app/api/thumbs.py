@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -27,7 +28,7 @@ ICON_DEFAULT_BG = (70, 70, 78)
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
-def _cache_name(file: Path, st: os.stat_result, ident: str) -> tuple[str, str]:
+def _cache_name(st: os.stat_result, ident: str) -> tuple[str, str]:
     """(prefix shared by every version of this file, full name of the current version)."""
     prefix = hashlib.sha256(ident.encode()).hexdigest()[:32]
     return prefix, f"{prefix}-{st.st_mtime_ns}-{st.st_size}.jpg"
@@ -60,13 +61,13 @@ def icon(kind: str, label: str) -> Image.Image:
     return img
 
 
-def _image_thumb(file: Path) -> Image.Image:
+def _image_thumb(file: BinaryIO) -> Image.Image:
     with Image.open(file) as src:
         src.draft("RGB", (SIDE * 2, SIDE * 2))  # JPEG decodes at a fraction of the size
         return _shrink(src)
 
 
-async def _video_frame(file: Path) -> Image.Image | None:
+async def _video_frame(file: BinaryIO) -> Image.Image | None:
     """One frame as a thumbnail, or None (no ffmpeg, an unreadable clip, a timeout)."""
     exe = shutil.which("ffmpeg")
     if exe is None:
@@ -75,10 +76,11 @@ async def _video_frame(file: Path) -> Image.Image | None:
         # Seeking a second in skips a black first frame; a clip shorter than that gives nothing, so retry from 0.
         for seek in ("1", "0"):
             cmd = [exe, "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
-                   "-protocol_whitelist", "file", "-ss", seek, "-i", str(file), "-frames:v", "1",
+                   "-protocol_whitelist", "file", "-ss", seek, "-i", f"/dev/fd/{file.fileno()}", "-frames:v", "1",
                    "-vf", f"scale='min({SIDE},iw)':-2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
+            os.lseek(file.fileno(), 0, os.SEEK_SET)  # on macOS /dev/fd shares the place in the file
             proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                *cmd, pass_fds=[file.fileno()], stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), FFMPEG_TIMEOUT)
             except asyncio.TimeoutError:
@@ -107,15 +109,15 @@ def _write(cache: Path, prefix: str, name: str, img: Image.Image) -> Path:
     return target
 
 
-async def thumbnail(file: Path, kind: str, ident: str, cache: Path) -> Path:
-    """The cached JPEG for `file`, made when missing or when the file changed.
+async def thumbnail(file: BinaryIO, filename: str, kind: str, ident: str, cache: Path) -> Path:
+    """The cached JPEG for the open `file`, made when missing or when the file changed.
     `ident` names the file across versions (workflow, node and path)."""
-    st = file.stat()
-    prefix, name = _cache_name(file, st, ident)
+    st = os.fstat(file.fileno())
+    prefix, name = _cache_name(st, ident)
     target = cache / name
     if target.is_file():
         return target
-    ext = file.suffix.lower()
+    ext = os.path.splitext(filename)[1].lower()
     img: Image.Image | None = None
     if kind == "image" and ext != ".svg":
         try:

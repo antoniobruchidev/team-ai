@@ -4,10 +4,11 @@ import hashlib
 import os
 import re
 import stat
-import tempfile
 from pathlib import Path
 
 import httpx
+
+from app import nolinks
 
 HOSTED_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
 MAX_AGE_S = 86400
@@ -26,43 +27,31 @@ def _suffix(src: Path) -> str:
 
 def hosted_name(src: Path) -> str:
     suffix = _suffix(src)
-    return hashlib.sha256(src.read_bytes()).hexdigest() + suffix
+    with nolinks.open_file(src) as f:
+        return hashlib.sha256(f.read()).hexdigest() + suffix
 
 
 def host(src: Path, hosted: Path, base_url: str) -> str:
     """Copy src into hosted under its content name; return its public URL.
 
-    The source must be a regular file and not a symlink (a link could point
+    The source must be a regular file with no symlink on the way (a link could point
     at a file that should never be published); anything else raises ValueError.
     """
-    try:
-        mode = os.lstat(src).st_mode
-    except OSError as e:
-        raise ValueError(f"{src}: cannot host ({e.strerror})") from e
-    if not stat.S_ISREG(mode):
-        raise ValueError(f"{src}: not a regular file (symlinks are refused)")
     suffix = _suffix(src)
-    data = src.read_bytes()
-    name = hashlib.sha256(data).hexdigest() + suffix
-    dest = hosted / name
     try:
-        dmode = os.lstat(dest).st_mode
-    except FileNotFoundError:
-        dmode = None
-    if dmode is None:
-        fd, tmp = tempfile.mkstemp(dir=hosted, prefix=TMP_PREFIX)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, dest)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-    elif stat.S_ISREG(dmode):
-        os.utime(dest)
-    else:
-        raise ValueError(f"{dest}: hosted name is not a regular file")
+        with nolinks.open_file(src) as f:
+            data = f.read()
+    except OSError as e:
+        raise ValueError(f"{src}: cannot host ({e.strerror}; symlinks are refused)") from e
+    name = hashlib.sha256(data).hexdigest() + suffix
+    with nolinks.folder(hosted) as fd:
+        there = nolinks.look(name, fd)
+        if there is None:
+            nolinks.write_file(fd, name, data, TMP_PREFIX)
+        elif stat.S_ISREG(there.st_mode):
+            os.utime(name, dir_fd=fd, follow_symlinks=False)
+        else:
+            raise ValueError(f"{hosted / name}: hosted name is not a regular file")
     return base_url.rstrip("/") + "/" + name
 
 
@@ -71,20 +60,17 @@ def sweep(hosted: Path, now: float, max_age: float = MAX_AGE_S) -> list[str]:
     max_age; anything else in the folder is left alone. Never follows links."""
     deleted: list[str] = []
     try:
-        entries = list(os.scandir(hosted))
+        with nolinks.folder(hosted) as fd:
+            for name in os.listdir(fd):
+                if not (_HASH_NAME.fullmatch(name) or name.startswith(TMP_PREFIX)):
+                    continue
+                st = nolinks.look(name, fd)
+                if st is None or not stat.S_ISREG(st.st_mode) or now - st.st_mtime <= max_age:
+                    continue
+                nolinks.drop(name, fd)
+                deleted.append(name)
     except FileNotFoundError:
-        return deleted
-    for e in entries:
-        if not (_HASH_NAME.fullmatch(e.name) or e.name.startswith(TMP_PREFIX)):
-            continue
-        try:
-            st = e.stat(follow_symlinks=False)
-            if not stat.S_ISREG(st.st_mode) or now - st.st_mtime <= max_age:
-                continue
-            os.unlink(e.path)
-        except FileNotFoundError:
-            continue
-        deleted.append(e.name)
+        pass
     return sorted(deleted)
 
 
@@ -92,11 +78,12 @@ def unhost(hosted: Path, name: str) -> bool:
     """Delete hosted/<name> if name is a plain hosted name; False otherwise."""
     if ".." in name or not _NAME.fullmatch(name):
         return False
-    path = hosted / name
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return False
-        os.unlink(path)
+        with nolinks.folder(hosted) as fd:
+            st = nolinks.look(name, fd)
+            if st is None or not stat.S_ISREG(st.st_mode):
+                return False
+            os.unlink(name, dir_fd=fd)
     except FileNotFoundError:
         return False
     return True

@@ -59,12 +59,12 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         unapproved = f"{CODE_WAITS}: Storage node {sid} changed; propose it"
         try:
             cfg = registry.parse_config("storage", node.config)
-            texts = registry.get(node.type).code_texts(cfg)
+            path = os.path.realpath(cfg.path) if cfg.kind == "folder" else ""  # looked up once: judged and mounted
+            texts = registry.get(node.type).code_texts(cfg.model_copy(update={"path": path}) if path else cfg)
         except Exception:  # noqa: BLE001 - fails closed, as the runner does
             raise TestError(unapproved) from None
         if code_gate is None or not all(code_gate.is_approved(t) for t in texts):
             raise TestError(unapproved)
-        path = os.path.realpath(cfg.path) if cfg.kind == "folder" else ""
         if cfg.kind == "server":
             _require_copy(port, cfg, settings)
         # Read-only whatever the Storage node allows: a test never writes into real storage.

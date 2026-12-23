@@ -261,9 +261,10 @@ class _Media:
         try:
             wf, node, cfg = storage._find(self.conn, self.slug, node_id)
             root = storage._readable_root(self.conn, wf, node, cfg, self.slug, node_id)
-            file = storage._inside_file(root, path)
-            made = await thumbnail(file, storage.kind_of(file.name), f"{self.slug}\0{node_id}\0{file.relative_to(root)}",
-                                   self.state.settings.data_dir / "cache" / "thumbs")
+            file, rel = storage._inside_file(root, path)
+            with file:
+                made = await thumbnail(file, rel.name, storage.kind_of(rel.name), f"{self.slug}\0{node_id}\0{rel}",
+                                       self.state.settings.data_dir / "cache" / "thumbs")
             data = await asyncio.to_thread(made.read_bytes)
         except (HTTPException, OSError):
             return
@@ -278,8 +279,9 @@ class _Media:
         try:
             entry, data = await asyncio.to_thread(store.content, self.slug, file["id"])
             if entry["kind"] == "image":
-                made = await thumbnail(store.root / self.slug / file["id"], "image", f"{self.slug}\0handed\0{file['id']}",
-                                       self.state.settings.data_dir / "cache" / "thumbs")
+                with open(store.root / self.slug / file["id"], "rb") as image:  # the backend's own folder
+                    made = await thumbnail(image, file["id"], "image", f"{self.slug}\0handed\0{file['id']}",
+                                           self.state.settings.data_dir / "cache" / "thumbs")
                 mime, data = "image/jpeg", await asyncio.to_thread(made.read_bytes)
             elif len(data) <= feed.INLINE_TEXT_MAX:
                 mime = handed.TYPES[entry["kind"]]

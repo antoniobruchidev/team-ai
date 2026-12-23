@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
 from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
-from .paths import open_unlinked
+from .paths import open_mount
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -83,7 +83,7 @@ class _HandOver:
         try:
             for m in mounts:
                 try:
-                    self.held.append(open_unlinked(m.host))
+                    self.held.append(open_mount(m.host))
                 except OSError as e:
                     why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
                     raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None

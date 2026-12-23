@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from app import nolinks
 from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
 from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
@@ -212,22 +213,7 @@ def cap_text(cap_bytes: int) -> str:
 
 def tree_size(root: Path, stop: threading.Event | None = None) -> int:
     """Bytes in the files under root, never following a symlink; stops early once stop is set."""
-    total = 0
-    todo = [str(root)]
-    while todo and not (stop is not None and stop.is_set()):
-        try:
-            with os.scandir(todo.pop()) as entries:
-                for e in entries:
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            todo.append(e.path)
-                        elif e.is_file(follow_symlinks=False):
-                            total += e.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return total
+    return sum(st.st_size for _, st in nolinks.walk(root, stop))
 
 
 async def _drain(stream: asyncio.StreamReader | None) -> None:

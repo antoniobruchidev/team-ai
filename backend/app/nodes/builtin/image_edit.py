@@ -21,7 +21,6 @@ import hashlib
 import io
 import json
 import os
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -31,8 +30,9 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from app import nolinks
 from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
-from app.nodes.builtin.video_render import _content_name, _frame, _inside, _regular
+from app.nodes.builtin.video_render import _content_name, _frame, _inside, _regular, keep_take
 from app.providers.base import Usage
 from app.providers.catalog import Catalog
 from app.render import hosting
@@ -365,7 +365,8 @@ class ImageEdit(NodeType):
                 data = self._fit(data, prep.source)
             except (NodeError, ImportError) as e:
                 raise NodeError(f"{e}; the raw result is saved as {raw.name} in the output folder") from None
-            raw.unlink(missing_ok=True)
+            with nolinks.folder(raw.parent) as folder:
+                nolinks.drop(raw.name, folder)
             name = f"{out.stem}.{hashlib.sha256(data).hexdigest()[:8]}.png"
             out = out.with_name(name)
             out_rel = str(PurePosixPath(out_rel).with_name(name))
@@ -384,9 +385,13 @@ class ImageEdit(NodeType):
         """The native-endpoint body: the one source frame inline as a data URL. Fails closed on any key the
         model's published in_schema does not list (the provider would silently ignore it)."""
         allowed = DEEPINFRA_IN_SCHEMA.get(config.resolved_model, DEEPINFRA_IN_SCHEMA[DEEPINFRA_MODEL])
-        if prep.source.stat().st_size > MAX_SOURCE_BYTES:
+        try:
+            with nolinks.open_file(prep.source) as f:
+                raw = f.read(MAX_SOURCE_BYTES + 1)
+        except OSError as e:
+            raise NodeError(f"spec.image: cannot be read ({e.strerror}); nothing was sent") from None
+        if len(raw) > MAX_SOURCE_BYTES:
             raise NodeError(f"spec.image: larger than {MAX_SOURCE_BYTES // 1024 // 1024} MB; nothing was sent")
-        raw = prep.source.read_bytes()
         if not raw.startswith(_PNG):
             raise NodeError("spec.image: must be a PNG; nothing was sent")
         body: dict = {"prompt": prep.spec["instruction"],
@@ -402,12 +407,18 @@ class ImageEdit(NodeType):
     @staticmethod
     def _fit(data: bytes, source: Path) -> bytes:
         """The result as a PNG of exactly the source frame's size: scaled to cover, centre-cropped."""
-        size = _png_size(source.read_bytes()[:32])
+        try:
+            with nolinks.open_file(source) as f:
+                raw = f.read()
+        except OSError as e:
+            raise NodeError(f"the request was billed but the source frame cannot be read ({e.strerror}); "
+                            "it is not resubmitted") from None
+        size = _png_size(raw[:32])
         if size is not None and size == _png_size(data[:32]):
             return data  # already the frame's size: no decoding needed
         from PIL import Image, UnidentifiedImageError
         try:
-            with Image.open(source) as src:
+            with Image.open(io.BytesIO(raw)) as src:
                 size = src.size
             with Image.open(io.BytesIO(data)) as img:
                 img = img.convert("RGB")
@@ -438,18 +449,16 @@ class ImageEdit(NodeType):
 
     @staticmethod
     def _write(out: Path, data: bytes) -> None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=hosting.TMP_PREFIX, suffix=".png")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(tmp, 0o644)
-            if os.path.lexists(out):
-                k = 1
-                while os.path.lexists(out.with_name(f"{out.stem}.take{k}.png")):
-                    k += 1
-                os.rename(out, out.with_name(f"{out.stem}.take{k}.png"))
-            os.replace(tmp, out)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        nolinks.make_folders(out.parent)
+        with nolinks.folder(out.parent) as folder:
+            f, tmp = nolinks.new_file(folder, hosting.TMP_PREFIX, ".png")
+            try:
+                with f:
+                    f.write(data)
+                    os.fchmod(f.fileno(), 0o644)
+                if nolinks.look(out.name, folder) is not None:
+                    keep_take(folder, out.stem, out.suffix)
+                os.replace(tmp, out.name, src_dir_fd=folder, dst_dir_fd=folder)
+            except BaseException:
+                nolinks.drop(tmp, folder)
+                raise

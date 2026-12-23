@@ -17,7 +17,6 @@ import json
 import os
 import secrets as _random
 import stat
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,6 +27,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from app import nolinks
 from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
 from app.providers.base import Usage
 from app.render import hosting, ledger
@@ -137,14 +137,22 @@ def _frame(frames_root: Path, name: str, value: Any) -> Path:
 def _content_name(path: Path) -> str:
     """sha256 hex + suffix of a regular file, read without following a link."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        f = nolinks.open_file(path)
     except OSError as e:
         raise NodeError(f"{path.name} cannot be read ({e.strerror})") from None
     h = hashlib.sha256()
-    with os.fdopen(fd, "rb") as f:
+    with f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest() + path.suffix.lower()
+
+
+def keep_take(folder: int, stem: str, suffix: str) -> None:
+    """Rename `<stem><suffix>` in an open folder to its next free `.takeN` name."""
+    k = 1
+    while nolinks.look(f"{stem}.take{k}{suffix}", folder) is not None:
+        k += 1
+    os.rename(f"{stem}{suffix}", f"{stem}.take{k}{suffix}", src_dir_fd=folder, dst_dir_fd=folder)
 
 
 def _clip(clips_root: Path, run_id: str) -> Path:
@@ -539,22 +547,23 @@ class VideoRender(NodeType):
         for attempt in range(DOWNLOAD_TRIES):
             if attempt:
                 await asyncio.sleep(DOWNLOAD_BACKOFF_S * attempt)
-            fd, tmp = tempfile.mkstemp(dir=clips, prefix=hosting.TMP_PREFIX, suffix=".mp4")
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    size = await self._fetch(url, f, client)
-                if size == 0:
-                    raise _DownloadError("the clip was empty")
-                os.chmod(tmp, 0o644)
-                self._archive_clip(clips, run_id)
-                os.replace(tmp, clips / f"{run_id}.mp4")
-                return
-            except (_DownloadError, httpx.HTTPError, OSError) as e:
-                Path(tmp).unlink(missing_ok=True)
-                last = str(e) if isinstance(e, _DownloadError) else type(e).__name__
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            with nolinks.folder(clips) as folder:
+                f, tmp = nolinks.new_file(folder, hosting.TMP_PREFIX, ".mp4")
+                try:
+                    with f:
+                        size = await self._fetch(url, f, client)
+                        os.fchmod(f.fileno(), 0o644)
+                    if size == 0:
+                        raise _DownloadError("the clip was empty")
+                    self._archive_clip(folder, run_id)
+                    os.replace(tmp, f"{run_id}.mp4", src_dir_fd=folder, dst_dir_fd=folder)
+                    return
+                except (_DownloadError, httpx.HTTPError, OSError) as e:
+                    nolinks.drop(tmp, folder)
+                    last = str(e) if isinstance(e, _DownloadError) else type(e).__name__
+                except BaseException:
+                    nolinks.drop(tmp, folder)
+                    raise
         raise _DownloadError(last)
 
     @staticmethod
@@ -582,11 +591,6 @@ class VideoRender(NodeType):
         raise _DownloadError(f"more than {DOWNLOAD_MAX_HOPS} redirects")
 
     @staticmethod
-    def _archive_clip(clips: Path, run_id: str) -> None:
-        dest = clips / f"{run_id}.mp4"
-        if not os.path.lexists(dest):
-            return
-        k = 1
-        while os.path.lexists(clips / f"{run_id}.take{k}.mp4"):
-            k += 1
-        os.rename(dest, clips / f"{run_id}.take{k}.mp4")
+    def _archive_clip(clips: int, run_id: str) -> None:
+        if nolinks.look(f"{run_id}.mp4", clips) is not None:
+            keep_take(clips, run_id, ".mp4")
