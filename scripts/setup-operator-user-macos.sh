@@ -390,6 +390,13 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then
   as_operator /bin/chmod g-rwx "$OP_HOME/.codex/auth.json" 2>/dev/null || true
 fi
 
+#    It has no keychain of its own, and storing a password would open a dialog on the owner's screen and wait
+#    there: so would Claude Code's sign-in. With the system's keychain as its default, which it may not write,
+#    macOS refuses at once, and Claude Code keeps its login in ~/.claude/.credentials.json (600), as on Linux.
+#    https://code.claude.com/docs/en/authentication#credential-management
+as_operator /bin/mkdir -p "$OP_HOME/Library/Preferences"
+as_operator /usr/bin/security default-keychain -d user -s /Library/Keychains/System.keychain
+
 # 4. The Python for the MCP server, tried as the Operator only.
 as_operator "$PYTHON" -I -c 'import sys, ensurepip; sys.exit(sys.version_info < (3, 11))' \
   || fail "$OP_USER cannot use $PYTHON: it must be a whole Python 3.11 or later, in folders that every user can open"

@@ -283,3 +283,9 @@ def test_a_folder_is_removed_without_following_what_is_in_it(tmp_path):
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
     assert list((tmp_path / "base").iterdir()) == [] and (outside / "keep").exists()
+
+
+def test_the_operator_gets_a_default_keychain_that_refuses_at_once():
+    """Without one, storing a password opens a dialog on the owner's screen and waits, and so would a sign-in."""
+    [line] = [line for line in code() if "/usr/bin/security" in line]
+    assert line == 'as_operator /usr/bin/security default-keychain -d user -s /Library/Keychains/System.keychain'

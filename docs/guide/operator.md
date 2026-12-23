@@ -114,6 +114,26 @@ Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default 
 
 The Operator can read files of yours that are open to other users of the computer. The script checks your token, your tickets and `workflows`, not the rest. If your home folder is open to others, you can close it with `chmod o-rwx ~`, but not when TeamAI's own folder is in there: the Operator has to read that.
 
+### On a Mac
+
+`scripts/setup-operator-user-macos.sh` does the same on macOS 15 and later. It needs a Python 3.11 or later for the `harness` MCP server, because Apple's own is too old, and git (Apple's command line tools: `xcode-select --install`):
+
+```bash
+sudo scripts/setup-operator-user-macos.sh --python /path/to/python3.13
+sudo scripts/setup-operator-user-macos.sh --python /path/to/python3.13 --codex "$(command -v codex)"
+scripts/setup-operator-user-macos.sh --print-sudoers     # changes nothing, needs no root
+```
+
+It takes the options above, except `--podman`: service nodes need Linux. The user is hidden and has no password. TeamAI itself, and that Python, must be in a folder that every user can open, such as `/opt/teamai`, not in your home folder. The folders are under `/private/var/lib` (the script prints the lines for `.env`), and `kill` is `/bin/kill`.
+
+To remove the user, its group, its sudo rule and its folders:
+
+```bash
+sudo scripts/setup-operator-user-macos.sh --uninstall
+```
+
+It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
+
 ### The Operator's own repos
 
 Ask the Operator for a project and it creates a git repo for it in `/var/lib/harness/repos`, one per project, and commits as it works. The repos stay on this machine: no GitHub, no remote. After the script, log out and back in (or run `newgrp harness-operator`) so your group membership applies. Then you can browse the folder, and clone a repo into your own storage:
