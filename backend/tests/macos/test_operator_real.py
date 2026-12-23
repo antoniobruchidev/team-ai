@@ -129,7 +129,16 @@ async def test_the_codex_operator_starts_up_to_the_sign_in_and_leaves_nothing(se
     with pytest.raises(RuntimeError) as refused:
         await CodexAgent(settings).launch(ctx)
     assert str(refused.value) == SIGN_IN
-    assert of_the_operator() == []
+    left = of_the_operator()
+    # Codex looks its plugin list up with git at each start; the stop signals the server
+    # only (on every system), and a lookup under way ends by itself.
+    assert [line for line in left if "openai/plugins.git" not in line] == []
+    for _ in range(60):
+        if not left:
+            break
+        await asyncio.sleep(0.5)
+        left = of_the_operator()
+    assert left == []
 
 
 async def test_a_claude_session_runs_in_the_pane_and_ends_with_it(settings):

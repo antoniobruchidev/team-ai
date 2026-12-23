@@ -26,6 +26,7 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
+if [ "${TERM:-unknown}" = unknown ]; then export TERM=dumb; fi  # sudo without a terminal says "unknown", and Python warns about it
 
 OP_USER=harness-operator
 LIB=/private/var/lib
