@@ -135,7 +135,9 @@ git_folder() {
 }
 
 # The sudo rules as text. Every environment name is listed literally (no wildcards). macOS lets SSH_AUTH_SOCK
-# through sudo by default; the Operator is not told where the owner's SSH agent listens.
+# through sudo by default; the Operator is not told where the owner's SSH agent listens. use_pty, the default only
+# from sudo 1.9.14 on (some macOS 15 have 1.9.13), gives the Operator's programs a terminal of their own: in the
+# owner's, as at the sign-in, one could type a command that the owner's shell then runs.
 sudoers_text() {
   local cmds="/bin/kill"
   if with_claude; then cmds="$OP_HOME/.local/bin/claude, $cmds"; fi
@@ -143,7 +145,7 @@ sudoers_text() {
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $GIT_DIR/git-upload-pack"
-  echo "Defaults>$OP_USER env_keep -= \"SSH_AUTH_SOCK\""
+  echo "Defaults>$OP_USER env_keep -= \"SSH_AUTH_SOCK\", use_pty"
   if with_opencode; then
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
   fi
@@ -391,11 +393,12 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then
 fi
 
 #    It has no keychain of its own, and storing a password would open a dialog on the owner's screen and wait
-#    there: so would Claude Code's sign-in. With the system's keychain as its default, which it may not write,
-#    macOS refuses at once, and Claude Code keeps its login in ~/.claude/.credentials.json (600), as on Linux.
+#    there: so would Claude Code's sign-in. With a link to the system's keychain, which it may read but not write,
+#    in the place of its own, macOS refuses at once, and Claude Code then keeps its login in
+#    ~/.claude/.credentials.json (600), as on Linux. (`security default-keychain` takes no keychain of root's.)
 #    https://code.claude.com/docs/en/authentication#credential-management
-as_operator /bin/mkdir -p "$OP_HOME/Library/Preferences"
-as_operator /usr/bin/security default-keychain -d user -s /Library/Keychains/System.keychain
+as_operator /bin/sh -c 'umask 077; mkdir -p "$1" && { [ -e "$1/login.keychain-db" ] || ln -sfn "$2" "$1/login.keychain-db"; }' \
+  sh "$OP_HOME/Library/Keychains" /Library/Keychains/System.keychain
 
 # 4. The Python for the MCP server, tried as the Operator only.
 as_operator "$PYTHON" -I -c 'import sys, ensurepip; sys.exit(sys.version_info < (3, 11))' \
@@ -477,6 +480,13 @@ closed "$REPO/data"
 if [ -e "$REPO/.env" ]; then closed "$REPO/.env"; fi
 closed "$OWNER_HOME/.config/harness/owner_token"
 closed "${HARNESS_TICKETS_DIR:-$OWNER_HOME/.local/share/harness/tickets}"
+# The owner's session has their keychain open, and a program of the Operator may be in that session: whoever can
+# read the file then gets passwords out of it, such as Claude Code's own login.
+for FILE in "$OWNER_HOME/Library/Keychains" "$OWNER_HOME/Library/Keychains/login.keychain-db"; do
+  if [ -e "$FILE" ] && as_operator /bin/test -r "$FILE"; then
+    fail "$OP_USER can read the passwords of $OWNER in $FILE. Close it as $OWNER with: chmod 700 ~/Library ~/Library/Keychains"
+  fi
+done
 if as_operator /bin/test -x "$OWNER_HOME"; then
   echo "note: $OWNER_HOME is open to every user of this Mac, so the Operator can read each file in it that is not private itself. To close it: chmod 700 $OWNER_HOME"
 fi

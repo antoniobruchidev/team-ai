@@ -25,6 +25,7 @@ show "its Library" as_op /bin/ls -laR $HOME_OP/Library/Keychains
 security add-generic-password -a test -s teamai-owner-test -w of-the-person -U 2>&1
 show "the person reads their own entry" limit 20 security find-generic-password -s teamai-owner-test -w
 show "the Operator reads the person's entry" as_op /usr/bin/security find-generic-password -s teamai-owner-test -w
+note "the person's folders: $(ls -lde "$HOME" "$HOME/Library" "$HOME/Library/Keychains" "$HOME/Library/Keychains/login.keychain-db" 2>&1 | tr '\n' '|')"
 show "the Operator names the person's keychain" as_op /usr/bin/security find-generic-password -s teamai-owner-test -w "$HOME/Library/Keychains/login.keychain-db"
 
 echo "-- Claude Code's login"
@@ -32,6 +33,7 @@ CLAUDE=$HOME_OP/.local/bin/claude
 show "version" as_op $CLAUDE --version
 show "auth status without a login" as_op $CLAUDE auth status
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.claude; echo "{\"claudeAiOauth\":{\"accessToken\":\"made-up\",\"refreshToken\":\"made-up\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\",\"user:profile\"],\"subscriptionType\":\"max\"}}" >~/.claude/.credentials.json'
+show "doctor, on the Keychain" sh -c "cd /; sudo -n -H -u $OP /usr/bin/perl -e 'alarm 60; exec @ARGV' $CLAUDE doctor </dev/null 2>&1 | grep -i -A3 keychain"
 show "auth status with a made-up login in ~/.claude/.credentials.json" as_op $CLAUDE auth status
 show "logout" as_op $CLAUDE auth logout
 show "what logout left" as_op /bin/ls -la $HOME_OP/.claude

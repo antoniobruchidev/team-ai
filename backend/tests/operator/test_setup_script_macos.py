@@ -57,7 +57,7 @@ def test_the_rule_names_only_the_operators_programs_kill_and_upload_pack(tmp_pat
     assert lines[0] == f"someone ALL=(harness-operator) NOPASSWD: {HOME}/.local/bin/claude, /bin/kill"
     assert re.fullmatch(r"someone ALL=\(harness-operator\) NOPASSWD: /\S+/git-upload-pack", lines[1])
     # macOS keeps SSH_AUTH_SOCK through sudo: the Operator is not told where the owner's SSH agent is.
-    assert lines[2:] == ['Defaults>harness-operator env_keep -= "SSH_AUTH_SOCK"']
+    assert lines[2:] == ['Defaults>harness-operator env_keep -= "SSH_AUTH_SOCK", use_pty']
 
 
 @pytest.mark.parametrize("arch", ["arm64", "x86_64"])
@@ -285,7 +285,17 @@ def test_a_folder_is_removed_without_following_what_is_in_it(tmp_path):
     assert list((tmp_path / "base").iterdir()) == [] and (outside / "keep").exists()
 
 
-def test_the_operator_gets_a_default_keychain_that_refuses_at_once():
+@pytest.mark.parametrize("there", ["nothing", "a dead link", "a keychain"])
+def test_the_operator_gets_a_keychain_that_refuses_at_once(tmp_path, there):
     """Without one, storing a password opens a dialog on the owner's screen and waits, and so would a sign-in."""
-    [line] = [line for line in code() if "/usr/bin/security" in line]
-    assert line == 'as_operator /usr/bin/security default-keychain -d user -s /Library/Keychains/System.keychain'
+    folder, system = tmp_path / "home/Library/Keychains", tmp_path / "System.keychain"
+    system.write_text("system")
+    folder.mkdir(parents=True)
+    if there == "a dead link":
+        (folder / "login.keychain-db").symlink_to(tmp_path / "gone")
+    elif there == "a keychain":
+        (folder / "login.keychain-db").write_text("own")
+    step = "as_operator /bin/sh -c 'umask 077; mkdir" + block("as_operator /bin/sh -c 'umask 077; mkdir", "\n\n").split("mkdir", 1)[1]
+    r = helper(tmp_path, f"OP_HOME={tmp_path}/home\n" + step.replace("/Library/Keychains/System.keychain", str(system)))
+    assert r.returncode == 0, r.stderr
+    assert (folder / "login.keychain-db").read_text() == ("own" if there == "a keychain" else "system")

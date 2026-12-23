@@ -87,6 +87,18 @@ checks() {
   refused "macOS stores no password for the Operator" as_op /usr/bin/perl -e 'alarm shift; exec @ARGV' 30 /usr/bin/security add-generic-password -U -a t -s teamai-test -w made-up
   echo "      $(head -c 200 "$OUT")"
   works "and says so at once, without a dialog" test $((SECONDS - began)) -lt 10
+  works "its programs get a terminal of their own" sudo -n "$PYTHON" -I -c "
+import os, pty, subprocess, sys
+m, s = pty.openpty(); mine = os.ttyname(s)
+def lead():
+    import fcntl, termios
+    os.setsid(); fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(['sudo', '-n', '-u', '$OP', '/usr/bin/tty'], stdin=s, stdout=s, stderr=s, preexec_fn=lead)
+os.close(s); out = b''
+try:
+    while b'\n' not in out: out += os.read(m, 1000)
+except OSError: pass
+print(mine, out); sys.exit(not (b'/dev/tty' in out and out.strip() != mine.encode()))"
   works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/codex --version
   refused "the owner's rule runs no other program" as_owner sudo -n -u $OP -- /usr/bin/id
   refused "nor anything as root" as_owner sudo -n /usr/bin/id
@@ -111,6 +123,12 @@ sudo rm -f /private/etc/sudoers.d/$OP; sudo dscl . -delete /Users/$OP UserShell;
 works "a setup that was cut off is finished by the next" setup
 state >"$OUT.second" 2>&1
 works "as the first one left it" diff "$OUT.first" "$OUT.second"
+
+echo "== the owner's keychain"
+as_owner /bin/sh -c 'mkdir -p ~/Library/Keychains; [ -e ~/Library/Keychains/login.keychain-db ] || echo x >~/Library/Keychains/login.keychain-db; chmod 755 ~/Library ~/Library/Keychains; chmod 644 ~/Library/Keychains/login.keychain-db'
+says "a setup stops when the Operator can read it" "can read the passwords" setup
+as_owner /bin/sh -c 'chmod 700 ~/Library ~/Library/Keychains'
+works "and goes on when it is closed" setup
 
 echo "== the logins stay closed when the home is open"
 as_op /bin/sh -c 'umask 022; mkdir -p ~/.claude/projects/p ~/.codex; echo x >~/.claude/projects/p/t.jsonl; echo x >~/.claude/.credentials.json; echo x >~/.codex/auth.json; chmod 644 ~/.claude/.credentials.json ~/.codex/auth.json; chmod 700 ~/.claude/projects/p'
@@ -145,6 +163,9 @@ plant .local/share/claude/versions /opt/victim/bin
 plant mcp-venv /opt/victim
 plant .gitconfig /opt/victim/file
 plant .claude /opt/victim
+plant Library /opt/victim
+plant Library/Keychains /opt/victim/lib
+plant Library/Keychains/login.keychain-db /opt/victim/file
 plant .codex /opt/victim
 as_op /bin/sh -c 'mkdir -p ~/.claude ~/.codex; ln -sf /opt/victim/file ~/.claude/.credentials.json; ln -sf /opt/victim/file ~/.codex/auth.json'
 setup --owner-reads-home >"$OUT" 2>&1; untouched "links in place of the logins"

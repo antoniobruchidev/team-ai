@@ -134,6 +134,8 @@ sudo scripts/setup-operator-user-macos.sh --uninstall
 
 It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
 
+What is weaker there than on Linux: started from your desktop session (a terminal, or a login item), the Operator's programs are in that session with you. They can read and change your clipboard, and macOS then treats them as part of the app that started them, so what you allowed that app (screen recording, controlling other apps) is allowed to them too. They still cannot open your private files. The setup refuses to go on while your keychain's file is open to them.
+
 ### The Operator's own repos
 
 Ask the Operator for a project and it creates a git repo for it in `/var/lib/harness/repos`, one per project, and commits as it works. The repos stay on this machine: no GitHub, no remote. After the script, log out and back in (or run `newgrp harness-operator`) so your group membership applies. Then you can browse the folder, and clone a repo into your own storage:
