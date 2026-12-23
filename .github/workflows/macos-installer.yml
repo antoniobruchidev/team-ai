@@ -1,0 +1,70 @@
+name: Mac installer
+on:
+  push:
+    branches: [feat/macos, "feat/macos-*"]
+permissions:
+  contents: read
+jobs:
+  web-pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build them as a release does
+        run: |
+          version="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/install.sh)"
+          sed -i "s/^version = \".*\"\$/version = \"$version\"/" backend/pyproject.toml
+          sed -i "0,/^  \"version\": \".*\"/s//  \"version\": \"$version\"/" frontend/package.json
+          git -c user.name=ci -c user.email=ci@example.com commit -qam scratch --allow-empty
+          scripts/build-release.sh "$version"
+          mv dist-release/teamai-frontend-*.tar.gz frontend.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pages
+          path: frontend.tar.gz
+          retention-days: 3
+  installer:
+    needs: web-pages
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-pages
+          path: ${{ runner.temp }}
+      - name: A Python for the tests themselves
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          PY="$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)"
+          "$PY" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q './backend[dev]'
+          echo "TEST_PYTHON=$PY" >> "$GITHUB_ENV"
+      - name: The installer's tests, with this Mac's bash and tools
+        run: |
+          ln -s "$RUNNER_TEMP/venv" backend/.venv
+          scripts/test.sh -q tests/installer/test_install_sh_mac.py tests/installer/test_mac.py tests/installer/test_state.py \
+            tests/installer/test_merge.py
+          rm backend/.venv
+      - name: Install, upgrade and uninstall for real
+        if: always()
+        run: '"$TEST_PYTHON" -u scripts/macos/test-installer.py "$RUNNER_TEMP/frontend.tar.gz"'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terminals-${{ matrix.os }}
+          path: ~/teamai-test/*.txt
+          retention-days: 7
