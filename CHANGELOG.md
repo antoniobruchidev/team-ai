@@ -6,6 +6,13 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
+### Security
+
+- Setting up the Operator's user again can no longer be led elsewhere by a link that the Operator put in its own home, or puts there while the setup runs. Before, such a link could make the setup, which runs as root, change the owner or the permissions of a file or folder elsewhere, put files in a folder elsewhere, or delete a folder named `codex` elsewhere. Only running `scripts/setup-operator-user.sh` again was affected, so update before you run it again.
+- Setting up the Operator's user, which runs as root, no longer runs Python code from the folder that you start it in. This also concerned the first setup.
+
 ## [0.3.1] - 2026-12-22
 
 ### Security
@@ -210,7 +217,8 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...v0.2.0

@@ -142,6 +142,16 @@ if [ "$PRINT_SUDOERS" -eq 1 ]; then
   exit 0
 fi
 
+# The operator can put a link anywhere in its home, and its own programs may run meanwhile. So what
+# is done in there is done as that user: a link then leads to nothing that it could not change itself.
+as_operator() { sudo -u "$OP_USER" -H "$@"; }
+
+folders_of_operator() { as_operator sh -c 'umask 022; mkdir -p -- "$@" && chmod 755 -- "$@"' sh "$@"; }
+
+copy_for_operator() { # copy_for_operator PROGRAM TARGET: root only opens PROGRAM, in the owner's home
+  as_operator sh -c 'umask 077; rm -f -- "$1.new" && cat >"$1.new" && chmod 755 -- "$1.new" && mv -Tf -- "$1.new" "$1"' sh "$2" <"$1"
+}
+
 # 1. Root only, and an owner to grant the rule to.
 if [ "$(id -u)" -ne 0 ]; then
   echo "run this with sudo" >&2; exit 1
@@ -166,25 +176,24 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then OP_HOME_MODE=750; fi
 install -d -o "$OP_USER" -g "$OP_USER" -m "$OP_HOME_MODE" "$OP_HOME"
 chmod "$OP_HOME_MODE" "$OP_HOME"
 if [ "$OWNER_READS_HOME" -eq 1 ] && [ -d "$OP_HOME/.claude/projects" ]; then
-  chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
-  chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
+  as_operator chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
+  as_operator chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
 fi
 
 # 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it).
 SRC="$(readlink -f "$OWNER_HOME/.local/bin/claude")"
 [ -x "$SRC" ] || { echo "no Claude Code at $OWNER_HOME/.local/bin/claude" >&2; exit 1; }
 VERSIONS="$OP_HOME/.local/share/claude/versions"
-install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local" "$OP_HOME/.local/bin" \
+folders_of_operator "$OP_HOME/.local" "$OP_HOME/.local/bin" \
   "$OP_HOME/.local/share" "$OP_HOME/.local/share/claude" "$VERSIONS"
-install -o "$OP_USER" -g "$OP_USER" -m 755 "$SRC" "$VERSIONS/$(basename "$SRC")"
-ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
-chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
+copy_for_operator "$SRC" "$VERSIONS/$(basename "$SRC")"
+as_operator ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
 
 # 3b. Optional: a copy of OpenCode, next to the Claude Code one.
 if [ -n "$OPENCODE_SRC" ]; then
   OC_SRC="$(readlink -f "$OPENCODE_SRC")"
   [ -x "$OC_SRC" ] || { echo "no OpenCode at $OPENCODE_SRC" >&2; exit 1; }
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
+  copy_for_operator "$OC_SRC" "$OP_HOME/.local/bin/opencode"
 fi
 
 # 3d. Optional: rootless Podman for service nodes, as its own user (never the operator's). A subuid/subgid
@@ -206,40 +215,66 @@ fi
 
 # 3c. Optional: Codex. The whole platform vendor dir (the native binary finds bwrap and rg beside
 #     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
-#     matches the rule path). The native binary is static: no Node needed. The copy is root's
-#     (the operator only reads and runs it), staged in a root-owned temp dir, never in a dir the
-#     operator can write, and moved into place whole (-T: never into a dir put at its path).
+#     matches the rule path). The native binary is static: no Node needed. The copy is root's: the
+#     operator only reads and runs it. The operator owns the lib dir it goes in, so it can rename
+#     anything there, or put a link in its place, at any moment, and the lib dir itself too. So root
+#     looks where it is after it entered a dir, not before, and does nothing until that is right:
+#     - In the lib dir, it asks the kernel. Bash's own `pwd`, also with -P, tells the path that bash
+#       remembers, and a link may have been there while bash entered. The owner is checked too.
+#     - There it makes a dir that only root can enter, and enters that. (Not with mktemp: some
+#       make a whole path of the name, which goes through a link again.)
+#     From then on it works on names in its own dir only, which the operator cannot change, whatever
+#     it renames around it. Outside it are only two names in the lib dir: `../codex`, and `../$NEW`,
+#     which is its own dir unless the operator put something else there. rm deletes a link at either,
+#     not what it leads to. A real folder that the operator moved there is deleted with all in it, also
+#     files that it could not delete itself: it can only move one that it may write to, whose parent it
+#     may write to, in the same file system. The finished copy gets the name codex with one rename,
+#     which follows no link. (Not `mv`, which copies by name when a rename is not possible.)
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
-  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/lib"
-  CX_STAGE="$(mktemp -d)"
-  trap 'rm -rf "$CX_STAGE"' EXIT
-  install -d -o root -g root -m 755 "$CX_STAGE/codex"
-  cp -a "$CX_VENDOR/." "$CX_STAGE/codex/"
-  chown -R root:root "$CX_STAGE/codex"
-  chmod -R go-w "$CX_STAGE/codex"  # cp -a copied the source's modes, the top dir's too
-  printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_STAGE/wrapper"
-  rm -rf "$CX_LIB"
-  mv -T "$CX_STAGE/codex" "$CX_LIB"
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_STAGE/wrapper" "$OP_HOME/.local/bin/codex"
-  rm -rf "$CX_STAGE"
-  trap - EXIT
+  folders_of_operator "$OP_HOME/.local/lib"
+  (
+    cd -P "$OP_HOME/.local/lib"
+    HERE="$(readlink /proc/self/cwd)"
+    if [ "$HERE" != "$(readlink -f "$OP_HOME")/.local/lib" ] || [ "$(stat -c %U .)" != "$OP_USER" ]; then
+      echo "$OP_HOME/.local/lib leads to $HERE, or is not $OP_USER's, so Codex is not put there" >&2; exit 1
+    fi
+    find . -maxdepth 1 -type d -uid "$(id -u)" -name '.teamai-codex.*' -exec rm -rf -- {} +  # of a run cut off
+    LIB="$(stat -c %d:%i .)"
+    NEW="./.teamai-codex.$BASHPID.$RANDOM"
+    (umask 077; mkdir "$NEW")
+    cd -P "$NEW"
+    # Root's, closed to others, and in the lib dir: the operator can neither make nor move such a dir.
+    case "$(stat -c '%u %a' .) $(stat -c %d:%i ..)" in
+      "$(id -u) "*"00 $LIB") ;;
+      *) echo "$OP_HOME/.local/lib was changed meanwhile, so Codex is not put there. Try again." >&2; exit 1 ;;
+    esac
+    trap 'rm -rf ./codex "../$NEW"' EXIT
+    install -d -o root -g root -m 755 ./codex
+    cp -a "$CX_VENDOR/." ./codex
+    chown -R root:root ./codex
+    chmod -R go-w ./codex  # cp -a copied the source's modes, the top dir's too
+    rm -rf ../codex
+    /usr/bin/python3 -I -c 'import os; os.rename("codex", "../codex")'
+  )
+  copy_for_operator <(printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex") "$OP_HOME/.local/bin/codex"
 fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.
 # Ubuntu ships venv without ensurepip unless python3.X-venv is installed.
-if ! /usr/bin/python3 -c 'import ensurepip' 2>/dev/null; then
-  PYV="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+# Root's Python is always started with -I: without it, it runs a module from the folder it is started in.
+if ! /usr/bin/python3 -I -c 'import ensurepip' 2>/dev/null; then
+  PYV="$(/usr/bin/python3 -I -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
   echo "python3 cannot create a venv with pip: run 'apt install python${PYV}-venv' and re-run this script" >&2
   exit 1
 fi
 # Checked by pip, not python: a venv left half-made by a failed run has python but no pip.
 if [ ! -x "$OP_HOME/mcp-venv/bin/pip" ]; then
-  sudo -u "$OP_USER" -H /usr/bin/python3 -m venv --clear "$OP_HOME/mcp-venv"
+  as_operator /usr/bin/python3 -I -m venv --clear "$OP_HOME/mcp-venv"
 fi
 # httpx for the API; websockets for the channel (mcp_server.py imports it when it connects).
-sudo -u "$OP_USER" -H "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 websockets==17.3
+as_operator "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 websockets==17.3
 
 # 5. The operator files directory: the owner writes, the group reads, new files keep the group.
 install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"
