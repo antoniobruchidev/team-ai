@@ -1528,15 +1528,32 @@ runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS HOME={HOME} XDG_RUNTIME_DIR
 
 
 def voice(m: Machine) -> None:
-    """On the processor, with what transcribe suggests there."""
+    """On the processor, with what transcribe suggests there. The first try is stopped in the model's download."""
     be_installed(m)
-    done = m.terminal("voice", "teamai setup", [
+    answers = [
         Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "voice", limit=1),
         Answer(r"talk to the Operator by voice\? \[y/N\] ?$", "y", limit=1),
         Answer(r"Which transcribe service[\s\S]*Choose \[\d+\]: ?$", "install", limit=1),
         Answer(r"Install it\? \[y/N\] ?$", "y", limit=1), Answer(r"Download and run it\? \[y/N\] ?$", "y", limit=1),
         # transcribe's own questions, with what it suggests.
-        Answer(r"(Device \(cpu|Preferred language|Model|Compute type)[^\n]*\]: ?$", "", limit=4), MENU_END])
+        Answer(r"(Device \(cpu|Preferred language|Model|Compute type)[^\n]*\]: ?$", "", limit=4), MENU_END]
+    began = 0.0
+
+    def some_of_it(shown: str) -> bool:
+        nonlocal began
+        began = began or ("Downloading Systran" in shown and time.monotonic())
+        return bool(began) and time.monotonic() - began > 60
+
+    done = m.terminal("voice-stopped", "teamai setup", answers, stop=Stop(some_of_it, lambda type_: type_(b"\x03") and None))
+    m.fact("voice, stopped in the download", done.text)
+    m.check("Ctrl-C in the model's download stops it and says how to go on", done.code not in (0, GONE)
+            and "run the same command again" in done.text[-400:], f"exit {done.code}: {done.text.strip()[-300:]}")
+    time.sleep(3)
+    left = m.root("pgrep -u tester -af 'transcribe|app[.]installer' || true")
+    m.check("nothing goes on in the background after it", not left, left)
+    m.fact("what the stopped download left", m.root(f"du -ah {HOME}/.cache/huggingface | sort -h | tail -5", check=False))
+    healthy(m, "after the stopped download")
+    done = m.terminal("voice", "teamai setup", answers)
     m.fact("setting voice up", done.text)
     warned = done.text.find("half an hour")
     m.check("before the download it says that this can take long, and that Ctrl-C is safe", 0 <= warned
