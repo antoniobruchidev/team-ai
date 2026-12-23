@@ -329,7 +329,7 @@ give_downloads() {
     as_root 'install -d -o tester -g tester -m 700 /home/tester/.cache && tar -C /home/tester/.cache -x --no-same-owner &&
       chown -R tester: /home/tester/.cache/pip' <"$cache"
   else say "No downloads of pip from an earlier run yet"; fi
-  if [ -f "$packages" ]; then as_root 'tar -C /var/cache/apt/archives -x --no-same-owner' <"$packages"
+  if [ -f "$packages" ]; then as_root 'mkdir -p /var/cache/apt/archives && tar -C /var/cache/apt/archives -x --no-same-owner' <"$packages"
   else say "No downloads of apt from an earlier run yet"; fi
 }
 
