@@ -289,6 +289,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:a804e9aa-->
 - `vpn.py` — The installer's phone step: gets and signs in Tailscale, serves TeamAI inside the tailnet (never Funnel) and writes its address. <!--hash:f3f9d99e-->
 
+## backend/app/installer/assets/
+
+- `voice-test.ogg` — About a minute of made-up English spoken by a computer (espeak-ng), the installer's test recording for the voice service. <!--hash:286160e4-->
+
 ## backend/app/library/
 
 - `__init__.py` — Empty package marker for the library module; holds no code. <!--hash:e69de29b-->
