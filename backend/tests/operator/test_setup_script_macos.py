@@ -174,7 +174,7 @@ def test_the_operator_gets_a_terminal_of_its_own_before_any_of_its_programs_runs
 def test_the_operators_programs_are_never_started_from_the_persons_session():
     launcher = block("launcher_text() {", "\n}\n").splitlines()
     starts = [line for line in code() if re.search(r'sudo\b.*-u "?\$OP_USER', line)]
-    assert len(starts) == 2 and all("asuser" in line or line in launcher for line in starts), starts
+    assert len(starts) == 3 and all("asuser" in line or line in launcher for line in starts), starts
 
 
 def test_the_folders_are_checked_before_the_record_is_written_and_before_an_uninstall():
@@ -216,6 +216,9 @@ def test_the_launcher_goes_into_the_operators_session_and_then_becomes_it(tmp_pa
     odd = ["--flag", "a b", "", "$(id)", "-u", "root", "*"]
     r, log = launcher(tmp_path, name, *odd)
     assert r.returncode == 0, r.stderr
+    question = log.index("sudo"), log.index("-", log.index("sudo"))
+    assert log[question[0]:question[1]][:6] == ["sudo", "-n", "-u", "harness-operator", "--", "/bin/sh"]
+    del log[question[0]:question[1] + 1]
     assert log == ["launchctl", "asuser", "351", str(tmp_path / "run-as-operator"), "--inside", name, *odd, "-",
                    "sudo", "-n", "-H", "-u", "harness-operator", "--", program, *odd, "-"]
 
@@ -438,7 +441,7 @@ def root_only(tmp_path: Path, mode: str = "0 755", acl: str = "") -> subprocess.
     folder.mkdir()
     return subprocess.run(["bash", "-c", 'set -eu\nfail() { echo "$*" >&2; exit 9; }\nstat() { echo "$MODE"; }\n'
                            'ls() { echo "drwxr-xr-x+ 3 root wheel 96 folder"; [ -z "$ACL" ] || echo "$ACL"; }\n'
-                           + block("root_only() {", "\n}\n") + '\n}\nroot_only "$1"', "sh", str(folder)],
+                           + block("acl_opens() {", "\n}\n") + "\n}\n" + block("root_only() {", "\n}\n") + '\n}\nroot_only "$1"', "sh", str(folder)],
                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "MODE": mode, "ACL": acl})
 
 
@@ -457,7 +460,7 @@ def test_a_folder_that_others_can_change_is_refused_also_by_its_acl(tmp_path, mo
 
 def python_check(tmp_path: Path, python: Path, writable: str) -> subprocess.CompletedProcess:
     """`writable`: the one path that the Operator is said to be able to write."""
-    body = (block("folders_above() {", "\n}\n") + "\n}\n" + block("check_python() {", "\n}\n") + "\n}\n")
+    body = (block("way_to() {", "\n}\n") + "\n}\n" + block("check_python() {", "\n}\n") + "\n}\n")
     return subprocess.run(["bash", "-c", 'set -euo pipefail\nfail() { echo "$*" >&2; exit 9; }\nOP_USER=op\n'
                            'as_operator() { "$@"; }\ncan_change() { [ "$1" = "$WRITABLE" ]; }\nopen_below() { case "$WRITABLE" in "$1"/*) echo "$WRITABLE" ;; esac; }\n'
                            + body + '\nPYTHON="$1"\ncheck_python', "sh", str(python)],
@@ -470,14 +473,35 @@ def test_every_part_of_the_given_python_must_be_closed_to_the_operator(tmp_path)
     step = tmp_path / "between" / "link"
     step.parent.mkdir()
     step.symlink_to(sys.executable)
-    python.symlink_to("../between/link")
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked" / "folder").symlink_to(step.parent)  # a link on the way, whose own folder is on no other way
+    python.symlink_to("../linked/folder/link")
     r = python_check(tmp_path, python, "/nothing")
     assert r.returncode == 0, r.stderr
     real, base = Path(sys.executable).resolve(), Path(sys.base_prefix)
     stdlib = Path(os.__file__).parent
-    for part in (python.parent, tmp_path, step.parent, real, real.parent, Path("/"), base, stdlib, stdlib / "os.py", stdlib.parent):
+    for part in (python.parent, tmp_path / "linked", tmp_path, step.parent, real, real.parent, Path("/"), base, stdlib, stdlib / "os.py", stdlib.parent):
         r = python_check(tmp_path, python, str(part))
         assert r.returncode == 9 and str(part) in r.stderr, part
+
+
+@pytest.mark.parametrize("owner, writable, acl, answer", [
+    ("root", "no", "", 1), ("harness-operator", "no", "", 0), ("root", "yes", "", 0),
+    # `test -w` says no to a folder where one may only add files, and to a file whose rights one may change.
+    ("root", "no", " 0: user:harness-operator allow add_file", 0), ("root", "no", " 0: group:everyone allow writesecurity", 0),
+    ("root", "no", " 0: group:everyone deny delete", 1),
+])
+def test_what_counts_as_changeable(tmp_path, owner, writable, acl, answer):
+    r = helper(tmp_path, 'fail() { echo "$*" >&2; exit 9; }\nstat() { echo "$OWNER_"; }\nls() { echo x; [ -z "$ACL" ] || echo "$ACL"; }\n'
+               'as_operator() { echo "$WRITABLE"; }\n' + block("acl_opens() {", "\n}\n") + "\n}\n" + block("can_change() {", "\n}\n")
+               + f"\n}}\nOP_USER=harness-operator OWNER_={owner} WRITABLE={writable} ACL='{acl}'\nif can_change /x; then exit 0; else exit 1; fi")
+    assert r.returncode == answer, r.stderr
+
+
+def test_a_question_does_not_read_what_the_script_is_reading(tmp_path):
+    r = helper(tmp_path, 'fail() { exit 9; }\nas_operator() { cat >/dev/null; echo no; }\n'
+                         'printf "a\\nb\\nc\\n" | while read -r x; do can as_operator -w "$x" || echo "$x"; done')
+    assert r.stdout == "a\nb\nc\n"
 
 
 # --- disk images in the Operator's folders ---

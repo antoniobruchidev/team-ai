@@ -163,6 +163,8 @@ if [ "\$(/bin/launchctl manageruid 2>/dev/null)" != $OP_ID ]; then
   echo "macOS did not open the session of $OP_USER, so nothing was started" >&2; exit 1
 fi
 shift
+# A folder that is closed to the Operator, such as the home where a terminal starts, stops its programs.
+/usr/bin/sudo -n -u $OP_USER -- /bin/sh -c 'pwd -P && [ -r . ] && [ -x . ]' >/dev/null 2>&1 </dev/null || cd "$OP_HOME"
 exec /usr/bin/sudo -n -H -u $OP_USER -- "\$PROGRAM" "\$@"
 LAUNCHER
 }
@@ -220,7 +222,7 @@ as_operator() { (cd / && launchctl asuser "$OP_ID" sudo -n -u "$OP_USER" -H "$@"
 # answer: sudo's own failures have it too, and the Operator can kill what runs as its user.
 can() {
   local answer=""
-  answer="$("$1" /bin/sh -c 'if [ "$1" "$2" ]; then echo yes; else echo no; fi' sh "$2" "$3")" || answer=""
+  answer="$("$1" /bin/sh -c 'if [ "$1" "$2" ]; then echo yes; else echo no; fi' sh "$2" "$3" </dev/null)" || answer=""
   case "$answer" in
     yes) return 0 ;;
     no) return 1 ;;
@@ -238,8 +240,12 @@ copy_for_operator() {
 }
 
 # --- the folders around: root's, and nobody else can put a link in them or change them, also not by an ACL
+acl_opens() { # whether the access list of $1 lets anybody change it, in whatever way
+  ls -lde "$1" | grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null
+}
+
 root_only() {
-  local mode acl
+  local mode
   if [ -L "$1" ] || [ ! -d "$1" ]; then fail "$1 is not a folder"; fi
   mode="$(stat -f '%u %Lp' "$1")"
   case "$mode" in
@@ -247,8 +253,7 @@ root_only() {
     "0 "*) ;;
     *) fail "$1 is not root's: the Operator is not set up there" ;;
   esac
-  acl="$(ls -lde "$1")"
-  if printf '%s\n' "$acl" | grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null; then
+  if acl_opens "$1"; then
     fail "the access list of $1 lets others than root change it (ls -lde $1): the Operator is not set up there"
   fi
 }
@@ -311,18 +316,38 @@ free_id() {
 
 # --- the given Python
 
-folders_above() { # the folders that PATH is in, up to /, with no link followed on the way but as macOS does
-  local dir
-  dir="$(cd "$(dirname "$1")" && pwd -P)"
-  while :; do
-    printf '%s\n' "$dir"
-    if [ "$dir" = / ]; then return 0; fi
-    dir="$(dirname "$dir")"
+# Every folder that macOS goes through to PATH, and PATH itself, one per line: also the folders that hold a link on
+# the way, whose owner decides where the link leads.
+way_to() {
+  local rest="$1" at="" part target links=0
+  echo /
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$part" in
+      ''|.) continue ;;
+      ..) at="${at%/*}"; continue ;;
+    esac
+    if [ -L "$at/$part" ]; then
+      links=$((links + 1))
+      if [ "$links" -gt 40 ]; then return 1; fi
+      target="$(readlink "$at/$part")"
+      case "$target" in /*) at="" ;; esac
+      rest="$target/$rest"
+      continue
+    fi
+    at="$at/$part"
+    [ -e "$at" ] || return 1
+    printf '%s\n' "$at"
   done
 }
 
-# Whether the Operator can change PATH: write it, or give itself the right to because it is the Operator's own.
-can_change() { [ "$(stat -f %Su "$1")" = "$OP_USER" ] || can as_operator -w "$1"; }
+# Whether the Operator can change PATH: write it, or do some of that by an access list (test -w means all of it),
+# or give itself the right to because it is the Operator's own.
+can_change() {
+  if [ "$(stat -f %Su "$1")" = "$OP_USER" ] || acl_opens "$1"; then return 0; fi
+  can as_operator -w "$1"
+}
 
 # What the Operator can change in the folder $1, by owner, group or mode. An ACL is asked about one by one.
 open_below() {
@@ -330,36 +355,28 @@ open_below() {
   for id in $(id -G "$OP_USER"); do groups+=(-o -group "$id" -perm -0020); done
   find "$1" ! -type l \( -user "$OP_USER" -o -perm -0002 "${groups[@]}" \) -print 2>/dev/null | head -1
   find "$1" ! -type l -acl -print 2>/dev/null | while IFS= read -r path; do
-    if can as_operator -w "$path"; then printf '%s\n' "$path"; break; fi
-  done
+    if acl_opens "$path"; then printf '%s\n' "$path"; fi
+  done | head -1
 }
 
 # The Operator's tools run on it for the owner, and this script runs it too. So nothing of it may be changeable by
 # the Operator: each folder on the way of each link to it, the program, and its standard library.
 check_python() {
-  local path="$PYTHON" link part tries=0 parts told open
-  while :; do
-    parts="$(folders_above "$path")" || fail "no Python at $PYTHON"
-    while IFS= read -r part; do
-      if can_change "$part"; then fail "$OP_USER can change $part, which $PYTHON is in"; fi
-    done <<<"$parts"
-    if [ ! -L "$path" ]; then break; fi
-    link="$(readlink "$path")"
-    case "$link" in /*) path="$link" ;; *) path="$(dirname "$path")/$link" ;; esac
-    tries=$((tries + 1))
-    if [ "$tries" -gt 40 ]; then fail "no Python at $PYTHON"; fi
-  done
-  if can_change "$path"; then fail "$OP_USER can change $path"; fi
+  local path part way told open
+  way="$(way_to "$PYTHON")" || fail "no Python at $PYTHON"
+  while IFS= read -r path; do
+    if can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON is in"; fi
+  done <<<"$way"
   told="$(as_operator "$PYTHON" -I -c 'import sys, ensurepip, os, sysconfig
 if sys.version_info < (3, 11): sys.exit(1)
 paths = [sys.base_prefix, sysconfig.get_config_var("LIBDIR") or sys.base_prefix] + [sysconfig.get_path(n, vars={"base": sys.base_prefix, "installed_base": sys.base_prefix, "platbase": sys.base_exec_prefix, "installed_platbase": sys.base_exec_prefix}) for n in ("stdlib", "platstdlib")]
 print("\n".join(os.path.realpath(p) for p in dict.fromkeys(paths) if os.path.isdir(p)))')" \
     || fail "$OP_USER cannot use $PYTHON: it must be a whole Python 3.11 or later, in folders that every user can open"
   while IFS= read -r part; do
-    parts="$(folders_above "$part")"
+    way="$(way_to "$part")" || fail "$PYTHON is not whole: no $part"
     while IFS= read -r path; do
       if can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON uses"; fi
-    done <<<"$part"$'\n'"$parts"
+    done <<<"$way"
     if [ -e "$part/os.py" ] || [ -e "$part/lib-dynload" ]; then # the standard library: all of it
       open="$(open_below "$part")"
       if [ -n "$open" ]; then fail "$OP_USER can change $open, which $PYTHON uses"; fi
@@ -655,7 +672,7 @@ can as_operator -r "$REPO/backend/app/operator/mcp_server.py" \
   || fail "$OP_USER cannot read $REPO/backend/app/operator/mcp_server.py: TeamAI must be in a folder that every user can open, such as /opt/teamai"
 closed() {
   if [ ! -e "$1" ]; then echo "note: $1 does not exist yet (the backend creates it); not checked"; return 0; fi
-  if can as_operator -r "$1" || can as_operator -w "$1"; then fail "$OP_USER can read or change $1"; fi
+  if can as_operator -r "$1" || can_change "$1"; then fail "$OP_USER can read or change $1"; fi
   if [ -d "$1" ] && can as_operator -x "$1"; then fail "$OP_USER can enter $1"; fi
 }
 closed "$REPO/workflows"

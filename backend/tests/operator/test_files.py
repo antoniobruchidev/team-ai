@@ -183,9 +183,10 @@ def test_an_os_user_that_does_not_exist_is_a_clear_error():
         files.command(Settings(operator_os_user="no-such-harness-user"))
 
 
-def test_the_os_user_claude_defaults_to_its_home():
+def test_the_os_user_claude_defaults_to_its_home(monkeypatch):
     import pwd
 
+    monkeypatch.setattr(files, "_MAC", False)
     me = pwd.getpwuid(os.getuid())
     assert files.command(Settings(operator_os_user=me.pw_name))[-1] == f"{me.pw_dir}/.local/bin/claude"
 

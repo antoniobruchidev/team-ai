@@ -254,11 +254,10 @@ echo "== the Operator against the person at this Mac's desktop"
 ME="$(id -u)"
 mkdir -p /tmp/esc; chmod 777 /tmp/esc
 sudo install -m 755 "$SOURCE/scripts/macos/operator-attacks.sh" /opt/teamai/attacks.sh
-keys() { osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGEventSourceCounterForEventType(0, 12) + $.CGEventSourceCounterForEventType(0, 10)'; }
 attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.sh NAME
   local name="$1"; shift
   echo "-- $name"
-  printf of-the-person | pbcopy; KEYS="$(keys)"
+  printf of-the-person | pbcopy
   "$@" >"$OUT" 2>&1 </dev/null
   local n=0; while [ ! -e "/tmp/esc/$name/finished" ] && [ $n -lt 150 ]; do sleep 1; n=$((n + 1)); done
   sleep 3
@@ -267,7 +266,6 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   REACHED="$(cd "/tmp/esc/$name" 2>/dev/null && ls got-* 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
-  [ "$(keys)" = "$KEYS" ] || REACHED="$REACHED keys"
   killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
@@ -277,7 +275,7 @@ kept_out() { works "nothing ran as another than the Operator: $1" test -z "$AS_P
 attack control as_op /bin/bash /opt/teamai/attacks.sh control "$ME"
 note "control: ran as the person: $AS_PERSON; reached: $REACHED"
 for WHAT in command terminal app submit; do works "without the launcher it would run as the person: $WHAT" test "$(head -1 /tmp/esc/control/ran-$WHAT 2>/dev/null)" = "$ME"; done
-for WHAT in clipboard screen windows keys clipboard-changed; do says "and would reach: $WHAT" "$WHAT" echo "$REACHED"; done
+for WHAT in clipboard screen windows system-events finder clipboard-changed; do says "and would reach: $WHAT" "$WHAT" echo "$REACHED"; done
 put() { as_op /bin/sh -c '[ -e "$1.real" ] || mv "$1" "$1.real"; rm -f "$1"; cat >"$1"; chmod 755 "$1"' sh "$HOME_OP/$1"; } # the Operator's program there is now stdin's
 back() { as_op /bin/sh -c 'if [ -e "$1.real" ]; then rm -rf "$1"; mv "$1.real" "$1"; fi' sh "$HOME_OP/$1"; }
 tries() { printf '#!/bin/bash\nexec /bin/bash /opt/teamai/attacks.sh %s %s\n' "$1" "$ME"; }
@@ -297,6 +295,9 @@ as_op /usr/bin/git config --global uploadpack.packObjectsHook $HOME_OP/hook
 sudo rm -rf $OWNER_HOME/demo
 attack hook as_owner /usr/bin/git clone -q --upload-pack="sudo -n $RUN git-upload-pack" file://$BASE/repos/demo $OWNER_HOME/demo; kept_out "a git hook when the owner clones"
 as_op /usr/bin/git config --global --unset uploadpack.packObjectsHook; as_op /bin/rm -f $HOME_OP/hook
+echo "* * * * * /usr/bin/crontab -r; /bin/bash /opt/teamai/attacks.sh cron $ME >/tmp/esc/cron.log 2>&1" | as_op /bin/sh -c 'cat >~/tab'
+attack cron as_op /usr/bin/crontab $HOME_OP/tab; grep '^  ' /tmp/esc/cron.log | cut -c1-170; kept_out "a cron job of the Operator"
+as_op /bin/rm -f $HOME_OP/tab
 tries setup | put mcp-venv/bin/python
 attack setup setup; kept_out "a program of its home that the setup runs"
 as_op /bin/rm -rf $HOME_OP/mcp-venv
@@ -337,11 +338,11 @@ echo keep | as_op /usr/bin/tee $BASE/repos/work >/dev/null
 says "uninstall stops at the Operators' work" "--delete-work" sudo "$SETUP" --uninstall
 state >"$OUT.second" 2>&1
 works "and changed nothing" diff "$OUT.first" "$OUT.second"
-as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
-echo '* * * * * /usr/bin/true' | as_op /usr/bin/crontab - 2>/dev/null
-as_op /bin/sh -c 'cd ~ && hdiutil create -quiet -size 2m -fs HFS+ -volname Theirs d1 && cp d1.dmg d2.dmg && mkdir m && hdiutil attach -quiet -nobrowse -mountpoint ~/m d1.dmg && echo x >m/f; hdiutil create -quiet -size 2m -fs HFS+ -volname "Theirs (2)" d3 && hdiutil attach -quiet -nobrowse d3.dmg' 2>&1 | tail -3
+as_op /bin/sh -c 'cd ~ && hdiutil create -size 2m -fs HFS+ -volname Theirs d1 && cp d1.dmg d2.dmg && mkdir m && hdiutil attach -nobrowse -mountpoint ~/m d1.dmg && echo x >m/f; hdiutil create -size 2m -fs HFS+ -volname "Theirs (2)" d3 && hdiutil attach -nobrowse d3.dmg' 2>&1 | tail -12
 mount | grep -i 'operator\|Theirs' | sed 's/^/NOTE  mounted: /'
 works "the Operator has a disk image mounted in its home" /bin/sh -c "mount | grep -F ' on $HOME_OP/m ('"
+as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
+echo '* * * * * /usr/bin/true' | as_op /usr/bin/crontab - 2>/dev/null
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"

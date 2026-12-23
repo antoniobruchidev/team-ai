@@ -51,10 +51,13 @@ async def app_server(settings) -> asyncio.subprocess.Process:
 
 
 async def below(pid: int) -> list[int]:
-    for _ in range(200):
-        if found := server_proc.user_pids(pid, OP):
+    last = None
+    for _ in range(100):  # twice the same: the launcher first asks something as the Operator, for a moment
+        found = server_proc.user_pids(pid, OP)
+        if found and found == last:
             return found
-        await asyncio.sleep(0.05)
+        last = found
+        await asyncio.sleep(0.2)
     raise AssertionError(f"no process of {OP} below {pid}: {ps(pid)}")
 
 
@@ -185,6 +188,13 @@ def test_arguments_folder_output_and_exit_status_pass_the_launcher(tool, tmp_pat
     r = subprocess.run([*argv, *odd], input="typed\n", capture_output=True, text=True, cwd="/usr/share", umask=0o007)
     assert r.returncode == 7 and "error" in r.stderr, r
     assert r.stdout == "/usr/share\n" + "".join(f"<{a}>\n" for a in odd) + "typed\n27\n"
+
+
+def test_from_a_closed_folder_it_starts_in_the_operators_home(tool, tmp_path):
+    """A terminal starts in the person's home. A sign-in there said that it cannot read the current directory."""
+    argv = tool('use Cwd; print getcwd();')
+    tmp_path.chmod(0o700)
+    assert subprocess.run(argv, capture_output=True, text=True, cwd=tmp_path, stdin=subprocess.DEVNULL).stdout == files.OPERATOR_HOME
 
 
 def test_only_the_named_variables_reach_the_program(settings, tool):

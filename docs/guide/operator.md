@@ -145,7 +145,7 @@ Do not start them with `sudo -u harness-operator` from your desktop: that goes a
 
 To clone one of the Operator's repos, use the command that the script prints at its end.
 
-What is weaker there than on Linux: the Operator has no browser and no clipboard, so you open a sign-in page yourself, and pasting a picture works only through TeamAI. macOS puts the user in a few groups that every account is in. The Operator's jobs in `cron` and in its own session go on after Stop, as `cron` jobs do on Linux. The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
+What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. The Operator's jobs in `cron` and in its own session go on after Stop, as `cron` jobs do on Linux. The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
 
 ### The Operator's own repos
 
