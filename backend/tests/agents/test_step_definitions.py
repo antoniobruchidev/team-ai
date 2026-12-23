@@ -112,6 +112,25 @@ def test_a_scratch_folder_keeps_what_the_operator_writes_group_writable(tmp_path
     assert stat.S_IMODE((folder / "sub" / "f.txt").stat().st_mode) & 0o060 == 0o060
 
 
+def test_on_a_mac_the_scratch_folders_are_shared_by_its_own_acl(tmp_path, monkeypatch):
+    """macOS has no os.setxattr at all: each level gets an ACL that what is made inside inherits."""
+    shared = []
+    monkeypatch.setattr(definitions.sys, "platform", "darwin")
+    monkeypatch.setattr(definitions.macacl, "share", lambda fd: shared.append(os.fstat(fd).st_ino))
+    monkeypatch.delattr(os, "setxattr", raising=False)
+    folder = definitions.make_step_scratch(tmp_path, "r1", "judge")
+    assert shared == [p.stat().st_ino for p in (tmp_path / "steps", tmp_path / "steps/r1", folder)]
+
+
+def test_the_mac_acl_names_the_backends_user_and_the_group_and_is_inherited():
+    head, user, group, end = definitions.macacl.text(501, 350).split("\n")
+    assert head == "!#acl 1" and end == ""
+    assert user.startswith("user:::501:allow,file_inherit,directory_inherit:")
+    assert group.startswith("group:::350:allow,file_inherit,directory_inherit:")
+    rights = set(group.rsplit(":", 1)[1].split(","))
+    assert {"read", "write", "delete_child"} <= rights and not rights & {"delete", "writesecurity", "chown"}
+
+
 def test_removing_a_runs_scratch_logs_what_is_left(tmp_path, caplog):
     folder = definitions.make_step_scratch(tmp_path, "r1", "judge")
     (folder / "sub").mkdir()
