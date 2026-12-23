@@ -135,6 +135,18 @@ async def test_ordinary_code_runs(sb):
     assert await spawned.outcome() is None and _left(sb) == ([], [])
 
 
+async def test_what_the_guide_says_does_not_work_there(sb):
+    """docs/guide/security.md, "The sandbox on a Mac": should one of these work one day, the guide is wrong."""
+    got = await _attack(sb, """
+        import pwd
+        from multiprocessing import shared_memory
+        tried("user list", lambda: pwd.getpwuid(os.getuid()))
+        tried("shared memory", lambda: shared_memory.SharedMemory(create=True, size=10).name)
+        tried("name lookup", lambda: socket.gethostbyname("example.com"))
+        """, network=True)
+    assert got == []
+
+
 async def test_the_environment_is_clean(sb, monkeypatch):
     monkeypatch.setenv("SECRET_OF_THE_BACKEND", "s3cret")
     _, out, err = await _run(sb, "import os, json; print(json.dumps(dict(os.environ)))", env={"MINE": "1"})

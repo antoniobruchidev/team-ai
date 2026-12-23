@@ -88,8 +88,10 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(deny " + " ".join(LEFT_OPEN) + ")",
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
-        "(allow file-read-metadata "
+        "(deny file-test-existence)",  # open by default too: any path could be asked for
+        "(allow file-read-metadata file-test-existence "
         + each("literal", sorted({*LINKS, *seen, *ancestors([*folders, *SYSTEM_FILES, *seen])})) + ")",
+        "(allow file-test-existence " + each("literal", SYSTEM_FILES) + " " + each("subpath", folders) + ")",
         "(allow file-read* " + each("literal", SYSTEM_FILES) + " " + each("subpath", folders)
         + ' (subpath "/dev/fd"))',
         "(allow process-exec " + each("subpath", folders) + ")",
