@@ -2,7 +2,7 @@
   "name": "frontend",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.3.2",
+  "version": "0.3.90",
   "type": "module",
   "scripts": {
     "predev": "node scripts/prepare-gesture-model.mjs",
