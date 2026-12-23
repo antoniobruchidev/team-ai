@@ -1756,7 +1756,7 @@ chown tester: {UNITS}/teamai.service
 
 
 def unit_process(m: Machine) -> str:
-    return m.root(f"{USER_SYSTEMCTL} show teamai -p ActiveState,MainPID --value; "
+    return m.root(f"{USER_SYSTEMCTL} show teamai -p ActiveState,MainPID | sort; "
                   f"sha256sum {UNITS}/teamai.service 2>&1", check=False)
 
 
@@ -1767,12 +1767,13 @@ def changed_since_mark(m: Machine) -> str:
                   "-not -path /tmp -not -path '/tmp/systemd-private*' 2>/dev/null", check=False)
 
 
-def is_refused(m: Machine, name: str, place: str) -> str:
+def is_refused(m: Machine, name: str, *places: str) -> str:
+    """At one file, which can have several names."""
     m.root("touch /root/mark; sleep 1.1")
     done = m.terminal(name, m.command, [])
     m.fact(name, done.text)
     m.check(f"the install stops, asks nothing and names the file ({name})", done.code == 1 and not done.asked
-            and f"\n  {place}\n" in done.text and "Nothing was changed" in done.text, f"exit {done.code}: {done.text.strip()[-500:]}")
+            and any(f"\n  {place}\n" in done.text for place in places) and "Nothing was changed" in done.text, f"exit {done.code}: {done.text.strip()[-500:]}")
     changed = changed_since_mark(m)
     m.check(f"nothing was changed ({name})", not changed, changed.replace("\n", "; "))
     return done.text
@@ -1783,9 +1784,9 @@ def foreign_unit(m: Machine) -> None:
     m.root("loginctl enable-linger tester; sleep 3")  # the person's service runs without a login
     before = give_unit(m, "start")
     is_refused(m, "unit-at-home", f"{UNITS}/teamai.service")
-    m.check("the person's service runs on", before.startswith("active") and unit_process(m) == before, unit_process(m))
+    m.check("the person's service runs on", before.startswith("ActiveState=active\n") and unit_process(m) == before, unit_process(m))
     m.root(f"{USER_SYSTEMCTL} stop teamai; mv {UNITS}/teamai.service /etc/systemd/user/; {USER_SYSTEMCTL} daemon-reload")
-    is_refused(m, "unit-for-all", "/etc/systemd/user/teamai.service")
+    is_refused(m, "unit-for-all", "/etc/systemd/user/teamai.service", "/etc/xdg/systemd/user/teamai.service")  # a link on Debian
     m.root(f"""rm /etc/systemd/user/teamai.service
 runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Service]\\nEnvironment=OWN=1\\n" >{UNITS}/teamai.service.d/own.conf'""")
     said = is_refused(m, "drop-in", f"{UNITS}/teamai.service.d/own.conf")
@@ -1810,7 +1811,7 @@ runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Servic
     end = done.text[done.text.rfind("TeamAI is removed."):]
     m.check("the uninstall finishes, and says that it left the person's file", done.code == 0
             and f"did not write {UNITS}/teamai.service" in end, f"exit {done.code}: {done.text.strip()[-500:]}")
-    m.check("the person's service was neither stopped nor changed", before.startswith("active") and unit_process(m) == before,
+    m.check("the person's service was neither stopped nor changed", before.startswith("ActiveState=active\n") and unit_process(m) == before,
             unit_process(m))
     m.root(f"{USER_SYSTEMCTL} disable --now teamai; rm -r {UNITS}/teamai.service {UNITS}/teamai.service.d; "
            f"{USER_SYSTEMCTL} daemon-reload")

@@ -464,8 +464,8 @@ def test_what_happens_to_the_persons_unit_is_seen(machine, monkeypatch, wrong, s
     state = {"gone": False}
     monkeypatch.setattr(driver, "is_refused", lambda *a: "another program" if wrong == "blames" else
                         "To keep it, move it to another folder")
-    monkeypatch.setattr(driver, "give_unit", lambda m, verb: "active\n7")
-    monkeypatch.setattr(driver, "unit_process", lambda m: "inactive\n0" if wrong == "stopped" and state["gone"] else "active\n7")
+    monkeypatch.setattr(driver, "give_unit", lambda m, verb: "ActiveState=active\nMainPID=7")
+    monkeypatch.setattr(driver, "unit_process", lambda m: "ActiveState=inactive\nMainPID=0" if wrong == "stopped" and state["gone"] else "ActiveState=active\nMainPID=7")
     for name in ("be_installed", "run_again", "look_if_clean", "look_what_has_to_stay"):
         monkeypatch.setattr(driver, name, lambda *a, **kw: None)
 
