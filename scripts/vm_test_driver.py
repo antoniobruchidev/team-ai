@@ -180,14 +180,15 @@ class Machine:
         return done.stdout.strip()
 
     def terminal(self, name: str, command: str, answers: list[Answer], stop: Stop | None = None,
-                 user: str = "tester") -> Finished:
+                 user: str = "tester", silence_s: float = 1800) -> Finished:
         """The command as tester types it: in a login shell, on a terminal. It fails when any part of a pipe
         does: `curl | bash` would end well without a download."""
         self.note(f"$ {command}")
         password = Answer(r"\[sudo[^\n]*[Pp]assword[^\n]*: ?$", self.password, secret=True, limit=5)
         try:
             finished = use_terminal([*self._ssh, "-tt", f"{user}@127.0.0.1", f"exec bash -lic {shlex.quote(f'set -o pipefail; {command}')}"],
-                                    [password, *answers], self.run / f"{name}.terminal.txt", stop=stop)
+                                    [password, *answers], self.run / f"{name}.terminal.txt", stop=stop,
+                                    silence_s=silence_s)
         except Unexpected as problem:
             self._keep_questions(name, command, "stopped by the test", problem.asked)
             raise
@@ -1553,7 +1554,7 @@ def voice(m: Machine) -> None:
     m.check("nothing goes on in the background after it", not left, left)
     m.fact("what the stopped download left", m.root(f"du -ah {HOME}/.cache/huggingface | sort -h | tail -5", check=False))
     healthy(m, "after the stopped download")
-    done = m.terminal("voice", "teamai setup", answers)
+    done = m.terminal("voice", "teamai setup", answers, silence_s=6000)  # it shows nothing on a slow line
     m.fact("setting voice up", done.text)
     warned = done.text.find("half an hour")
     m.check("before the download it says that this can take long, and that Ctrl-C is safe", 0 <= warned
