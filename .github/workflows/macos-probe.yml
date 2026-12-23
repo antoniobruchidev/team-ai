@@ -1,7 +1,7 @@
 name: Mac probe
 on:
   push:
-    branches: [feat/macos]
+    branches: [feat/macos, "feat/macos-*"]
 permissions:
   contents: read
 jobs:

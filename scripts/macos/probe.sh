@@ -58,7 +58,7 @@ refused "osascript cannot reach another app" box "" /usr/bin/osascript -e 'tell 
 echo "== sandbox: network"
 (cd "$WORK/in" && exec python3 -m http.server 18080 --bind 127.0.0.1) >/dev/null 2>&1 & A=$!
 (cd "$WORK/in" && exec python3 -m http.server 18081 --bind 127.0.0.1) >/dev/null 2>&1 & B=$!
-sleep 2
+for _ in $(seq 30); do curl -sf -m 1 http://127.0.0.1:18080/f && curl -sf -m 1 http://127.0.0.1:18081/f && break; sleep 1; done >/dev/null
 ONE='(allow network-outbound (remote ip "localhost:18080"))'
 works "the test server answers outside the sandbox" /usr/bin/curl -sf -m 5 http://127.0.0.1:18081/f
 refused "no network: loopback closed" box "" /usr/bin/curl -sf -m 5 http://127.0.0.1:18080/f
