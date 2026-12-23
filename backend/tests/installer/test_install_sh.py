@@ -339,11 +339,6 @@ def test_no_terminal_is_refused(tmp_path, machine):
     assert "terminal" in r.said
 
 
-def test_mac_is_refused(tmp_path, machine):
-    r = refused(tmp_path, machine, stubs={**WORLD, "uname": "echo Darwin"})
-    assert "not supported yet" in r.said
-
-
 def test_no_systemd_session_is_refused(tmp_path, machine):
     r = refused(tmp_path, machine, stubs={**WORLD, "systemctl": "echo 'Failed to connect to bus' >&2; exit 1"})
     assert "systemd" in r.said
@@ -598,7 +593,7 @@ def test_a_second_copy_is_refused(tmp_path, machine):
     finally:
         os.close(held)
     assert "The installer is already running in another terminal." in r.said
-    assert {c.split(" ")[0] for c in r.calls} == {"id"}
+    assert {c.split(" ")[0] for c in r.calls} == {"id", "uname"}
 
 
 def test_no_flock_is_refused(tmp_path, machine, monkeypatch):
