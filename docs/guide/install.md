@@ -170,10 +170,12 @@ If the computer stops during an uninstall, run `teamai uninstall` again. It fini
 
 ## No sudo?
 
-Some computers, often Debian, have no `sudo`, or your account may not use it. The installer stops and shows the command to run. It asks for the root password. For example, on Debian or Ubuntu without `sudo`:
+Some computers, often Debian, have no `sudo`, or your account may not use it. The installer stops and shows the command to run. On Debian it asks for the root password:
 
 ```bash
 su - -c 'apt-get install -y sudo && usermod -aG sudo YOUR_USER_NAME'
 ```
+
+On Ubuntu root has no password. Someone whose account is an administrator of that computer has to run `sudo usermod -aG sudo YOUR_USER_NAME`.
 
 Then restart the computer and run the install command again.

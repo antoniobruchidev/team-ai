@@ -422,6 +422,16 @@ def test_user_without_sudo_gets_the_fix(tmp_path, machine):
     assert list((machine.root / "opt").iterdir()) == []
 
 
+@pytest.mark.parametrize("os_release, advice, not_said", [
+    (UBUNTU_2404, "\n  sudo usermod -aG sudo someone", "su - -c"),  # root has no password there
+    (DEBIAN_12, "\n  su - -c 'usermod -aG sudo someone'", "wheel"),
+    (FEDORA, "\n  su - -c 'usermod -aG wheel someone'", "-aG sudo")])
+def test_the_fix_for_an_account_without_sudo_works_on_that_system(tmp_path, machine, os_release, advice, not_said):
+    tools = {name: "exit 9" for name in ("bwrap", "pasta", "nft", "ip")}
+    r = run_installer(tmp_path, stubs={**WORLD, **tools, "sudo": "exit 1"}, os_release=os_release)
+    assert r.code == 1 and advice in r.said and not_said not in r.said
+
+
 def test_no_sudo_program_gets_the_fix(tmp_path, machine, monkeypatch):
     monkeypatch.setattr(f"{__name__}.FORBIDDEN", [n for n in FORBIDDEN if n != "sudo"])
     r = run_installer(tmp_path, stubs={k: v for k, v in WORLD.items() if k != "sudo"})
@@ -575,6 +585,26 @@ def test_the_same_command_again_starts_a_bus_that_was_installed_meanwhile(tmp_pa
     r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS})
     assert_handed_over(r, machine, "app")
     assert (machine.fake / "run/bus").is_socket() and not r.called("sudo")
+    assert "TeamAI restarts" in r.out
+
+
+@pytest.mark.parametrize("bus", ["runs", "does not start"])
+def test_a_teamai_that_a_restart_would_not_help_is_not_restarted(tmp_path, machine, bus):
+    machine.install(VERSION)
+    if bus != "runs":
+        machine.without_bus(comes=False)
+    r = run_installer(tmp_path, stubs=WORLD)
+    assert_handed_over(r, machine, "app")
+    assert "TeamAI restarts" not in r.out and not [call for call in r.calls if "restart teamai" in call]
+
+
+def test_teamai_restarts_after_its_users_bus_started(tmp_path, machine):
+    machine.install(VERSION)
+    machine.without_bus()
+    r = run_installer(tmp_path, stubs={**WORLD, "systemctl": BUS_STARTS})
+    calls = r.called("systemctl")
+    assert calls[-1] == "systemctl --user restart teamai" and calls.count(calls[-1]) == 1
+    assert calls.index("systemctl --user start dbus.socket") < len(calls) - 1
 
 
 def test_other_linux_waits_for_the_users_bus(tmp_path, machine):
@@ -686,6 +716,25 @@ def test_environment_that_does_not_work_stops(tmp_path, machine, problem):
     r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
     assert r.code == 1 and not (machine.opt / "app").exists()
     assert not any("app.installer" in c for c in r.calls)
+
+
+def test_a_network_that_stalls_does_not_hang_it(tmp_path, machine):
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
+    assert all("--connect-timeout " in call and "--speed-time " in call and "--speed-limit " in call
+               for call in r.called("curl"))
+    assert "-c http.lowSpeedLimit=" in r.called("git")[0] and "-c http.lowSpeedTime=" in r.called("git")[0]
+
+
+@pytest.mark.parametrize("name, when, said", [
+    ("rm", "*app.next", "could not be deleted"), ("mkdir", "*.download", "could not be made"),
+    ("mkdir", "*/dist", "could not be made"), ("mv", "*/app", "could not be put in its place"),
+    ("mv", "*.venv", "could not be put in its place"), ("mktemp", "*", "temporary folder")])
+def test_a_small_step_that_fails_says_what_happened_and_how_to_go_on(tmp_path, machine, name, when, said):
+    real = shutil.which(name, path="/usr/bin:/bin")
+    stub = f'for last; do :; done; case "$last" in {when}) echo "{name}: no space" >&2; exit 1 ;; esac; exec {real} "$@"'
+    r = run_installer(tmp_path, stubs={**WORLD, name: stub}, answers="y\n")
+    assert r.code == 1 and said in r.said and "run the same command again" in r.said, r
+    assert not any("app.installer install" in call for call in r.calls)
 
 
 def test_leftover_download_is_discarded(tmp_path, machine):

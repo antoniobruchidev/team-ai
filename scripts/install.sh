@@ -26,6 +26,13 @@ die_resumable() { die "$1
 To continue, run the same command again:
   $COMMAND"; }
 
+# must WHAT COMMAND...: WHAT is the sentence for when the command fails, which says itself why.
+must() {
+  local what="$1"
+  shift
+  "$@" || die_resumable "$what The reason is above."
+}
+
 # stop_if_killed STATUS: for a failure the script would otherwise work around. Ctrl-C can reach only
 # the program that runs (sudo gives it a terminal of its own), and it means stop, not "that failed".
 stop_if_killed() { [ "$1" -lt 128 ] || die_resumable "Stopped."; }
@@ -114,10 +121,11 @@ check_account() {
   esac
 }
 
-# Sets SYSTEM (its name) and AUTOMATIC (yes when this script can install its packages).
+# Sets SYSTEM (its name), SYSTEM_ID and AUTOMATIC (yes when this script can install its packages).
 read_system() {
   local line value id="" version=""
   SYSTEM="this Linux"
+  SYSTEM_ID=""
   AUTOMATIC=no
   [ -r "$ROOT/etc/os-release" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -130,6 +138,7 @@ read_system() {
       PRETTY_NAME=*) SYSTEM="$value" ;;
     esac
   done <"$ROOT/etc/os-release"
+  SYSTEM_ID="$id"
   case "$id" in
     ubuntu) if [ -n "$version" ] && at_least "$version" 24.04; then AUTOMATIC=yes; fi ;;
     debian) if [ -n "$version" ] && at_least "$version" 12; then AUTOMATIC=yes; fi ;;
@@ -208,7 +217,8 @@ The installer leaves that TeamAI and its keys alone. $left"
 imports() {
   local scratch status=0
   [ -x "$2/bin/python" ] || return 1
-  scratch="$(mktemp -d)" || die_resumable "A temporary folder could not be made."
+  scratch="$(mktemp -d)" ||
+    die_resumable "A temporary folder could not be made in ${TMPDIR:-/tmp}. If that disk is full, make some space."
   (cd "$3/backend" && HOME="$scratch" HARNESS_DATA_DIR="$scratch/data" PYTHONDONTWRITEBYTECODE=1 \
     "$2/bin/python" -c "import $1") >/dev/null 2>"$scratch/errors" 9<&- || status=$?
   IMPORT_ERRORS="$(<"$scratch/errors")"
@@ -224,16 +234,16 @@ imports() {
 make_environment() {
   local folder="$1" env="$1/backend/.venv"
   say "Making TeamAI's Python environment, which holds the libraries it needs. This takes a few minutes."
-  rm -rf -- "$env.new" "$env.old"
+  must "What is left of an earlier environment in $folder/backend could not be deleted." rm -rf -- "$env.new" "$env.old"
   "$PYTHON" -m venv "$env.new" 9<&- || die_resumable "Python could not make an environment."
   "$env.new/bin/python" -m pip install --isolated --no-input --disable-pip-version-check --quiet \
     --require-hashes -r "$folder/backend/requirements.lock" 9<&- ||
     die_resumable "The Python libraries could not be installed. Check the internet connection."
   imports app.main "$env.new" "$folder" ||
     die_resumable "The new Python environment does not run TeamAI: $IMPORT_ERRORS"
-  if [ -e "$env" ]; then mv -T -- "$env" "$env.old"; fi
-  mv -T -- "$env.new" "$env"
-  rm -rf -- "$env.old"
+  if [ -e "$env" ]; then must "The old Python environment could not be moved away." mv -T -- "$env" "$env.old"; fi
+  must "The new Python environment could not be put in its place." mv -T -- "$env.new" "$env"
+  must "The old Python environment, $env.old, could not be deleted." rm -rf -- "$env.old"
 }
 
 # --- an earlier run ---
@@ -293,7 +303,7 @@ check_space() {
 # --- steps that change the computer ---
 
 check_sudo() {
-  local install="apt-get install -y sudo && " group=sudo status=0
+  local install="apt-get install -y sudo && " group=sudo status=0 fix
   if [ "$AUTOMATIC" != yes ]; then install=""; group=wheel; fi
   if ! command -v sudo >/dev/null; then
     die_resumable "This computer has no sudo, which the installer needs for a few steps. Install it and allow your account:
@@ -308,9 +318,16 @@ It asks for the root password. Then restart the computer."
   status=0
   sudo -v 9<&- || status=$?
   stop_if_killed "$status"
-  [ "$status" = 0 ] || die_resumable "Your account may not use sudo, or the password was wrong.
-If it was not the password, allow your account with this command, which asks for the root password:
-  su - -c 'usermod -aG $group $ACCOUNT'
+  if [ "$status" = 0 ]; then return 0; fi
+  if [ "$SYSTEM_ID" = ubuntu ]; then # root has no password there
+    fix="your account is not an administrator of this computer. Someone who is can allow it with:
+  sudo usermod -aG $group $ACCOUNT"
+  else
+    fix="allow your account with this command, which asks for the root password:
+  su - -c 'usermod -aG $group $ACCOUNT'"
+  fi
+  die_resumable "Your account may not use sudo, or the password was wrong.
+If it was not the password, $fix
 Then restart the computer."
 }
 
@@ -371,7 +388,7 @@ Restart the computer afterwards, and run: teamai status"
 
 has_command() { command -v "$1" >/dev/null || [ -x "$ROOT/usr/sbin/$1" ] || [ -x "$ROOT/sbin/$1" ]; }
 
-find_missing_requirements() {
+start_bus_and_find_missing() {
   local status=0
   MISSING=()
   has_command git || MISSING+=("git")
@@ -387,13 +404,13 @@ find_missing_requirements() {
 }
 
 wait_for_requirements() {
-  find_missing_requirements
+  start_bus_and_find_missing
   while [ ${#MISSING[@]} -gt 0 ]; do
     printf '\nOn %s you install the system packages yourself. TeamAI still needs:\n' "$SYSTEM" >&4
     printf '   %s\n' "${MISSING[@]}" >&4
     printf 'Install them in another terminal, then press Enter here (Ctrl-C stops). ' >&4
     IFS= read -r _ <&3 || die_resumable "TeamAI cannot be installed without them."
-    find_missing_requirements
+    start_bus_and_find_missing
   done
 }
 
@@ -407,8 +424,8 @@ prepare_folder() {
   "${make[@]}" 9<&- || die_resumable "The folder /opt/teamai could not be made."
 }
 
-fetch() { # fetch URL FILE
-  curl -fL --proto '=https' --proto-redir '=https' --retry 3 --progress-bar -o "$2" "$1" 9<&- ||
+fetch() { # fetch URL FILE. A minute with almost nothing coming in is a failure, here and for git.
+  curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 --retry 3 --progress-bar -o "$2" "$1" 9<&- ||
     die_resumable "The download failed: $1"
 }
 
@@ -416,30 +433,31 @@ fetch() { # fetch URL FILE
 download() {
   local next="$OPT/app.next" name="teamai-frontend-$VERSION.tar.gz" files sum=""
   say "Downloading TeamAI $VERSION."
-  rm -rf -- "$next"
-  GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false -c init.defaultBranch=main clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
+  must "What is left of an earlier download, $next, could not be deleted." rm -rf -- "$next"
+  GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false -c init.defaultBranch=main \
+    -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
     die_resumable "TeamAI could not be downloaded. Check the internet connection."
 
   say "Downloading its web pages, already built, and comparing them with their published checksum."
   files="$next/.download"
-  mkdir -- "$files"
+  must "The folder $files could not be made." mkdir -- "$files"
   fetch "$SOURCE/releases/download/v$VERSION/$name" "$files/$name"
   fetch "$SOURCE/releases/download/v$VERSION/$name.sha256" "$files/$name.sha256"
   read -r sum _ <"$files/$name.sha256" || true
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die_resumable "The published checksum could not be read, so the download is not used."
   (cd "$files" && printf '%s  %s\n' "$sum" "$name" | sha256sum -c --status -) ||
     die_resumable "The downloaded web pages do not match their published checksum, so they are not used."
-  mkdir -p -- "$next/frontend/dist"
+  must "The folder for the web pages could not be made." mkdir -p -- "$next/frontend/dist"
   tar -xzf "$files/$name" -C "$next/frontend/dist" || die_resumable "The web pages could not be unpacked."
   [ -f "$next/frontend/dist/index.html" ] || die_resumable "The downloaded web pages are not complete."
-  rm -rf -- "$files"
+  must "The downloaded files, $files, could not be deleted." rm -rf -- "$files"
 }
 
 # --- the end of this stage ---
 
 hand_over() { # hand_over FOLDER: descriptor 9, the lock, stays open on purpose
   local backend="$OPT/$1/backend"
-  cd "$backend"
+  must "TeamAI's folder could not be opened." cd "$backend"
   trap - INT
   exec "$backend/.venv/bin/python" -m app.installer install <"$TTY" 3<&- 4>&-
 }
@@ -466,6 +484,7 @@ main() {
     # TeamAI already runs. If its sandbox was off only because the bus was missing, start the bus and
     # restart it so it finds the sandbox now; when the bus is still missing, the sandbox check says what to do.
     if [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ] && start_user_bus; then
+      say "Your account's D-Bus was not running and is now. TeamAI restarts once, so that it finds its sandbox."
       systemctl --user restart teamai >/dev/null 2>&1 9<&- || true
     fi
     hand_over app
@@ -484,7 +503,7 @@ main() {
   download
   make_environment "$OPT/app.next"
   if [ "$PLAN" = upgrade ]; then hand_over app.next; fi # the switch comes later, with a way back
-  mv -T -- "$OPT/app.next" "$OPT/app"
+  must "The downloaded TeamAI could not be put in its place." mv -T -- "$OPT/app.next" "$OPT/app"
   hand_over app
 }
 
