@@ -301,6 +301,10 @@ def test_what_an_uninstall_leaves_is_seen(machine):
     assert "kept" in look([])  # what the uninstaller promised to keep
     assert "only what" in look(["/etc/sudoers.d/harness-operator"])
     assert "no user" in look([], "harness-operator:x:990:")
+    aside = "/home/tester/.config/.harness.teamai-20261223-020701-0.4.0"
+    assert "only what" in look(["/home/tester/.config/harness", aside])
+    machine.put_aside = frozenset({aside})
+    assert not look(["/home/tester/.config/harness", aside]) and "kept" in look(["/home/tester/.config/harness"])
 
 
 def test_kept_folders_have_to_be_closed_to_the_old_number(machine):

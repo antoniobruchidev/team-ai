@@ -159,6 +159,8 @@ def _plain(text: str) -> str:
 
 
 class Machine:
+    put_aside: frozenset[str] = frozenset()  # by an upgrade that was undone before: an uninstall names and keeps it
+
     def __init__(self, image: str, run: Path, port: int, url: str):
         self.image, self.run, self.url = image, run, url
         options = (run / "ssh_options").read_text().splitlines()
@@ -946,6 +948,7 @@ BACKUPS = f"{HOME}/.local/share/teamai-backups"  # there once an upgrade made on
 
 def look_if_clean(m: Machine, when: str, kept: set[str], may: frozenset[str] | set[str] = frozenset({BACKUPS})) -> None:
     left = {name for name in everything_named_teamai(m).split("\n") if name}
+    kept = kept | m.put_aside if kept else kept
     m.check(f"only what the uninstaller names is left {when}", left <= kept | may, "; ".join(sorted(left)) or "nothing")
     m.check(f"what it promised is kept {when}", kept <= left, "missing: " + ("; ".join(sorted(kept - left)) or "nothing"))
     m.fact(f"left {when}", "\n".join(sorted(left)))
@@ -1245,6 +1248,7 @@ def cut_uninstall(m: Machine) -> None:
     """The power goes while the Operator's files are copied, and while the program is deleted. Each time both
     ways go on: `teamai uninstall`, and the same command as for the install."""
     make_large(m)
+    look_for_put_aside(m)
     before, files = belongings(m), operator_files(m)
     packages = "'opt/teamai/{}/backend/.venv/lib/python3*/site-packages'"
     whole = int(m.root(f"python3 - <<'PY'\n{LOOK}\nprint(names_in({packages.format('app')}))\nPY"))
@@ -1277,6 +1281,12 @@ def cut_uninstall(m: Machine) -> None:
                 look_if_clean(m, f"at the end, {when}", KEPT)
 
 
+def look_for_put_aside(m: Machine) -> None:
+    m.put_aside = frozenset(name for name in everything_named_teamai(m).split("\n")
+                            if re.search(r"/\.(teamai|harness|tickets)\.teamai-20\d{6}-", name))
+    m.fact("put aside by an upgrade that was undone", "\n".join(sorted(m.put_aside)))
+
+
 def finish_uninstall(m: Machine, name: str, when: str) -> None:
     done = m.terminal(f"{name}-finish", "teamai uninstall", FINISH)
     m.fact(f"finishing the uninstall {when}", done.text)
@@ -1307,6 +1317,7 @@ SETUP = [Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subsc
 
 def leftovers(m: Machine) -> None:
     make_large(m)
+    look_for_put_aside(m)
     before, files = belongings(m), operator_files(m)
     number = m.root(f"id -u {OPERATOR}")
     m.remember("large")
