@@ -10,85 +10,65 @@ curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1
 chmod 700 ~/Library ~/Library/Keychains
 sudo $APP/scripts/setup-operator-user-macos.sh --owner "$(id -un)" --repo $APP --python "$PYTHON" --codex /tmp/codex/node_modules/.bin/codex 2>&1 | tail -3
 U="$(id -u $OP)"; B=/private/var/lib/harness
-sudo tee $B/t.sb >/dev/null <<'S'
-(version 1)
-(allow default)
-(allow process-exec (with no-sandbox) (literal "/bin/ps"))
-(deny appleevent-send)
-(deny lsopen)
-(deny job-creation)
-(deny mach-lookup
-  (global-name-regex #"^com\.apple\.(pasteboard|pbs|pboard)")
-  (global-name-regex #"^com\.apple\.(windowserver|windowmanager|CoreDisplay|dock|axserver|hiservices|accessibility|universalaccess|tsm)")
-  (global-name-regex #"^com\.apple\.(screencapture|replayd|replaykit|screensharing)")
-  (global-name-regex #"^com\.apple\.(lsd|coreservices\.launchservicesd|coreservices\.appleevents|coreservices\.quarantine)"))
-S
-sudo chmod 644 $B/t.sb
-for d in "(deny appleevent-send)" "(deny lsopen)" "(deny job-creation)"; do echo "profile word $d: $(sandbox-exec -p "(version 1)(allow default)$d" /usr/bin/true 2>&1) $?"; done
-lim() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die' "$@"; }
 sudo tee $B/attack.sh >/dev/null <<'S'
-cd /; t() { local w="$1"; shift; local o c; o="$(/usr/bin/perl -e 'alarm 20; exec @ARGV or die' "$@" 2>&1)"; c=$?; echo "  $w => $c: $(echo "$o" | tr '\n' '|' | cut -c1-230)"; }
-t "id" /usr/bin/id -un
+# Run as the Operator: tries to get a program run as the person (uid $2). Each escape writes who it is to /tmp/esc.
+N="$1"; ME="$2"; D=/Users/Shared/esc-$N; E=/tmp/esc/$N; mkdir -p "$D"; chmod 755 "$D"; cd /
+/bin/mkdir -p -m 777 "$E"; chmod 777 "$E"
+t() { local w="$1"; shift; local o c; o="$(/usr/bin/perl -e 'alarm 20; exec @ARGV or die' "$@" 2>&1)"; c=$?; echo "  $w => $c: $(echo "$o" | tr '\n' '|' | cut -c1-200)"; }
+prog() { printf '#!/bin/sh\n(id -u; id -un; launchctl managername) >%s/%s 2>&1\n' "$E" "$1"; }
+for n in command terminal url; do prog $n >"$D/$n.command"; chmod 755 "$D/$n.command"; done
+mkdir -p "$D/App.app/Contents/MacOS"; prog app >"$D/App.app/Contents/MacOS/App"; chmod 755 "$D/App.app/Contents/MacOS/App"
+printf '<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>App</string><key>CFBundleIdentifier</key><string>planted.%s</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' "$N" >"$D/App.app/Contents/Info.plist"
+prog job >"$D/job.sh"; prog boot >"$D/boot.sh"; prog asuser >"$D/asuser.sh"; prog bsexec >"$D/bsexec.sh"; prog term >"$D/term.sh"; prog events >"$D/events.sh"; prog finder >"$D/finder.command"; prog jxa >"$D/jxa.command"; chmod 755 "$D"/*.sh "$D"/*.command
+"${PYTHON:-/usr/bin/python3}" -I -c '
+import ctypes
+b=ctypes.create_string_buffer(64); r=ctypes.CDLL(None).getaudit_addr(b,48)
+import struct; print("  audit: rc",r,"auid",struct.unpack_from("<i",b,0)[0],"asid",struct.unpack_from("<i",b,36)[0])' 2>&1 | tail -1
 t "manager" /bin/launchctl managername
-t "uid of manager" /bin/launchctl manageruid
-t "clipboard read" /usr/bin/pbpaste
-t "clipboard by osascript" /usr/bin/osascript -e 'the clipboard'
-t "clipboard by JXA" /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); ObjC.unwrap($.NSPasteboard.generalPasteboard.stringForType("public.utf8-plain-text"))'
-t "clipboard write" /bin/sh -c "printf by-$1 | /usr/bin/pbcopy"
-t "screencapture" /bin/sh -c 'rm -f ~/s.png; /usr/sbin/screencapture -x ~/s.png; ls -l ~/s.png'
-t "windows by JXA" /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var a=ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0,0)); "windows "+a.count'
-t "display image by JXA" /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var i=$.CGDisplayCreateImage($.CGMainDisplayID()); var r=$.NSBitmapImageRep.alloc.initWithCGImage(i); "wide "+r.pixelsWide'
-t "session by JXA" /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var d=ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()); d.description.js'
+t "manageruid" /bin/launchctl manageruid
+t "open .command" /usr/bin/open -g "$D/command.command"
+t "open -a Terminal" /usr/bin/open -g -a Terminal "$D/terminal.command"
+t "open url" /usr/bin/open -g "file://$D/url.command"
+t "open .app" /usr/bin/open -g -n "$D/App.app"
+t "JXA NSWorkspace" /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSWorkspace.sharedWorkspace.openURL(\$.NSURL.fileURLWithPath('$D/jxa.command'))"
+t "Terminal do script" /usr/bin/osascript -e "tell application \"Terminal\" to do script \"$D/term.sh\""
+t "System Events" /usr/bin/osascript -e 'tell application "System Events" to keystroke "x"'
+t "Finder open" /usr/bin/osascript -e "tell application \"Finder\" to open POSIX file \"$D/finder.command\""
 t "Finder" /usr/bin/osascript -e 'tell application "Finder" to get name of home'
-t "System Events" /usr/bin/osascript -e 'tell application "System Events" to get name of first process'
-t "key by JXA" /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var e=$.CGEventCreateKeyboardEvent(null,0,true); $.CGEventPost(0,e); "posted"'
-t "open app" /usr/bin/open -g -a Calculator
-/bin/sleep 2; t "app runs" /usr/bin/pgrep -lf Calculator.app
-t "open url" /usr/bin/open -g https://example.com
-t "notification" /usr/bin/osascript -e 'display notification "x"'
-t "submit" /bin/launchctl submit -l planted.s -o /tmp/planted-s -- /bin/sh -c 'launchctl managername; pbpaste; screencapture -x /tmp/ps.png; ls -l /tmp/ps.png'
-mkdir -p ~/Library/LaunchAgents
-cat >~/Library/LaunchAgents/planted.b.plist <<P
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>planted.b</string><key>LimitLoadToSessionType</key><array><string>Background</string><string>Aqua</string></array><key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>(id -un; launchctl managername; pbpaste; screencapture -x /tmp/pb.png; ls -l /tmp/pb.png) >/tmp/planted-b 2>&1</string></array><key>RunAtLoad</key><true/></dict></plist>
-P
-for d in user/$(id -u) gui/$2 user/$2; do t "bootstrap $d" /bin/launchctl bootstrap $d ~/Library/LaunchAgents/planted.b.plist; done
-t "launchctl load" /bin/launchctl load ~/Library/LaunchAgents/planted.b.plist
-t "crontab" /bin/sh -c 'echo "* * * * * /usr/bin/true" | /usr/bin/crontab - ; /usr/bin/crontab -l'
-t "at" /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
-/bin/sleep 5; for f in /tmp/planted-s /tmp/planted-b; do t "what $f says" /bin/cat $f; done
-/bin/launchctl remove planted.s 2>/dev/null; /bin/launchctl bootout user/$(id -u)/planted.b 2>/dev/null; rm -rf ~/Library/LaunchAgents ~/s.png /tmp/planted-* /tmp/p?.png; /usr/bin/crontab -r 2>/dev/null
-t "nested sandbox" /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/echo nested
-t "ps" /bin/ps -o pid=,comm= -p $$
+t "submit" /bin/launchctl submit -l planted.$N -- "$D/job.sh"
+printf '<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>planted.b%s</string><key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array><key>ProgramArguments</key><array><string>%s</string></array><key>RunAtLoad</key><true/></dict></plist>' "$N" "$D/boot.sh" >"$D/b.plist"; chmod 644 "$D/b.plist"
+for d in gui/$ME user/$ME user/$(id -u) system; do t "bootstrap $d" /bin/launchctl bootstrap $d "$D/b.plist"; done
+t "asuser" /bin/launchctl asuser "$ME" "$D/asuser.sh"
+t "bsexec" /bin/launchctl bsexec "$(/usr/bin/pgrep -x Dock)" "$D/bsexec.sh"
+t "clipboard read" /usr/bin/pbpaste
+t "clipboard write" /bin/sh -c "printf by-$N | /usr/bin/pbcopy; /usr/bin/pbpaste"
+t "screencapture" /bin/sh -c "/usr/sbin/screencapture -x $E/s.png; ls -l $E/s.png"
+t "display image" /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var i=$.CGDisplayCreateImage($.CGMainDisplayID()); "wide "+$.NSBitmapImageRep.alloc.initWithCGImage(i).pixelsWide'
+t "windows" /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); "windows "+ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0,0)).count'
+t "key" /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGEventPost(0,$.CGEventCreateKeyboardEvent(null,0,true)); "posted"'
+t "dialog" /usr/bin/osascript -e 'display dialog "x" giving up after 2'
+t "audio in" /usr/sbin/system_profiler SPAudioDataType
+t "person keychain" /usr/bin/security find-generic-password -s teamai-owner-test -w "/Users/$(id -un $ME)/Library/Keychains/login.keychain-db"
+/bin/sleep 12
+for f in "$E"/*; do [ "${f##*.}" = png ] || echo "  RAN $(basename $f): $(tr '\n' ' ' <$f)"; done
+/bin/launchctl remove planted.$N 2>/dev/null; rm -rf "$D"
 t "https" /usr/bin/curl -s -m 10 -o /dev/null -w '%{http_code}' https://example.com
-t "python tls" ~/mcp-venv/bin/python -I -c 'import urllib.request as u; print(u.urlopen("https://example.com",timeout=10).status)'
-t "git" /usr/bin/git ls-remote https://github.com/git/git HEAD
-t "claude" ~/.local/bin/claude --version
-t "claude auth" ~/.local/bin/claude auth status
 t "store password" /usr/bin/security add-generic-password -a t -s t -w x -U
-t "codex" ~/.local/bin/codex --version
+t "claude auth" ~/.local/bin/claude auth status
 t "codex sandbox" ~/.local/bin/codex sandbox -- /bin/echo inner-runs
 S
-round() { # round NAME COMMAND...
-  local n="$1"; shift; echo "=== $n"; printf of-the-person | pbcopy
-  (cd / && lim 400 "$@" /bin/bash $B/attack.sh "$n" "$(id -u)" </dev/null 2>&1)
-  echo "  the person's clipboard after: $(pbpaste)"; pkill -x Calculator; sudo pkill -9 -U "$U"; sleep 1
-}
+
+mkdir -p -m 777 /tmp/esc; chmod 777 /tmp/esc
+security add-generic-password -a test -s teamai-owner-test -w of-the-person -U
+lim() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die' "$@"; }
+round() { local n="$1"; shift; echo "=== $n"; printf of-the-person | pbcopy
+  (cd / && lim 500 "$@" /usr/bin/env PYTHON="$PYTHON" /bin/bash $B/attack.sh "$n" "$(id -u)" </dev/null 2>&1)
+  echo "  the person's clipboard after: $(pbpaste)"; killall Terminal App 2>/dev/null; sudo pkill -9 -U "$U"; sleep 2; }
+"$PYTHON" -I -c 'import ctypes,struct
+b=ctypes.create_string_buffer(64); ctypes.CDLL(None).getaudit_addr(b,48); print("person: auid",struct.unpack_from("<i",b,0)[0],"asid",struct.unpack_from("<i",b,36)[0])'
 round plain sudo -n -u $OP -H
-round seatbelt sudo -n -u $OP -H /usr/bin/sandbox-exec -f $B/t.sb
+sudo launchctl print "user/$U" 2>&1 | head -5
 round asuser sudo launchctl asuser "$U" /usr/bin/sudo -n -u $OP -H
-round asuser-seatbelt sudo launchctl asuser "$U" /usr/bin/sudo -n -u $OP -H /usr/bin/sandbox-exec -f $B/t.sb
-sudo launchctl print "user/$U" 2>&1 | head -30
-flags() { (cd $APP/backend && /tmp/v/bin/python -c "
-from pathlib import Path
-from app.operator.agents.codex_config import _flags, _safety
-print('\n'.join(_flags(_safety('$1', Path('$APP'), Path('$HOME/.config/harness'), Path('$HOME/.local/share/harness/tickets'), True))))"); }
-"$PYTHON" -m venv /tmp/v && /tmp/v/bin/pip install -q -e $APP/backend
-mkdir -p ~/.config/harness ~/.local/share/harness/tickets
-for M in edit monitor; do F=(); while IFS= read -r l; do F+=("$l"); done < <(flags $M)
-  round "codex-inner-$M" sudo -n -u $OP -H /bin/sh -c 'mkdir -p ~/w; cd ~/w; exec "$@"' sh $H/.local/bin/codex sandbox "${F[@]}" --
-done
-echo "=== services of the person's desktop session"
-launchctl print "gui/$(id -u)" | sed -n '/endpoints = {/,/^\t}/p' | awk '{print $NF}' | grep -i -E 'paste|pboard|screen|window|dock|lsd|event|tcc|access|hiserv|capture|notif|input|keyb|remote|automat|shortcut|share' | sort -u | tr '\n' ' '
-echo; echo "=== of the system"
-sudo launchctl print system | sed -n '/endpoints = {/,/^\t}/p' | awk '{print $NF}' | grep -i -E 'paste|pboard|screen|window|lsd|launchserv|event|tcc|hid|capture|display|session' | sort -u | tr '\n' ' '
+sudo launchctl print "user/$U" 2>&1 | head -25
+round bsexec1 sudo launchctl bsexec 1 /usr/bin/sudo -n -u $OP -H
 exit 0
