@@ -20,7 +20,7 @@ SYSTEM = ["/usr/bin", "/usr/lib", "/usr/libexec", "/usr/sbin", "/usr/share", "/b
 SYSTEM_FILES = ["/", "/private/etc/localtime", "/private/var/db/xcode_select_link",
                 "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]
 LINKS = ["/var", "/tmp", "/etc", "/dev"]  # may be looked at, not listed
-# By name: kern.procargs2 would hand over the environment of every process of the owner, the backend's included.
+# By name: what a program asks about the machine it runs on, not its processes or its network.
 SYSCTL_STARTS = ["hw.", "machdep.cpu.", "kern.os", "kern.version"]
 SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperproc", "kern.maxproc", "kern.ngroups",
            "kern.secure_kernel", "kern.usrstack64", "kern.ipc.somaxconn", "vm.loadavg", "sysctl.name2oid",
@@ -56,7 +56,8 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
     """The profile and its parameters (paths are parameters, never part of the text).
 
     reads and writes: folders. seen: links, which may be looked at too, as the folders above them.
-    connect and listen: ports of this Mac's loopback, the only network there is."""
+    connect and listen: ports of this Mac, the only network there is. For Seatbelt "localhost" is every address
+    this Mac has, so listen alone does not keep a program off the home network: PortHold does."""
     params: dict[str, str] = {}
 
     def param(value: str) -> str:
@@ -77,7 +78,9 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(version 1)", "(deny default)",
         "(allow process-fork)",
         "(allow signal (target same-sandbox))",
-        "(allow process-info* (target self))",
+        # "deny default" leaves this open, and with it the environment of every process of the owner; an exception
+        # for the run's own processes would open it again (measured on macOS 15 and 26).
+        "(deny process-info*)",
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
         "(allow file-read-metadata "

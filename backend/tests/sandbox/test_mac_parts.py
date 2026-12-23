@@ -74,6 +74,7 @@ def test_profile_lets_the_way_to_a_folder_be_looked_at_not_read():
 
 def test_profile_does_not_hand_out_other_processes_environments():
     text, _ = _profile()
+    assert "(deny process-info*)" in text and "(allow process-info" not in text
     rule = _rule(text, "(allow sysctl-read ")
     assert "procargs" not in rule and '"kern."' not in rule and rule != "(allow sysctl-read)"
 
@@ -280,6 +281,7 @@ class FakeProcs:
         self.deleted: dict[int, dict] = {}
         self.signals: list[tuple[int, int]] = []
         self.asked = 0
+        self.exposed = {}
 
     def pids(self):
         return [1, *self.table]
@@ -293,6 +295,9 @@ class FakeProcs:
 
     def deleted_files(self, pid):
         return self.deleted.get(pid, {})
+
+    def exposed_ports(self, pid):
+        return self.exposed.get(pid, set())
 
     def signal(self, pid, number):
         self.signals.append((pid, number))
@@ -355,6 +360,14 @@ def test_scratch_counts_files_whose_name_is_gone(watch):
     for i in range(5):
         watcher.look([a], 2.0 + i / 20)
     assert a.hit == "scratch space full (limit 1 MB)"
+
+
+def test_an_inbound_port_off_the_loopback_ends_the_run(watch):
+    procs, watcher, run = watch
+    a, b = run("a", {10: (0, 1, 0)}, ports=frozenset({8501})), run("b", {20: (0, 1, 0)}, ports=frozenset({8502}))
+    procs.exposed = {10: {8501}, 20: {8501}}
+    watcher.look([a, b], 1.0)
+    assert "127.0.0.1 only" in a.hit and b.hit is None
 
 
 def test_a_run_past_its_deadline_ends_without_a_limits_message(watch):

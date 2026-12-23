@@ -23,7 +23,10 @@ PROC_UID_ONLY = 4
 PROC_PIDLISTFDS = 1
 PROC_PIDTASKINFO = 4
 PROC_PIDFDVNODEINFO = 1
+PROC_PIDFDSOCKETINFO = 3
 FDTYPE_VNODE = 1
+FDTYPE_SOCKET = 2
+AF_INET, AF_INET6 = 2, 30  # as macOS numbers them
 FILTER_GLOBAL_NAME = 2
 NOT = ".not"  # looking up <mark>.not is allowed by no profile of ours
 CLEAN_ROUNDS = 5  # looks without finding a process before a run counts as gone
@@ -92,15 +95,21 @@ class Procs:
             threads = max(1, struct.unpack_from("<i", task, 84)[0])
         return Usage(memory, threads, (user + system) * self._tick_s)
 
+    def _fds(self, pid: int, wanted: int) -> list[int]:
+        room = 256
+        while True:
+            buf = ctypes.create_string_buffer(8 * room)
+            size = max(0, self._info(pid, PROC_PIDLISTFDS, 0, buf, len(buf)))
+            if size < len(buf):
+                break
+            room *= 8
+        pairs = (struct.unpack_from("<iI", buf, offset) for offset in range(0, size - 7, 8))
+        return [fd for fd, kind in pairs if kind == wanted]
+
     def deleted_files(self, pid: int) -> dict[tuple[int, int], int]:
         """(device, inode) -> bytes on disk of the files it holds open that have no name any more."""
-        buf = ctypes.create_string_buffer(8 * 4096)
-        size = self._info(pid, PROC_PIDLISTFDS, 0, buf, len(buf))
         found = {}
-        for offset in range(0, max(size, 0) - 7, 8):
-            fd, kind = struct.unpack_from("<iI", buf, offset)
-            if kind != FDTYPE_VNODE:
-                continue
+        for fd in self._fds(pid, FDTYPE_VNODE):
             info = ctypes.create_string_buffer(176)  # vnode_fdinfo: 24 bytes of the file, then its stat
             if self._fdinfo(pid, fd, PROC_PIDFDVNODEINFO, info, 176) != 176:
                 continue
@@ -108,6 +117,23 @@ class Procs:
             (blocks,) = struct.unpack_from("<q", info, 24 + 96)
             if links == 0 and stat.S_ISREG(mode):
                 found[(device, inode)] = blocks * 512
+        return found
+
+    def exposed_ports(self, pid: int) -> set[int]:
+        """The ports of its TCP and UDP sockets that are bound to an address other than the loopback's."""
+        found = set()
+        for fd in self._fds(pid, FDTYPE_SOCKET):
+            info = ctypes.create_string_buffer(1024)  # socket_fdinfo
+            if self._fdinfo(pid, fd, PROC_PIDFDSOCKETINFO, info, len(info)) < 328:
+                continue
+            (family,), (port,) = struct.unpack_from("<i", info, 184), struct.unpack_from("<i", info, 268)
+            if family not in (AF_INET, AF_INET6) or port == 0:
+                continue
+            address = info.raw[312:328]
+            v4 = info.raw[288] & 1 and address[:12] in (bytes(12), bytes(10) + b"\xff\xff")
+            loopback = address[12] == 127 if v4 else address == bytes(15) + b"\x01"
+            if not loopback:
+                found.add(((port & 0xFF) << 8) | ((port >> 8) & 0xFF))  # kept in network order
         return found
 
     def signal(self, pid: int, number: int) -> None:

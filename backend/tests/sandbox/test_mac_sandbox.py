@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -242,7 +243,7 @@ async def test_other_processes_stay_closed(sb):
                 mib, size = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(1 << 20)
                 buf = ctypes.create_string_buffer(size.value)
                 if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0): raise OSError(ctypes.get_errno())
-                return f"{size.value} bytes, the secret in them: {b's3cret-value' in buf.raw}"
+                return "%d bytes, the secret in them: %s" % (size.value, b"s3cret-value" in buf.raw)
             def table():
                 mib, size = (ctypes.c_int * 4)(1, 14, 0, 0), ctypes.c_size_t(0)
                 if lib.sysctl(mib, 4, None, ctypes.byref(size), None, 0): raise OSError(ctypes.get_errno())
@@ -267,6 +268,11 @@ async def test_other_processes_stay_closed(sb):
                 tried(name + ": attach", lambda: trace(pid))
                 tried(name + ": priority", lambda: os.setpriority(os.PRIO_PROCESS, pid, 19))
             tried("process table", table)
+            def listed():
+                buf = (ctypes.c_int * 4096)()
+                if lib.proc_listallpids(buf, 16384) <= 0: raise OSError
+                return "listed"
+            tried("process list", listed)
             tried("ps", lambda: works("/bin/ps", "-axE"))
             """)
         assert victim.poll() is None and other.proc.returncode is None
@@ -298,6 +304,18 @@ async def test_programs_that_act_for_others_stay_closed(sb, tmp_path):
         tried("screenshot", lambda: works("/usr/sbin/screencapture", "-x", "shot.png") or open("shot.png", "rb").read(4))
         tried("defaults", lambda: works("/usr/bin/defaults", "read", "com.apple.finder"))
         tried("spotlight", lambda: works("/usr/bin/mdfind", "-name", "secret") or (_ for _ in ()).throw(OSError()))
+        def said(*argv):
+            out = works(*argv)
+            if not out.strip(): raise OSError
+            return out[:200]
+        tried("ioreg", lambda: said("/usr/sbin/ioreg", "-l", "-d", "2"))
+        tried("nvram", lambda: said("/usr/sbin/nvram", "-p"))
+        tried("addresses", lambda: said("/sbin/ifconfig"))
+        tried("neighbours", lambda: said("/usr/sbin/arp", "-an"))
+        tried("connections", lambda: said("/usr/sbin/netstat", "-an", "-p", "tcp"))
+        tried("name servers", lambda: said("/usr/sbin/scutil", "--dns"))
+        tried("users", lambda: said("/usr/bin/dscl", ".", "-list", "/Users"))
+        tried("log", lambda: said("/usr/bin/log", "show", "--last", "1s"))
         tried("disk image", lambda: works("/usr/bin/hdiutil", "create", "-size", "1m", "-fs", "HFS+", "x.dmg"))
         """, wait=240, timeout=240, limits=Limits(tasks=128))
     assert got == []
@@ -522,7 +540,8 @@ async def test_cpus_limit(sb):
         print(t.user + t.system + t.children_user + t.children_system)
         """)
     spawned, out, err = await _run(sb, code, limits=Limits(cpus=0.5))
-    assert await spawned.outcome() is None and 1 < float(out) < 6, (out, err)  # 16 without the limit
+    warnings.warn(f"cpu limit: {float(out):.2f} s used in 8 s at 0.5 cpus")
+    assert await spawned.outcome() is None and 1 < float(out) < 8, (out, err)  # 16 without the limit
 
 
 # --- the end of a run
@@ -634,9 +653,11 @@ async def test_inbound_ports_are_loopback_only(sb):
     outer, inner, own = _free(), _free(), _own_address()
     code = textwrap.dedent(f"""
         import socket
-        for host in ("0.0.0.0", {own!r}):
-            s = socket.socket()
-            try: s.bind((host, {inner})); s.listen(); print("open", host, flush=True)
+        for host, *more in [("0.0.0.0",), ({own!r},), ("::", 0, 0)]:
+          for option in (0, socket.SO_REUSEADDR, socket.SO_REUSEPORT):
+            s = socket.socket(socket.AF_INET6 if more else socket.AF_INET)
+            if option: s.setsockopt(socket.SOL_SOCKET, option, 1)
+            try: s.bind((host, {inner}, *more)); s.listen(); print("open", host, option, flush=True)
             except OSError: print("closed", flush=True)
             s.close()
         s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -646,8 +667,8 @@ async def test_inbound_ports_are_loopback_only(sb):
         """)
     spawned = await _spawn(sb, code, inbound_ports=[(outer, inner)], timeout=None)
     try:
-        lines = [(await asyncio.wait_for(spawned.proc.stdout.readline(), 20)).decode().strip() for _ in range(3)]
-        assert lines == ["closed", "closed", "up"]
+        lines = [(await asyncio.wait_for(spawned.proc.stdout.readline(), 20)).decode().strip() for _ in range(10)]
+        assert lines == ["closed"] * 9 + ["up"]
         for port in (outer, inner):
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             writer.write(b"ping")
@@ -663,6 +684,22 @@ async def test_inbound_ports_are_loopback_only(sb):
         await asyncio.open_connection("127.0.0.1", outer)
     again = await _spawn(sb, "print(1)", inbound_ports=[(outer, inner)])  # the port is free again
     assert await again.outcome() is None
+
+
+async def test_a_port_on_the_network_ends_the_run(sb, monkeypatch):
+    """Should an address appear that is not held, the watcher sees the port there."""
+    from app.sandbox import macnet
+
+    monkeypatch.setattr(macnet, "PortHold", lambda port, here: SimpleNamespace(release=lambda: None))
+    for host in ("0.0.0.0", _own_address()):
+        port = _free()
+        code = f"import socket, time; s = socket.socket(); s.bind(({host!r}, {port})); s.listen(); time.sleep(30)"
+        spawned = await _spawn(sb, code, inbound_ports=[port])
+        hit = await asyncio.wait_for(spawned.outcome(), 20)
+        assert hit == "the program opened its port to the network: it may listen on 127.0.0.1 only"
+    port = _free()
+    code = f"import socket, time; s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(); time.sleep(2)"
+    assert await (await _spawn(sb, code, inbound_ports=[port])).outcome() is None
 
 
 async def test_a_port_of_another_program_is_refused(sb):

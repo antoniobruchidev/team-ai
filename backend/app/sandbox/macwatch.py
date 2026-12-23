@@ -31,6 +31,7 @@ class Run:
     limits: Limits
     scratch: Path
     deadline: float | None = None  # monotonic; the backstop past the caller's own timeout
+    ports: frozenset[int] = frozenset()  # inbound ports: on the loopback only
     hit: str | None = None  # the limit it ran into, as the run's error text
     ending: bool = False
     paused: bool = False
@@ -120,6 +121,8 @@ class Watcher:
                 self._stop(run, f"too many processes (limit {run.limits.tasks})")
             elif self._looks % SCRATCH_EVERY == 0 and self._scratch(run, usages) > run.limits.scratch_mb * MB:
                 self._stop(run, f"scratch space full (limit {mb_text(run.limits.scratch_mb)})")
+            elif run.ports and any(self.procs.exposed_ports(p) & run.ports for p in usages):
+                self._stop(run, "the program opened its port to the network: it may listen on 127.0.0.1 only")
             elif run.deadline is not None and now > run.deadline:
                 self._stop(run, None)
             else:

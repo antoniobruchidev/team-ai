@@ -96,6 +96,13 @@ def _taken(port: int) -> bool:
     return False
 
 
+async def _close(closers: list) -> None:
+    for close in closers:
+        waiting = close()
+        if waiting is not None:
+            await waiting
+
+
 class MacSandbox(InterpreterFolders):
     available = True
     reason = None
@@ -258,7 +265,8 @@ class MacSandbox(InterpreterFolders):
         await asyncio.to_thread(self._start_guard)
         name = f"{self.instance}{secrets.token_hex(4)}"
         run = Run(self._mark(name), limits, self.scratch_root / name,
-                  None if timeout_s is None else time.monotonic() + timeout_s + RUNTIME_SLACK_S)
+                  None if timeout_s is None else time.monotonic() + timeout_s + RUNTIME_SLACK_S,
+                  frozenset(inside))
         closers = []
         ports = set(inside)
         self._ports |= ports
@@ -278,6 +286,9 @@ class MacSandbox(InterpreterFolders):
                 url = f"http://127.0.0.1:{port}"
                 values |= {k: url for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for k in (name, name.lower())}
                 values |= {"NO_PROXY": DIRECT, "no_proxy": DIRECT, "NODE_USE_ENV_PROXY": "1"}
+            for port in inside:
+                hold = macnet.PortHold(port, await macnet.here())
+                closers.append(hold.release)
             pairs = [(h, i) for h, i in forwards if h != i]
             if pairs:
                 relay = LocalRelay([("127.0.0.1", i) for _, i in pairs], log=lambda _m: None,
@@ -294,8 +305,7 @@ class MacSandbox(InterpreterFolders):
                 cwd=run.scratch, start_new_session=True)
         except BaseException as e:
             self._ports -= ports
-            for close in closers:
-                await close()
+            await _close(closers)
             wipe(run.scratch)
             if isinstance(e, OSError):
                 raise SandboxUnavailable(f"the run did not start: {e}") from None
@@ -356,8 +366,7 @@ class MacSpawned:
                 log.error("processes of a sandboxed run do not end")
         finally:
             self.sandbox.unwatch(self.run)
-            for close in self._closers:
-                await close()
+            await _close(self._closers)
             self.sandbox._ports -= self._ports
             if not await asyncio.to_thread(wipe, self.run.scratch):
                 log.warning("the scratch folder %s could not be deleted", self.run.scratch)
