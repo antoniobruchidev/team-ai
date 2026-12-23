@@ -1108,6 +1108,57 @@ while time.monotonic() < until:
 """
 
 
+# Swaps lib and a link in one step, as often as it can, until the file /srv/stop is there. It leaves lib as it was.
+SWAPS_LIB = """\
+import ctypes, os
+from pathlib import Path
+os.chdir(Path.home() / ".local")
+os.path.lexists("link") or os.symlink("/srv/victim", "link")
+exchange, swaps = ctypes.CDLL(None).renameat2, 0
+while not os.path.exists("/srv/stop") or os.path.islink("lib"):
+    for _ in range(101):
+        swaps += not exchange(-100, b"lib", -100, b"link", 2)
+os.unlink("link")
+print("swaps", swaps)
+"""
+# The setup's own lines that put Codex there, or the whole of it, many times with a small program in Codex's place. The third
+# way has the mistake that the lines had: to ask bash where it is. It shows that the swaps do come at the wrong moment here.
+RACE = f"""\
+way=$1 times=$2 script=/opt/teamai/app/scripts/setup-operator-user.sh
+cd /; rm -rf /srv/victim /srv/stop; mkdir -p /srv/victim/codex; echo precious >/srv/victim/codex/file
+export OP_USER={OPERATOR} OP_HOME=/var/lib/{OPERATOR} CODEX_SRC="$(ls -d /srv/small/*/bin/codex)"
+{{ sed -n '/^as_operator() /,/^# 1[.] /p; /^resolve_codex_vendor() /,/^}}/p' $script
+  echo 'set -euo pipefail'; sed -n '/^# 3c[.] /,/^# 4[.] /p' $script; }} >/srv/lines.sh
+[ $way != mistake ] || sed -i 's|readlink /proc/self/cwd|pwd -P|; s/!= "$OP_USER"/= nobody-at-all/' /srv/lines.sh
+[ $way != whole ] ||
+  echo "bash $script --owner tester --repo /opt/teamai/app --from-installer --owner-reads-home --codex $CODEX_SRC" >/srv/lines.sh
+look() {{ find /srv/victim -printf '%p %m %u %i %T@\\n' | sort; }}
+before="$(look)" ended=0
+runuser -u {OPERATOR} -- env HOME=/var/lib/{OPERATOR} python3 /srv/swaps-lib.py >/srv/swaps.out 2>&1 &
+until [ -L /var/lib/{OPERATOR}/.local/link ]; do sleep 0.1; done
+for run in $(seq $times); do
+  if bash /srv/lines.sh >/srv/lines.out 2>&1; then ended=$((ended + 1)); fi
+  if grep -q 'leads to' /srv/lines.out; then refused=$((refused + 1)); fi
+  [ "$(look)" = "$before" ] || break
+done
+touch /srv/stop; wait
+echo "bash $BASH_VERSION; $(cat /srv/swaps.out); runs $run, ended well $ended, refused ${{refused:-0}}"
+if [ "$(look)" = "$before" ]; then echo untouched; else echo changed; look; tail -3 /srv/lines.out; fi
+"""
+
+
+def swap_lib(m: Machine) -> None:
+    """While the setup puts Codex into the Operator's lib folder, that is a link to a folder with a codex now and then."""
+    m.root(f"cat >/srv/swaps-lib.py <<'PY'\n{SWAPS_LIB}PY\ncat >/srv/race.sh <<'SH'\n{RACE}SH\n"
+           "bin=/srv/small/$(uname -m)-unknown-linux-musl/bin; mkdir -p $bin; echo '#!/bin/sh' >$bin/codex; chmod 755 $bin/codex")
+    for way, times, what in (("mistake", 3000, "with the old check, root is led there: the swaps come at the right moment"),
+                             ("lines", 1000, "a link in place of lib leads root nowhere"),
+                             ("whole", 15, "a link in place of lib leads the whole setup nowhere")):
+        shown = m.fact(f"swapping lib, {way}", m.root(f"bash /srv/race.sh {way} {times} 2>&1", check=False, timeout=1200))
+        m.check(what, shown.split("\n")[1:2] == ["changed" if way == "mistake" else "untouched"], shown.replace("\n", "; ")[:400])
+    m.root("rm -rf /srv/victim /srv/stop /srv/small /srv/lines.* /srv/swaps-lib.py /srv/race.sh")
+
+
 def look_at_codex(m: Machine) -> None:
     """The copy of Codex is root's, also when the Operator changes names around it while it is made."""
     def look(when: str) -> None:
@@ -1134,6 +1185,7 @@ sleep 1; cat /srv/swaps.out; stat -c 'private %a %U' /srv/private; ls -A /srv/pr
                 "swapped" in shown and shown.endswith("private 700 root")
                 and ("exit 0" in shown or "was changed meanwhile" in shown), shown.replace("\n", "; ")[-400:])
         m.root(f"rm -rf {CODEX} {CODEX}.away /var/lib/{OPERATOR}/.local/lib/.teamai-codex.*")
+    swap_lib(m)
     shown = m.root(setup, timeout=600)
     m.check("the setup after that ends well", shown.endswith("exit 0"), shown[-300:])
     look("after the setups with a busy Operator")
