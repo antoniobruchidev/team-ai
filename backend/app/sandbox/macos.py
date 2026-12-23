@@ -28,7 +28,7 @@ from .macprocs import scratch_folders, wipe
 from .macprofile import PATH, SANDBOX_EXEC, command, links, profile
 from .macwatch import Run, Watcher
 from .netproxy import NetProxy
-from .paths import canonical
+from .paths import canonical, unlinked
 from .systemd import RUNTIME_SLACK_S, _memory_mb
 
 if TYPE_CHECKING:
@@ -233,9 +233,14 @@ class MacSandbox(InterpreterFolders):
     def _folders(self, mounts: list[Mount]) -> tuple[list[str], list[str]]:
         reads, writes = [], []
         for m in mounts:
-            path = canonical(m.host)
-            if not path.exists():
-                raise SandboxUnavailable(f"{m.host} does not exist")
+            try:
+                # Callers give the real path they checked. A link there now came later, perhaps from another run
+                # that may write in a folder above.
+                path = unlinked(m.host)
+            except OSError as e:
+                why = {errno.ENOENT: "does not exist", errno.ELOOP: "leads through a link"}.get(
+                    e.errno, f"cannot be opened ({e.strerror})")
+                raise SandboxUnavailable(f"{m.host} {why}") from None
             if self.scratch_root.is_relative_to(path):
                 raise SandboxUnavailable(f"{m.host} holds the scratch folders of every run")
             (writes if m.writable else reads).append(str(path))

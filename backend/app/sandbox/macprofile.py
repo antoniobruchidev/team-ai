@@ -97,6 +97,9 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(allow process-exec " + each("subpath", folders) + ")",
         '(allow file-write-data (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd"))',
         "(allow file-write* " + each("subpath", [*writes, scratch]) + ")",
+        # The given folders themselves stay where they are: swapped for a link, the backend and later runs would
+        # follow it.
+        "(deny file-write-unlink file-write-create " + each("literal", [*writes, scratch]) + ")",
         # Python's multiprocessing locks; shared memory stays closed: it outlives a run and no limit counts it.
         '(allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))',
         f"(allow network-bind network-inbound (local unix-socket (subpath {param(scratch)})))",
