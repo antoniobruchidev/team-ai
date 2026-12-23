@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 POLL_S = 0.05
 SCRATCH_EVERY = 5  # looks between two of the scratch folder
 FORGET_EVERY = 40  # looks after which processes known as strangers are asked about again
+BREAK_S = 1.0  # so long without a look, and a stranger's number may belong to another process
 CPU_BURST_S = 0.5  # processor time a quiet run may save up, times its cpus
 MB = 1024 * 1024
 
@@ -30,13 +31,14 @@ class Run:
     mark: str
     limits: Limits
     scratch: Path
+    pid: int | None = None  # its first process
     deadline: float | None = None  # monotonic; the backstop past the caller's own timeout
     ports: frozenset[int] = frozenset()  # inbound ports: on the loopback only
     hit: str | None = None  # the limit it ran into, as the run's error text
     ending: bool = False
     paused: bool = False
     saved_cpu_s: float = 0.0
-    cpu_s: dict[int, float] = field(default_factory=dict)  # by process, at the last look
+    cpu_s: dict[tuple[int, int], float] = field(default_factory=dict)  # by process and its start, at the last look
 
     def __post_init__(self) -> None:
         self.saved_cpu_s = self.limits.cpus * CPU_BURST_S
@@ -49,7 +51,7 @@ class Watcher:
         self.memory_max_mb = memory_max_mb
         self.tasks_max = tasks_max
         self._runs: list[Run] = []
-        self._owner: dict[int, Run | None] = {}
+        self._owner: dict[int, tuple[Run, int] | None] = {}  # its run and start; None: a stranger
         self._looks = 0
         self._last: float | None = None
         self._lock = threading.Lock()
@@ -60,6 +62,7 @@ class Watcher:
             self._runs.append(run)
             if self._thread is None:
                 self._last = None
+                self._owner = {}
                 self._thread = threading.Thread(target=self._loop, name="sandbox-watcher", daemon=True)
                 self._thread.start()
 
@@ -84,24 +87,35 @@ class Watcher:
                     self._stop(run, "the sandbox could not watch its limits")
             time.sleep(max(0.005, POLL_S - (time.monotonic() - started)))
 
-    def _members(self, runs: list[Run]) -> dict[Run, list[int]]:
-        """Each run's processes. What a process belongs to never changes, so each is asked about once."""
+    def _members(self, runs: list[Run], passed: float) -> dict[Run, dict[int, Usage]]:
+        """Each run's processes. A process with a run's mark keeps it, so each is asked about once; the start time
+        tells whether the number still means that process. Strangers are not worth a call at every look: macOS
+        gives out all other numbers before one comes again, which takes longer than the time between two looks.
+        A run's first process is one until sandbox-exec has put its profile on."""
         self._looks += 1
-        if self._looks % FORGET_EVERY == 0:
-            self._owner = {p: r for p, r in self._owner.items() if r is not None}
-        found: dict[Run, list[int]] = {run: [] for run in runs}
-        owner: dict[int, Run | None] = {}
+        known = self._owner
+        if self._looks % FORGET_EVERY == 0 or passed > BREAK_S:
+            known = {p: o for p, o in known.items() if o is not None}
+        first = {run.pid for run in runs}
+        found: dict[Run, dict[int, Usage]] = {run: {} for run in runs}
+        self._owner = {}
         for pid in self.procs.pids():
-            if pid in self._owner:
-                run = self._owner[pid]
-            elif self.procs.belongs(pid, self.mark):
-                run = next((r for r in runs if self.procs.belongs(pid, r.mark)), None)
-            else:
+            if pid in known and known[pid] is None and pid not in first:
+                self._owner[pid] = None
+                continue
+            usage = self.procs.usage(pid)  # before the question, so a number that changes hands shows next time
+            if usage is None:
+                continue
+            run, started = known.get(pid) or (None, 0)
+            if run not in found or started != usage.started:
                 run = None
-            owner[pid] = run
-            if run in found:
-                found[run].append(pid)
-        self._owner = owner
+                if self.procs.belongs(pid, self.mark):
+                    run = next((r for r in runs if self.procs.belongs(pid, r.mark)), None)
+                    if run is None:
+                        continue  # of a run that comes or goes just now: not a stranger
+            self._owner[pid] = None if run is None else (run, usage.started)
+            if run is not None:
+                found[run][pid] = usage
         return found
 
     def look(self, runs: list[Run], now: float) -> None:
@@ -109,8 +123,7 @@ class Watcher:
         self._last = now
         memory: dict[Run, int] = {}
         tasks: dict[Run, int] = {}
-        for run, pids in self._members(runs).items():
-            usages: dict[int, Usage] = {p: u for p in pids if (u := self.procs.usage(p)) is not None}
+        for run, usages in self._members(runs, passed).items():
             memory[run] = sum(u.memory for u in usages.values())
             tasks[run] = sum(u.threads for u in usages.values())
             if run.ending:
@@ -147,8 +160,8 @@ class Watcher:
 
     def _pace(self, run: Run, usages: dict[int, Usage], passed: float) -> None:
         """Hold the run to its cpus on average: past them it is stopped until its time has come again."""
-        used = sum(max(0.0, u.cpu_s - run.cpu_s.get(pid, 0.0)) for pid, u in usages.items())
-        run.cpu_s = {pid: u.cpu_s for pid, u in usages.items()}
+        used = sum(max(0.0, u.cpu_s - run.cpu_s.get((pid, u.started), 0.0)) for pid, u in usages.items())
+        run.cpu_s = {(pid, u.started): u.cpu_s for pid, u in usages.items()}
         run.saved_cpu_s = min(run.saved_cpu_s + run.limits.cpus * passed - used, run.limits.cpus * CPU_BURST_S)
         if run.saved_cpu_s < 0:
             run.paused = True

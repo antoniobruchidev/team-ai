@@ -37,6 +37,7 @@ class Usage:
     memory: int  # bytes, as Activity Monitor's Memory column
     threads: int
     cpu_s: float
+    started: int = 0  # when, on the system's clock: tells two processes with the same number apart
 
 
 class Procs:
@@ -88,12 +89,12 @@ class Procs:
         if self._rusage(pid, 0, buf) != 0:
             return None
         user, system = struct.unpack_from("<QQ", buf, 16)
-        (memory,) = struct.unpack_from("<Q", buf, 72)
+        memory, started = struct.unpack_from("<QQ", buf, 72)
         task = ctypes.create_string_buffer(96)  # proc_taskinfo
         threads = 1
         if self._info(pid, PROC_PIDTASKINFO, 0, task, 96) == 96:
             threads = max(1, struct.unpack_from("<i", task, 84)[0])
-        return Usage(memory, threads, (user + system) * self._tick_s)
+        return Usage(memory, threads, (user + system) * self._tick_s, started)
 
     def _fds(self, pid: int, wanted: int) -> list[int]:
         room = 256

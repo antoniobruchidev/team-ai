@@ -3,13 +3,18 @@
 Seatbelt can open one loopback port but cannot tell the internet from the home network, so the run's own sockets
 stay closed and this proxy judges every address itself, after looking the name up, and connects to the very address
 it judged. It takes CONNECT to any port and plain http:// requests.
+
+Every program on this Mac can reach the port, so each run's proxy has a password, given to the run in the address.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import hmac
 import ipaddress
 import logging
 import re
+import secrets
 from asyncio import StreamReader, StreamWriter
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
@@ -28,6 +33,7 @@ MAX_TRIES = 4  # addresses of one name tried in turn
 _LAN = [ipaddress.ip_network(n) for n in (*LAN_V4, *LAN_V6)]
 _NEVER = [n for n in _NETS if n not in _LAN]  # loopback, reserved ranges: not even with the home network open
 _HOST = re.compile(r"^[A-Za-z0-9_.-]{1,254}$")
+USER = "teamai"
 _HOP = ("connection:", "proxy-connection:", "proxy-authorization:", "keep-alive:")
 
 
@@ -81,6 +87,13 @@ def plain_request(head: bytes, method: str, target: str) -> tuple[str, int, byte
     return host, port, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
 
 
+async def _ask_password(writer: StreamWriter) -> None:
+    body = b"this proxy serves one sandboxed run, and needs the password given to it\n"
+    writer.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="TeamAI sandbox"\r\n'
+                 b"Content-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+    await writer.drain()
+
+
 class NetProxy:
     def __init__(self, *, lan: bool, host_ports: list[int], here: Callable[[], Awaitable[Here]],
                  resolve: Callable[[str], Awaitable[list[str]]] = default_resolve,
@@ -92,11 +105,22 @@ class NetProxy:
         self._connect = connect
         self._tasks: set[asyncio.Task] = set()
         self._server: asyncio.AbstractServer | None = None
+        self.password = secrets.token_urlsafe(32)
+        self.url = ""  # with the password: for the run's environment only
 
     async def start(self) -> int:
         """Listen on 127.0.0.1 only; the port."""
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=HEAD_MAX)
-        return self._server.sockets[0].getsockname()[1]
+        port = self._server.sockets[0].getsockname()[1]
+        self.url = f"http://{USER}:{self.password}@127.0.0.1:{port}"
+        return port
+
+    def _knows_password(self, head: bytes) -> bool:
+        given = [value.split() for name, _, value in (line.partition(b":") for line in head.split(b"\r\n")[1:])
+                 if name.lower() == b"proxy-authorization"]
+        if len(given) != 1 or len(given[0]) != 2 or given[0][0].lower() != b"basic":
+            return False
+        return hmac.compare_digest(given[0][1], base64.b64encode(f"{USER}:{self.password}".encode()))
 
     async def close(self) -> None:
         if self._server is None:
@@ -127,6 +151,9 @@ class NetProxy:
                 return
             try:
                 method, target = _parse_head(head)
+                if not self._knows_password(head):
+                    await _ask_password(writer)
+                    return
                 if method == "CONNECT":
                     host, port = _split(target, None)
                     first = b""
