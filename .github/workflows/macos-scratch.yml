@@ -1,0 +1,30 @@
+name: Mac scratch
+on: {push: {branches: [feat/macos-operator]}}
+permissions: {contents: read}
+jobs:
+  try:
+    strategy: {fail-fast: false, matrix: {os: [macos-15, macos-26, macos-15-intel]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set +e
+          U=kc; H=/private/var/kc
+          sudo dscl . -create /Groups/$U PrimaryGroupID 390; sudo dscl . -create /Users/$U UniqueID 390
+          sudo dscl . -create /Users/$U PrimaryGroupID 390; sudo dscl . -create /Users/$U NFSHomeDirectory $H; sudo dscl . -create /Users/$U UserShell /bin/bash
+          sudo install -d -o $U -g $U -m 700 $H; sleep 2
+          op() { (cd / && sudo -n -H -u $U "$@" </dev/null); }
+          store() { echo "-- $1"; s=$(date +%s); op /usr/bin/perl -e 'alarm 12; exec @ARGV' /usr/bin/security add-generic-password -U -a t -s x -w made-up 2>&1; echo "exit $? after $(( $(date +%s) - s )) s"; op /bin/ls -la $H/Library/Keychains 2>&1 | tail -n +4; }
+          clean() { op /bin/rm -rf $H/Library; sudo pkill -9 -U 390; op /bin/mkdir -p $H/Library/Preferences $H/Library/Keychains; }
+          plutil -p ~/Library/Preferences/com.apple.security.plist; sudo plutil -p /Library/Preferences/com.apple.security.plist
+          store "nothing set"
+          clean; store "with a Library/Keychains folder"
+          clean; op security default-keychain -d user -s $H/Library/Keychains/none.keychain-db; store "default: a file that is not there"
+          clean; op /bin/sh -c "echo x > ~/Library/Keychains/bad.keychain-db"; op security default-keychain -d user -s $H/Library/Keychains/bad.keychain-db; store "default: a file that is no keychain"
+          clean; op security create-keychain -p a $H/Library/Keychains/c.keychain-db; op security default-keychain -d user -s $H/Library/Keychains/c.keychain-db; op security lock-keychain $H/Library/Keychains/c.keychain-db; op chmod 400 $H/Library/Keychains/c.keychain-db; store "default: a locked keychain, file 400"
+          op chmod 500 $H/Library/Keychains; store "the same, folder 500"; op chmod 700 $H/Library/Keychains
+          op chmod 000 $H/Library/Keychains/c.keychain-db; store "the same, file 000"
+          clean; op /bin/sh -c "ln -s /Library/Keychains/System.keychain ~/Library/Keychains/s.keychain"; op security default-keychain -d user -s $H/Library/Keychains/s.keychain; store "default: a link to the system's"
+          clean; op /usr/bin/defaults write $H/Library/Preferences/com.apple.security DefaultKeychain -dict DbName -string /Library/Keychains/System.keychain GUID -string '{87191ca0-0fc9-11d4-849a-000502b52122}' SubserviceId -int 0 SubserviceType -int 6; op plutil -p $H/Library/Preferences/com.apple.security.plist; op security default-keychain; store "the preference itself names the system's"
+          op security default-keychain -d user; op /usr/bin/security find-generic-password -s x -w; echo "find $?"
+          clean; op /bin/ln -s /Library/Keychains/System.keychain $H/Library/Keychains/login.keychain-db; store "login.keychain-db is a link to the system's"
