@@ -2,6 +2,7 @@
 fail when what they look at is broken. The programs here are small shell scripts, in a real pseudo-terminal
 or on made-up folders; no virtual machine is started."""
 import importlib.util
+import shutil
 import signal
 import subprocess
 import sys
@@ -291,7 +292,7 @@ def test_operator_files_that_are_missing_or_have_other_rights_are_seen(machine):
 
 def test_what_an_uninstall_leaves_is_seen(machine):
     def look(names, others=""):
-        answers = iter(["\n".join(names), others])
+        answers = iter(["\n".join(names), "", others])
         machine.root = lambda script, **kw: next(answers)
         driver.look_if_clean(machine, "now", {"/home/tester/.config/harness"}, may={"/home/tester/.local/share/teamai-backups"})
         return machine.wrong()
@@ -305,6 +306,49 @@ def test_what_an_uninstall_leaves_is_seen(machine):
     assert "only what" in look(["/home/tester/.config/harness", aside])
     machine.put_aside = frozenset({aside})
     assert not look(["/home/tester/.config/harness", aside]) and "kept" in look(["/home/tester/.config/harness"])
+
+
+@pytest.mark.parametrize("scenario", ["uninstall", "cut_uninstall", "leftovers"])
+def test_a_backup_that_an_uninstall_deleted_is_seen(machine, monkeypatch, tmp_path, scenario):
+    """Each scenario on a machine where every step goes well. Only the backups are real, in a folder here."""
+    backups = tmp_path / "teamai-backups"
+    kept = "\n".join(sorted(driver.KEPT))
+
+    def root(script, **kw):
+        if script.startswith("find / "):
+            return f"{kept}\n{driver.BACKUPS}" if backups.exists() else kept
+        if driver.BACKUPS in script:
+            return subprocess.run(["bash", "-c", script.replace(driver.BACKUPS, str(backups))],
+                                  capture_output=True, text=True).stdout.strip()
+        return "7" if script.startswith(("python3", "id -u")) else ""
+
+    def set_up(change=lambda: None):
+        def terminal(name, command, answers, **kw):
+            change()
+            return driver.Finished(driver.GONE if "stop" in kw else 0, "delete them with: sudo rm x\nIf that command is gone, "
+                               "with:\n  sudo rm x\n", [])
+        shutil.rmtree(backups, ignore_errors=True)
+        for name in ("20261222-010101-0.3.1", "20261223-010101-0.4.0"):
+            (backups / name).mkdir(parents=True)
+            (backups / name / "harness.db").write_text("notes")
+        machine.terminal = terminal
+        machine.put_aside = machine.backups = frozenset()
+        getattr(driver, scenario)(machine)
+        return machine.wrong()
+
+    machine.root = root
+    for name in ("remember", "go_back", "switch_on"):
+        setattr(machine, name, lambda *a: None)
+    machine.cut_power_when = lambda condition: "stop"
+    for name in ("be_installed", "belongings", "operator_files", "work_as_operator", "fail_in_sandbox", "make_large",
+                 "look_at_archive", "be_back", "look_at_kept", "compare_operator", "healthy", "kept_folders"):
+        monkeypatch.setattr(driver, name, lambda *a, **kw: [])
+    monkeypatch.setattr(driver, "is_so", lambda *a: True)
+    said = "every backup is kept"
+    assert said not in set_up()
+    assert said in set_up(lambda: shutil.rmtree(backups, ignore_errors=True))
+    assert said in set_up(lambda: shutil.rmtree(backups / "20261222-010101-0.3.1", ignore_errors=True))
+    assert said in set_up(lambda: (backups / "20261223-010101-0.4.0/harness.db").unlink(missing_ok=True))
 
 
 def test_kept_folders_have_to_be_closed_to_the_old_number(machine):

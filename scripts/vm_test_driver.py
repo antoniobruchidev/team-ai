@@ -160,6 +160,7 @@ def _plain(text: str) -> str:
 
 class Machine:
     put_aside: frozenset[str] = frozenset()  # by an upgrade that was undone before: an uninstall names and keeps it
+    backups: frozenset[str] = frozenset()  # made by upgrades before: each one, with what is in it
 
     def __init__(self, image: str, run: Path, port: int, url: str):
         self.image, self.run, self.url = image, run, url
@@ -948,11 +949,21 @@ KEPT = {f"{HOME}/{name}" for name in (".local/share/teamai", ".config/harness", 
 BACKUPS = f"{HOME}/.local/share/teamai-backups"  # there once an upgrade made one
 
 
+def backups(m: Machine) -> frozenset[str]:
+    """The name of each backup, and a sum over the names and sizes of all that is in it."""
+    return frozenset(filter(None, m.root(f"""cd {BACKUPS} 2>/dev/null && find . -mindepth 1 -maxdepth 1 | sort | while IFS= read -r one; do
+  echo "$one $(find "$one" -printf '%p %y %s\\n' | sort | sha256sum | cut -c1-16)"; done""", check=False).split("\n")))
+
+
 def look_if_clean(m: Machine, when: str, kept: set[str], may: frozenset[str] | set[str] = frozenset({BACKUPS})) -> None:
     left = {name for name in everything_named_teamai(m).split("\n") if name}
     kept = kept | m.put_aside if kept else kept
     m.check(f"only what the uninstaller names is left {when}", left <= kept | may, "; ".join(sorted(left)) or "nothing")
     m.check(f"what it promised is kept {when}", kept <= left, "missing: " + ("; ".join(sorted(kept - left)) or "nothing"))
+    if kept:
+        gone = m.backups - backups(m)
+        m.check(f"every backup is kept as it was {when}", not gone,
+                "missing or changed: " + "; ".join(sorted(gone)) if gone else f"{len(m.backups)} there before")
     m.fact(f"left {when}", "\n".join(sorted(left)))
     shown = m.root(f"""grep -h {OPERATOR} /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/subuid /etc/subgid
 ls /etc/sudoers.d /var/spool/cron/crontabs 2>/dev/null | grep -i harness
@@ -967,6 +978,7 @@ find / -xdev \\( -nouser -o -nogroup \\) -not -path '/proc/*' -not -path '/var/l
 def uninstall(m: Machine) -> None:
     """Keeping the data; then the same command again, over it."""
     be_installed(m)
+    look_what_has_to_stay(m)
     before, files = belongings(m), operator_files(m)
     work_as_operator(m)
     fail_in_sandbox(m)
@@ -1251,7 +1263,7 @@ def cut_uninstall(m: Machine) -> None:
     """The power goes while the Operator's files are copied, and while the program is deleted. Each time both
     ways go on: `teamai uninstall`, and the same command as for the install."""
     make_large(m)
-    look_for_put_aside(m)
+    look_what_has_to_stay(m)
     before, files = belongings(m), operator_files(m)
     packages = "'opt/teamai/{}/backend/.venv/lib/python3*/site-packages'"
     whole = int(m.root(f"python3 - <<'PY'\n{LOOK}\nprint(names_in({packages.format('app')}))\nPY"))
@@ -1284,10 +1296,12 @@ def cut_uninstall(m: Machine) -> None:
                 look_if_clean(m, f"at the end, {when}", KEPT)
 
 
-def look_for_put_aside(m: Machine) -> None:
+def look_what_has_to_stay(m: Machine) -> None:
     m.put_aside = frozenset(name for name in everything_named_teamai(m).split("\n")
                             if re.search(r"/\.(teamai|harness|tickets)\.teamai-20\d{6}-", name))
+    m.backups = backups(m)
     m.fact("put aside by an upgrade that was undone", "\n".join(sorted(m.put_aside)))
+    m.fact("the backups before the uninstall", "\n".join(sorted(m.backups)))
 
 
 def finish_uninstall(m: Machine, name: str, when: str) -> None:
@@ -1320,7 +1334,7 @@ SETUP = [Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subsc
 
 def leftovers(m: Machine) -> None:
     make_large(m)
-    look_for_put_aside(m)
+    look_what_has_to_stay(m)
     before, files = belongings(m), operator_files(m)
     number = m.root(f"id -u {OPERATOR}")
     m.remember("large")
