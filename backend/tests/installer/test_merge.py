@@ -54,7 +54,7 @@ class Git(FakeSystem):
     """Runs git and cp for real, in the test's own folders."""
 
     def run(self, argv, **kwargs):
-        if argv[0] not in ("git", "cp"):
+        if argv[0].removeprefix("/bin/") not in ("git", "cp"):  # a Mac's cp by its whole path
             return super().run(argv, **kwargs)
         self.calls.append(" ".join(argv))
         return super(FakeSystem, self).run(argv, **kwargs)
