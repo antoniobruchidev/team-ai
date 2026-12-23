@@ -1098,7 +1098,8 @@ def finish_uninstall(m: Machine, name: str, shown: str, when: str) -> None:
 
 # --- what an uninstall that was cut off leaves of the Operator (the table in the installer's task 12) ---
 
-# Both files each, so that userdel and groupdel are done: cut inside them, a line in the second one stays.
+# Both files each, so that userdel and groupdel are done. A line in the second one can still come back with the power:
+# they had written it, but it was not on the disk yet.
 USER_GONE = f"not listed('passwd', '{OPERATOR}') and not listed('shadow', '{OPERATOR}')"
 GROUP_AND_HOME_GONE = (f"{USER_GONE} and not listed('group', '{OPERATOR}') and not listed('gshadow', '{OPERATOR}') "
                        f"and not Path('/var/lib/{OPERATOR}').exists()")
@@ -1272,7 +1273,7 @@ async def main():
         run = await sandbox.spawn([sys.executable, "-c", code], python=sys.executable, limits=limits, network=False,
                                   mounts=[], timeout_s=60)
         out, err = await run.proc.communicate()
-        print(run.proc.returncode, out.decode().strip().replace("\\n", " "))
+        print(run.proc.returncode, out.decode().strip().replace("\\n", " "), await run.outcome())
 
 asyncio.run(main())
 """
@@ -1323,7 +1324,7 @@ def voice(m: Machine) -> None:
     settings = m.root(f"cat {HOME}/.config/transcribe/config.json; grep HARNESS_VOICE /opt/teamai/app/.env | sed 's/TOKEN=.*/TOKEN=.../'",
                       check=False)
     m.check("transcribe took `small` on the processor, and TeamAI waits longer for it",
-            '"small"' in settings and '"cpu"' in settings and "HARNESS_VOICE_TIMEOUT_S='250'" in settings, settings.replace("\n", " "))
+            'faster-whisper-small"' in settings and '"cpu"' in settings and "HARNESS_VOICE_TIMEOUT_S='250'" in settings, settings.replace("\n", " "))
     began = time.monotonic()
     said = m.root(f"""curl -sS -m 300 -H "Authorization: Bearer $(cat {HOME}/.config/harness/owner_token)" \\
   -F "audio=@/opt/teamai/app/backend/app/installer/assets/voice-test.ogg;type=audio/ogg" {SIGN_IN}api/voice/transcribe""", timeout=320)
