@@ -3,6 +3,7 @@
 import logging
 import os
 import stat
+import sys
 
 import pytest
 
@@ -96,6 +97,7 @@ async def test_write_tells_the_tools_of_the_steps(svc):
     assert await svc.box_files.write("orders", None) == set()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="a Mac's ACL does not show in the mode: scripts/macos/test-operator.sh")
 def test_a_scratch_folder_keeps_what_the_operator_writes_group_writable(tmp_path):
     """The Operator's OS user writes there under its own umask: the folder's default ACL keeps its
     files and folders group-writable, so the backend (in the group) can remove them."""
@@ -131,6 +133,7 @@ def test_the_mac_acl_names_the_backends_user_and_the_group_and_is_inherited():
     assert {"read", "write", "delete_child"} <= rights and not rights & {"delete", "writesecurity", "chown"}
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="there the ACL lets the backend remove it all")
 def test_removing_a_runs_scratch_logs_what_is_left(tmp_path, caplog):
     folder = definitions.make_step_scratch(tmp_path, "r1", "judge")
     (folder / "sub").mkdir()

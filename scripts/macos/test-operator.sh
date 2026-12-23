@@ -41,6 +41,8 @@ as_owner /bin/bash -c "umask 002; PATH='$NODE':\$PATH npm install --silent --pre
 CODEX=$OWNER_HOME/codex/node_modules/.bin/codex
 works "the owner has Claude Code and Codex" sudo test -x $OWNER_HOME/.local/bin/claude -a -x $CODEX
 
+HAD_LIB=0; [ -e /private/var/lib ] && HAD_LIB=1
+note "/private/var/lib before: $(ls -lad /private/var/lib 2>&1; ls /private/var/lib 2>/dev/null | tr '\n' ' ')"
 echo "== refusals, before anything is made"
 says "--podman is refused" "not available on a Mac" "$SETUP" --podman
 says "without sudo it is refused" "run this with sudo" "$SETUP" --owner $OWNER
@@ -81,6 +83,10 @@ checks() {
   refused "the Operator cannot change its Python" as_op /bin/test -w "$PYTHON"
   works "nothing of Codex can be written by others, or runs as root" test -z "$(find $BASE/codex \( -perm +022 -o -perm +6000 -o ! -user root \))"
   works "Claude Code runs as the Operator, through the rule" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/claude --version
+  local began=$SECONDS
+  refused "macOS stores no password for the Operator" as_op /usr/bin/perl -e 'alarm shift; exec @ARGV' 30 /usr/bin/security add-generic-password -U -a t -s teamai-test -w made-up
+  echo "      $(head -c 200 "$OUT")"
+  works "and says so at once, without a dialog" test $((SECONDS - began)) -lt 10
   works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/codex --version
   refused "the owner's rule runs no other program" as_owner sudo -n -u $OP -- /usr/bin/id
   refused "nor anything as root" as_owner sudo -n /usr/bin/id
@@ -96,7 +102,9 @@ state >"$OUT.first" 2>&1
 
 echo "== the second setup"
 works "setup again, without --codex" setup --from-installer
-works "it is silent for the installer" test -z "$(grep -v '^note' "$OUT")"
+SAID="$(grep -v '^note' "$OUT")"
+works "it is silent for the installer" test -z "$SAID"
+[ -z "$SAID" ] || echo "$SAID" | head -10
 state >"$OUT.second" 2>&1
 works "nothing changed" diff "$OUT.first" "$OUT.second"
 sudo rm -f /private/etc/sudoers.d/$OP; sudo dscl . -delete /Users/$OP UserShell; sudo dscl . -delete /Users/$OP IsHidden
@@ -198,9 +206,10 @@ gone() {
   refused "no group" dscl . -read /Groups/$OP
   refused "no process" pgrep -U "$UID_OP"
   local path
-  for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/lib /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
+  for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
     refused "no $path" sudo test -e "$path"
   done
+  works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"
 }
 gone
 untouched "uninstall"

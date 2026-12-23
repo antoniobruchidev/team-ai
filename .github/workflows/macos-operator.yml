@@ -30,5 +30,5 @@ jobs:
         run: |
           "$MAC_PYTHON" -m venv "$RUNNER_TEMP/venv"
           cd backend && "$RUNNER_TEMP/venv/bin/pip" install -q -e '.[dev]'
-          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -n 3 --dist loadfile tests/operator tests/agents \
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -n 3 --dist loadfile --basetemp "$HOME/t" tests/operator tests/agents \
             tests/api/test_operator_api.py tests/api/test_operator_opencode_api.py tests/api/test_operator_codex_api.py

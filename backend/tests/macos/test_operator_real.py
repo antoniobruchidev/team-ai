@@ -35,9 +35,12 @@ def ps(pid: int) -> list[str]:
                           text=True).stdout.split()
 
 
-def of_the_operator() -> set[int]:
+def of_the_operator() -> list[str]:
+    """What runs as the Operator's user, without what macOS itself starts for each user."""
     uid = str(pwd.getpwnam(OP).pw_uid)
-    return {int(p) for p in subprocess.run(["/usr/bin/pgrep", "-U", uid], capture_output=True, text=True).stdout.split()}
+    lines = subprocess.run(["/bin/ps", "-ww", "-U", uid, "-o", "command="], capture_output=True, text=True).stdout.splitlines()
+    print("runs as the Operator:", lines)
+    return [line for line in lines if not line.startswith(("/usr/sbin/", "/usr/libexec/", "/System/", "(", "<"))]
 
 
 async def app_server(settings) -> asyncio.subprocess.Process:
@@ -120,14 +123,13 @@ async def test_a_server_that_a_dead_backend_left_is_stopped(settings):
 
 async def test_the_codex_operator_starts_up_to_the_sign_in_and_leaves_nothing(settings):
     """Everything of a Start but the account: the server through sudo, its token, the connection, the refusal."""
-    before = of_the_operator()
     work = settings.operator_dir / "mac-test"
     files.ensure_memory(work)
     ctx = LaunchContext(slug="mac-test", mode="edit", model="", token="t", resume=None, os_user=OP, work=work, perm=0o640)
     with pytest.raises(RuntimeError) as refused:
         await CodexAgent(settings).launch(ctx)
     assert str(refused.value) == SIGN_IN
-    assert of_the_operator() <= before
+    assert of_the_operator() == []
 
 
 async def test_a_claude_session_runs_in_the_pane_and_ends_with_it(settings):
@@ -158,8 +160,9 @@ async def test_a_claude_session_runs_in_the_pane_and_ends_with_it(settings):
 
 def test_the_owner_may_run_nothing_else_as_the_operator_or_as_root():
     for argv in (["-u", OP, "/bin/sh", "-c", "true"], ["-u", OP, "/usr/bin/id"], ["/usr/bin/id"],
-                 ["-u", OP, "--preserve-env=DYLD_INSERT_LIBRARIES", "/bin/kill", "-l"]):
-        r = subprocess.run(["sudo", "-n", *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                 ["-u", OP, "--preserve-env=NOT_IN_THE_RULE", "/bin/kill", "-l"], ["-u", OP, "NOT_IN_THE_RULE=1", "/bin/kill", "-l"]):
+        r = subprocess.run(["sudo", "-n", *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "NOT_IN_THE_RULE": "1"})
         assert r.returncode != 0, argv
     assert subprocess.run(["sudo", "-n", "-H", "-u", OP, "--", settings_kill(), "-l"], capture_output=True).returncode == 0
 

@@ -153,11 +153,11 @@ def test_mcp_config_runs_the_operator_python(tmp_path):
 def test_os_user_settings_defaults():
     s = Settings()
     assert s.operator_os_user is None and s.operator_claude is None and s.operator_python is None
-    assert s.operator_sudo == ["sudo", "-n", "-H"] and s.operator_kill == "/usr/bin/kill"
+    assert s.operator_sudo == ["sudo", "-n", "-H"] and s.operator_kill == ("/bin/kill" if sys.platform == "darwin" else "/usr/bin/kill")
 
 
 def test_an_os_user_that_does_not_exist_is_a_clear_error():
-    with pytest.raises(RuntimeError, match="OS user no-such-harness-user does not exist: run scripts/setup-operator-user.sh"):
+    with pytest.raises(RuntimeError, match=f"OS user no-such-harness-user does not exist: run {files.SETUP_SCRIPT}"):
         files.command(Settings(operator_os_user="no-such-harness-user"))
 
 

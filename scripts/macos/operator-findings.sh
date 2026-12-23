@@ -11,7 +11,7 @@ as_op() { (cd / && limit 60 sudo -n -u $OP -H "$@" </dev/null 2>&1); }
 show() { local what="$1" text code; shift; text="$("$@" 2>&1)"; code=$?; note "$what: exit $code: $(echo "$text" | tr '\n' '|' | cut -c1-700)"; }
 
 echo "-- sudo"
-sudo -n -V | grep -i -E 'pty|umask|secure_path|Environment variables to preserve' | sed 's/^/NOTE  /'
+sudo -V | grep -i -E 'pty|umask|secure_path' | sed 's/^/NOTE  /'
 sudo cat /private/etc/sudoers | grep -v '^#' | grep . | sed 's/^/NOTE  sudoers: /'
 show "the variables the Operator gets" as_op /usr/bin/env
 show "the session it is in" as_op /bin/launchctl managername
@@ -87,14 +87,14 @@ service() { # service NAME DOMAIN USER: runs the clipboard check there
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>$1</string>$3
 <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
-<string>cd /; launchctl managername; sudo -n -u $OP -H /usr/bin/pbpaste; echo " exit \$?"; sudo -n -u $OP -H /usr/sbin/screencapture -x /tmp/$1.png; echo "screen exit \$?"</string></array>
+<string>cd /; launchctl managername; sudo -n -u $OP -H /usr/bin/pbpaste; echo " exit \$?"; echo finder; sudo -n -u $OP -H /usr/bin/perl -e 'alarm 20; exec @ARGV' /usr/bin/osascript -e 'tell application "Finder" to get name of home'; echo "exit \$?"; echo keychain of the person; /usr/bin/perl -e 'alarm 20; exec @ARGV' /usr/bin/security find-generic-password -s teamai-owner-test -w; echo "exit \$?"; sudo -n -u $OP -H /usr/bin/security add-generic-password -a t -s teamai-test -w made-up; echo "store exit \$?"</string></array>
 <key>StandardOutPath</key><string>$out</string><key>StandardErrorPath</key><string>$out</string>
 <key>RunAtLoad</key><true/></dict></plist>
 X
   sudo chown root:wheel "$plist"; [ "$2" = system ] || sudo chown "$(id -u)" "$plist"
   printf of-the-person | pbcopy
   if [ "$2" = system ]; then sudo launchctl bootstrap system "$plist"; else launchctl bootstrap "$2" "$plist"; fi
-  sleep 8; show "$1" cat "$out"
+  sleep 25; show "$1" cat "$out"
   sudo launchctl bootout "$2/$1" 2>/dev/null
 }
 service teamai.agent-gui "gui/$(id -u)" ""

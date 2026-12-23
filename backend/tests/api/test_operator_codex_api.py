@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -22,12 +23,13 @@ from app.transcript.codex import Conversation
 import procs
 from op_user import as_operator_user
 
+MAC = sys.platform == "darwin"
 HERE = Path(__file__).resolve().parent
 FAKE_CODEX = HERE.parent / "operator" / "fake_codex.py"
 SIGN_IN = ("Codex isn't signed in: run sudo -iu harness-operator "
-           "/var/lib/harness-operator/.local/bin/codex login --device-auth")
+           + ("/private" if MAC else "") + "/var/lib/harness-operator/.local/bin/codex login --device-auth")
 VERSION = ("Codex 0.170.0 is not supported: install @openai/codex@0.169 "
-           "(sudo scripts/setup-operator-user.sh --codex PATH).")
+           f"(sudo scripts/setup-operator-user{'-macos' if MAC else ''}.sh --codex PATH).")
 SANDBOX = "Codex's sandbox does not work on this machine: use edit mode or another agent."
 
 
