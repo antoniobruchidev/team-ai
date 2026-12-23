@@ -17,6 +17,8 @@ Notable changes to TeamAI, in plain language. The format follows
 - On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
 
+- Workflow code runs in a sandbox on a Mac too (macOS 15 and 26). Some limits are weaker than on Linux; "The sandbox on a Mac" in the Security guide lists them.
+
 ### Fixed
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.

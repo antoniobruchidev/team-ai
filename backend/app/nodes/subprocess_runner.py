@@ -10,10 +10,10 @@ import tempfile
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.nodes.base import NodeError, StorageMount
-from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
+from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text, shares_loopback
 from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
 from app.sandbox.localrelay import LocalRelay
 from app.services.local import LOCAL_PORT_BASE
@@ -266,12 +266,21 @@ async def _finish(aw: Awaitable[None]) -> None:
         raise asyncio.CancelledError
 
 
+class Wires(NamedTuple):
+    """What a run needs to reach the backend's relays: mounts and env, and on a sandbox that shares this machine's
+    loopback the ports they listen on."""
+    mounts: list[Mount]
+    env: dict[str, str]
+    ports: list[int]
+
+
 @contextlib.asynccontextmanager
 async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[str], None],
                       blocked: Callable[[], Awaitable[list[str]]] | None = None,
                       on_reach: Callable[[list[dict]], None] | None = None):
-    """The extra (mounts, env) of a run. With hosts, a HostProxy for them listens in a fresh folder that is
+    """The Wires of a run. With hosts, a HostProxy for them listens in a fresh folder that is
     mounted read-only at PROXY_DIR, and env points the code at the forwarder; with [] or None there is none.
+    On a sandbox that shares this machine's loopback it listens there, and env names its port directly.
     on_reach gets proxy.reached() ([] without a proxy) once, before the proxy closes, whatever way the run ends."""
     proxy: HostProxy | None = None
     folder: Path | None = None
@@ -280,12 +289,18 @@ async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[s
             if blocked is None:
                 found = getattr(sandbox, "host_addresses", None)
                 blocked = found if callable(found) else _no_addresses
-            folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-"))
             proxy = HostProxy(list(hosts), blocked=blocked, log=lambda m: log("proxy: " + m))
-            await proxy.start(folder)
-            yield [Mount(folder, PROXY_DIR, writable=False)], dict(PROXY_ENV)
+            if shares_loopback(sandbox):
+                port = await proxy.listen()
+                url = f"http://127.0.0.1:{port}"
+                yield Wires([], {k: url if v == PROXY_URL else v for k, v in PROXY_ENV.items()
+                                 if k != "TEAMAI_PROXY_SOCKET"}, [port])
+            else:
+                folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-"))
+                await proxy.start(folder)
+                yield Wires([Mount(folder, PROXY_DIR, writable=False)], dict(PROXY_ENV), [])
         else:
-            yield [], {}
+            yield Wires([], {}, [])
     finally:
         try:
             if on_reach is not None:
@@ -309,22 +324,26 @@ LOOPBACK_DIRECT = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,loc
 
 
 @contextlib.asynccontextmanager
-async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None]):
-    """The extra (mounts, env) of a run. With local services, a LocalRelay to each one's host:port (in sorted id
+async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None], sandbox: Any = None):
+    """The Wires of a run. With local services, a LocalRelay to each one's host:port (in sorted id
     order) listens in a fresh folder mounted read-only at LOCAL_DIR, and TEAMAI_LOCAL tells the code's forwarder
-    which inside port leads to which socket; with {} or None there is none."""
+    which inside port leads to which socket; with {} or None there is none. On a sandbox that shares this
+    machine's loopback the relay listens there, and ports has one for each service in that order."""
     relay: LocalRelay | None = None
     folder: Path | None = None
     try:
         if local:
             ids = sorted(local)
-            folder = Path(tempfile.mkdtemp(prefix="teamai-local-"))
             relay = LocalRelay([(local[i]["host"], int(local[i]["port"])) for i in ids], log=log)
-            socks = await relay.start(folder)
-            env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))
-            yield [Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env, **LOOPBACK_DIRECT}
+            if shares_loopback(sandbox):
+                yield Wires([], dict(LOOPBACK_DIRECT), await relay.listen())
+            else:
+                folder = Path(tempfile.mkdtemp(prefix="teamai-local-"))
+                socks = await relay.start(folder)
+                env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))
+                yield Wires([Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env, **LOOPBACK_DIRECT}, [])
         else:
-            yield [], {}
+            yield Wires([], {}, [])
     finally:
         try:
             if relay is not None:
@@ -334,9 +353,10 @@ async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None])
                 shutil.rmtree(folder, ignore_errors=True)
 
 
-def local_namespace(local: dict[str, dict] | None) -> dict[str, dict]:
-    """What the code sees as local: each service at its inside address, with its settings and key."""
-    return {i: {"host": LOCAL_HOST, "port": LOCAL_PORT_BASE + n, "settings": local[i].get("settings") or {},
+def local_namespace(local: dict[str, dict] | None, ports: Sequence[int] = ()) -> dict[str, dict]:
+    """What the code sees as local: each service at its inside address (ports: where each one's relay listens on a
+    shared loopback), with its settings and key."""
+    return {i: {"host": LOCAL_HOST, "port": ports[n] if ports else LOCAL_PORT_BASE + n, "settings": local[i].get("settings") or {},
                 "key": local[i].get("key")} for n, i in enumerate(sorted(local or {}))}
 
 
@@ -377,18 +397,18 @@ async def run_python(
     The rest is as _run_python says."""
     check_hosts_only(hosts, network, lan, host_ports)
     sandbox = get_sandbox()
-    if local:
-        extra = {**(extra or {}), "local": local_namespace(local)}
     masked = [s["key"] for s in (local or {}).values() if s.get("key") is not None]
     async with hosts_proxy(hosts, sandbox, log=on_warn or on_log, blocked=blocked,
-                           on_reach=on_reach) as (proxy_mounts, proxy_env), \
-            local_relay(local, on_warn or on_log) as (local_mounts, local_env):
+                           on_reach=on_reach) as proxied, \
+            local_relay(local, on_warn or on_log, sandbox) as relayed:
+        if local:
+            extra = {**(extra or {}), "local": local_namespace(local, relayed.ports)}
         return await _run_python(
             code, inputs, outputs, timeout_s, on_log, cancelled, goal=goal, python=python, extra=extra,
             secrets=secrets, limits=limits, network=network if hosts is None else False, lan=lan,
-            host_ports=host_ports, mounts=[*mounts, *proxy_mounts, *local_mounts], storage=storage,
-            on_spend=on_spend, on_warn=on_warn, on_pod=on_pod, env={**proxy_env, **local_env}, sandbox=sandbox,
-            masked=masked)
+            host_ports=host_ports, mounts=[*mounts, *proxied.mounts, *relayed.mounts], storage=storage,
+            on_spend=on_spend, on_warn=on_warn, on_pod=on_pod, env={**proxied.env, **relayed.env}, sandbox=sandbox,
+            masked=masked, relay_ports=[*proxied.ports, *relayed.ports])
 
 
 async def _run_python(
@@ -415,6 +435,7 @@ async def _run_python(
     env: dict[str, str] | None = None,
     sandbox: Any = None,
     masked: Sequence[str] = (),
+    relay_ports: Sequence[int] = (),
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
@@ -455,7 +476,7 @@ async def _run_python(
         spawned = await sandbox.spawn(
             [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
             mounts=mounts, timeout_s=timeout_s, **({"host_ports": host_ports} if host_ports else {}),
-            **({"env": env} if env else {}))
+            **({"env": env} if env else {}), **({"relay_ports": list(relay_ports)} if relay_ports else {}))
     except BaseException as e:
         stop_scans.set()  # cancelled mid-scan: the scan's thread stops too
         if isinstance(e, SandboxUnavailable):

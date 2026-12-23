@@ -21,6 +21,8 @@ Code nodes run in a sandbox that needs three things on Linux. The backend checks
 
 If the reason is that your account has no D-Bus (Debian's cloud images have none), install the package `dbus-user-session`. It starts at your next login; to start it now, run `systemctl --user daemon-reload` and `systemctl --user start dbus.socket`. Then restart TeamAI, which looks only when it starts.
 
+On a Mac nothing has to be installed for the sandbox, but the backend must run on a self-contained Python, such as the one `uv python install` brings; Homebrew's does not work in it. See "The sandbox on a Mac" in Security for what differs.
+
 ## Setup
 
 ```bash

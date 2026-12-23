@@ -8,7 +8,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from app.nodes.subprocess_runner import FORWARDER, PROXY_PORT, hosts_proxy, read_tail
+from app.nodes.subprocess_runner import FORWARDER, PROXY_PORT, Wires, hosts_proxy, read_tail
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.core import env_interpreter_problem
 
@@ -61,19 +61,21 @@ class LibraryEnvs:
         sites, through the host proxy (pip honours HTTPS_PROXY)."""
         env_dir.mkdir(parents=True, exist_ok=True)
         sandbox = get_sandbox()
-        async with hosts_proxy(hosts, sandbox, log=lambda _m: None) as (proxy_mounts, proxy_env):
-            return await self._spawn(sandbox, cmd, env_dir, hosts, proxy_mounts, proxy_env)
+        async with hosts_proxy(hosts, sandbox, log=lambda _m: None) as wires:
+            return await self._spawn(sandbox, cmd, env_dir, hosts, wires)
 
     async def _spawn(self, sandbox, cmd: list[str], env_dir: Path, hosts: list[str] | None,
-                     proxy_mounts: list[Mount], proxy_env: dict[str, str]) -> tuple[int, str]:
-        if hosts is not None and proxy_env and cmd[1:3] == ["-m", "pip"]:
+                     wires: Wires) -> tuple[int, str]:
+        # With a port of its own the proxy is reached directly: pip needs no forwarder.
+        if hosts is not None and wires.env and not wires.ports and cmd[1:3] == ["-m", "pip"]:
             cmd = [cmd[0], "-I", "-c", PIP_LAUNCHER, *cmd[3:]]
         try:
             spawned = await sandbox.spawn(
                 cmd, python=self.base_python,
                 limits=Limits(memory_mb=2048, tasks=128, scratch_mb=2048), network=hosts is None,
-                mounts=[Mount(env_dir, str(env_dir), writable=True), *proxy_mounts], timeout_s=self.timeout,
-                **({"env": proxy_env} if proxy_env else {}))
+                mounts=[Mount(env_dir, str(env_dir), writable=True), *wires.mounts], timeout_s=self.timeout,
+                **({"env": wires.env} if wires.env else {}),
+                **({"relay_ports": wires.ports} if wires.ports else {}))
         except SandboxUnavailable as e:
             raise EnvError(f"sandbox unavailable: {e}") from None
         proc = spawned.proc

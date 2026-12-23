@@ -34,3 +34,10 @@ jobs:
           for i in $(seq 40); do curl -sf http://127.0.0.1:7440/healthz && { echo; echo "PASS  TeamAI answers"; break; }; sleep 1; done
           curl -s http://127.0.0.1:7440/api/sandbox; echo
           tail -40 "$RUNNER_TEMP/log"; curl -sf http://127.0.0.1:7440/healthz >/dev/null
+      - name: Attacks on the code sandbox
+        if: always()
+        timeout-minutes: 15
+        run: |
+          "$PROBE_PYTHON" -m venv backend/.venv
+          backend/.venv/bin/pip install -q './backend[dev]'
+          scripts/test.sh -ra tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py

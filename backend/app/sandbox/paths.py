@@ -13,6 +13,35 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 SYSTEM_DIRS = ["/etc", "/usr", "/bin", "/boot", "/dev", "/proc", "/sys", "/var", "/root", "/run"]
+# On a Mac also: what the system, and programs the owner starts, are read from. /opt is Homebrew.
+MAC_SYSTEM_DIRS = ["/System", "/Library", "/private", "/sbin", "/cores", "/opt", "/Applications"]
+MAC_HOME_DIRS = ["Library", "Applications"]  # keychains, app data, programs that start at login
+F_GETPATH = 50
+
+
+def canonical(path: Path | str) -> Path:
+    """The real path. A Mac's disk takes ~/library for ~/Library and shows the home folder a second time under
+    /System/Volumes/Data, so there the system is asked for the path's one true spelling."""
+    real = os.path.realpath(path)
+    if sys.platform != "darwin":
+        return Path(real)
+    import fcntl
+
+    at, rest = real, []
+    while True:
+        try:
+            fd = os.open(at, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:  # not there yet, or not to be opened: its folder's spelling, and the name as given
+            if at == "/":
+                return Path(real)
+            at, name = os.path.split(at)
+            rest.append(name)
+            continue
+        try:
+            true = fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+        finally:
+            os.close(fd)
+        return Path(os.fsdecode(true), *reversed(rest))
 
 
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
@@ -57,14 +86,17 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     """Why this folder may not be given to a node, or None. Works on the real path."""
     if not Path(path).is_absolute():
         return "the path must be absolute"
-    p = Path(os.path.realpath(path))
-    real = lambda x: Path(os.path.realpath(x))  # noqa: E731
+    p = canonical(path)
+    real = canonical
     home = real(Path.home())
     if _inside(home, p):  # the home folder itself, or a folder holding it (this covers "/")
         return "this folder is, or contains, the home folder"
     if _hidden_under(p, home):
         return "this folder is inside a hidden folder of the home folder"
-    for d in SYSTEM_DIRS:
+    mac = sys.platform == "darwin"
+    if mac and any(_inside(p, home / d) for d in MAC_HOME_DIRS):
+        return "this folder holds the owner's apps or their data"
+    for d in [*SYSTEM_DIRS, *(MAC_SYSTEM_DIRS if mac else [])]:
         if _inside(p, real(d)):
             return f"{d} is a system folder"
     if _inside(p, real("/var/lib/harness")):

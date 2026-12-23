@@ -24,7 +24,9 @@ CONNECT_TIMEOUT_S = 10.0
 
 class LocalRelay:
     def __init__(self, targets: list[tuple[str, int]], *, log: Callable[[str], None],
-                 connect: Callable[[str, int], Awaitable[tuple[StreamReader, StreamWriter]]] = default_connect) -> None:
+                 connect: Callable[[str, int], Awaitable[tuple[StreamReader, StreamWriter]]] = default_connect,
+                 max_connections: int | None = None) -> None:
+        self._max = MAX_CONNECTIONS if max_connections is None else max_connections
         self._targets = list(targets)
         self._log = log
         self._connect = connect
@@ -45,6 +47,16 @@ class LocalRelay:
             self._paths.append(path)
         return list(self._paths)
 
+    async def listen(self, ports: list[int] | None = None) -> list[int]:
+        """One port of this machine's loopback per target, in target order, instead of sockets: `ports`, or free ones."""
+        found = []
+        for index in range(len(self._targets)):
+            server = await asyncio.start_server(functools.partial(self._serve, index), "127.0.0.1",
+                                                ports[index] if ports else 0)
+            self._servers.append(server)
+            found.append(server.sockets[0].getsockname()[1])
+        return found
+
     async def close(self) -> None:
         for server in self._servers:
             server.close()
@@ -61,7 +73,7 @@ class LocalRelay:
         self._paths = []
 
     async def _serve(self, index: int, reader: StreamReader, writer: StreamWriter) -> None:
-        if len(self._tasks) >= MAX_CONNECTIONS:
+        if len(self._tasks) >= self._max:
             writer.close()
             return
         task = asyncio.current_task()

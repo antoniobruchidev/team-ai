@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .command import DNS_FORWARD, build_command
-from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
+from .core import Limits, Mount, SandboxUnavailable, mb_text
+from .interpreter import InterpreterFolders
+from .interpreter import last_line as _last_line
+from .interpreter import run_helper as _run
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -37,27 +40,6 @@ PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
 NAME = "pypi.org"  # any name on the internet; library installs need this one
 LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
 NAMES_FAIL = "no-names"
-
-
-async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
-    """Run a helper command; a missing binary or a hang reads as a failure."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    except OSError as e:
-        return 127, "", str(e)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return -1, "", f"{cmd[0]} timed out"
-    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
-
-
-def _last_line(text: str) -> str:
-    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
-    return lines[-1] if lines else "no output"
 
 
 def _memory_mb(value: str) -> int:
@@ -134,7 +116,7 @@ class _Inotify:
         os.close(self.fd)
 
 
-class SystemdSandbox:
+class SystemdSandbox(InterpreterFolders):
     available = True
     reason = None
 
@@ -246,35 +228,6 @@ class SystemdSandbox:
 
     def _unit_name(self) -> str:
         return f"{self.prefix}{secrets.token_hex(6)}"
-
-    async def python_paths(self, python: str) -> list[Path]:
-        """The folders an interpreter needs, bound read-only at their own paths.
-
-        `python` is never run here: an environment's folder is written by sandboxed installs, so its
-        bin/python could be any script. It must resolve to the backend's own interpreter (checked on
-        every call); that trusted interpreter is the one inspected (once), and a virtualenv's folder
-        is found by its pyvenv.cfg, read as a file only."""
-        if os.path.realpath(python) != self.base_python:
-            raise SandboxUnavailable(f"{python} is not the backend's interpreter")
-        venv = next((f for f in (Path(python).parent, Path(python).parent.parent) if (f / "pyvenv.cfg").is_file()),
-                    None)
-        if venv is not None and (why := env_interpreter_problem(venv, self.base_python)):
-            raise SandboxUnavailable(why)
-        if python not in self._python_paths:
-            # -S: no site, so no .pth file runs here, unsandboxed.
-            rc, out, err = await _run(self.base_python, "-I", "-S", "-c",
-                                      "import sys,json;print(json.dumps([sys.prefix, sys.base_prefix]))")
-            if rc != 0:
-                raise SandboxUnavailable(f"cannot inspect {self.base_python}: {_last_line(err)}")
-            found = [Path(p) for p in json.loads(out)] + [Path(self.base_python).parent]
-            if venv is not None:  # PEP 405 puts pyvenv.cfg next to bin/
-                found.append(venv.absolute())
-            paths: list[Path] = []
-            for p in sorted(set(found), key=lambda p: len(p.parts)):
-                if not any(p.is_relative_to(q) for q in paths):
-                    paths.append(p)
-            self._python_paths[python] = paths
-        return self._python_paths[python]
 
     def path_inside(self, mount: Mount) -> str:
         return mount.inside
