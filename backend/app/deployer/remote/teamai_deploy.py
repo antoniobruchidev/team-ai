@@ -684,7 +684,7 @@ SYSTEM_DIRS = ("/proc", "/sys", "/dev", "/run", "/etc", "/root", "/boot", "/var/
 KEY_DIRS = (".ssh", ".gnupg")
 
 _O_LIST = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_O_PASS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC  # needs no read right
+_O_PASS = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC  # needs no read right; a Mac, which only imports this, has no O_PATH
 _O_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC  # a swapped-in fifo never blocks
 
 STREAMED = object()  # dispatch's answer when the verb has written its own stdout

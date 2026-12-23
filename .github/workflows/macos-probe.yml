@@ -9,17 +9,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-26]
+        os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: A Python of our own, as the installer will bring it
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          PY="$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)"; echo "$PY"
+          echo "PROBE_PYTHON=$PY" >> "$GITHUB_ENV"
       - run: scripts/macos/probe.sh
-      - name: Does the backend install and import
+      - name: TeamAI starts and answers
         if: always()
         run: |
-          PY=$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3)
-          "$PY" --version && "$PY" -m venv "$RUNNER_TEMP/venv"
-          cd backend && "$RUNNER_TEMP/venv/bin/pip" install -q . && "$RUNNER_TEMP/venv/bin/python" -c "import app.main; print('PASS  backend imports')"
+          "$PROBE_PYTHON" -m venv "$RUNNER_TEMP/venv"
+          cd backend && "$RUNNER_TEMP/venv/bin/pip" install -q .
+          export HARNESS_DATA_DIR="$RUNNER_TEMP/data"; mkdir -p "$HARNESS_DATA_DIR"
+          "$RUNNER_TEMP/venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 7440 >"$RUNNER_TEMP/log" 2>&1 &
+          for i in $(seq 40); do curl -sf http://127.0.0.1:7440/healthz && { echo; echo "PASS  TeamAI answers"; break; }; sleep 1; done
+          curl -s http://127.0.0.1:7440/api/sandbox; echo
+          tail -40 "$RUNNER_TEMP/log"; curl -sf http://127.0.0.1:7440/healthz >/dev/null

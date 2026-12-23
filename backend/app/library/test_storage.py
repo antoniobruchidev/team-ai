@@ -170,7 +170,7 @@ def _unlock(path: str, root: str) -> None:
     inside it. Pinned by a descriptor that never follows a symlink, and checked under `root` where it
     really is, so a link or a swapped folder never leads the chmod outside."""
     try:
-        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return  # gone, not a folder, or a symlink
     try:

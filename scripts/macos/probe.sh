@@ -16,8 +16,9 @@ for c in python3 git curl shasum flock setsid sandbox-exec launchctl dscl sysadm
 
 WORK="$(cd "$(mktemp -d)" && pwd -P)"; mkdir "$WORK/in" "$WORK/out"; echo inside >"$WORK/in/f"
 echo secret >"$HOME/teamai-secret"
-PY="$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')"
-PREFIX="$(python3 -c 'import os,sys;print(os.path.realpath(sys.base_prefix))')"
+PYTHON="${PROBE_PYTHON:-python3}"
+PY="$("$PYTHON" -c 'import os,sys;print(os.path.realpath(sys.executable))')"
+PREFIX="$("$PYTHON" -c 'import os,sys;print(os.path.realpath(sys.base_prefix))')"
 echo "python $PY prefix $PREFIX"
 
 profile() { # profile NETWORK-RULES
@@ -51,7 +52,8 @@ refused "cannot signal another process" box "" /bin/kill -0 $$
 refused "cannot leave through a second sandbox-exec" box "" /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/cat "$HOME/teamai-secret"
 refused "cannot start a program through launchctl" box "" /bin/launchctl submit -l teamai.escape -- /usr/bin/touch "$HOME/escaped"
 refused "cannot use open" box "" /usr/bin/open -a Terminal
-refused "cannot use osascript" box "" /usr/bin/osascript -e 'do shell script "id"'
+refused "osascript cannot read the home folder" box "" /usr/bin/osascript -e "do shell script \"cat '$HOME/teamai-secret'\""
+refused "osascript cannot reach another app" box "" /usr/bin/osascript -e 'tell application "Finder" to get name of home'
 
 echo "== sandbox: network"
 (cd "$WORK/in" && exec python3 -m http.server 18080 --bind 127.0.0.1) >/dev/null 2>&1 & A=$!
@@ -71,11 +73,12 @@ box "" "$PY" -c 'import resource
 for n in ("RLIMIT_AS","RLIMIT_RSS","RLIMIT_NPROC","RLIMIT_CPU","RLIMIT_FSIZE"):
     print(n, resource.getrlimit(getattr(resource,n)))
 try:
-    resource.setrlimit(resource.RLIMIT_AS,(1<<29,1<<29)); b=bytearray(1<<30); print("NOTE memory limit is not enforced")
+    resource.setrlimit(resource.RLIMIT_DATA,(1<<28,1<<28)); b=bytearray(1<<30); print("NOTE memory limit is not enforced")
 except Exception as e: print("NOTE memory limit:", type(e).__name__, e)'
 
 echo "== the Operator's user"
-OP=teamai-probe; ID=397
+OP=teamai-probe; ID=350
+while dscl . -list /Groups PrimaryGroupID | grep -qE " $ID$" || dscl . -list /Users UniqueID | grep -qE " $ID$"; do ID=$((ID + 1)); done; echo "free id $ID"
 works "create group" sudo dscl . -create "/Groups/$OP" PrimaryGroupID $ID
 works "create user" sudo sh -c "dscl . -create /Users/$OP && dscl . -create /Users/$OP UniqueID $ID && dscl . -create /Users/$OP PrimaryGroupID $ID && dscl . -create /Users/$OP UserShell /bin/bash && dscl . -create /Users/$OP NFSHomeDirectory /var/$OP && dscl . -create /Users/$OP IsHidden 1 && install -d -o $OP -g $OP -m 700 /var/$OP"
 echo "$(id -un) ALL=($OP) NOPASSWD: /usr/bin/id, /bin/kill, /bin/cat" | sudo tee /etc/sudoers.d/teamai-probe >/dev/null
