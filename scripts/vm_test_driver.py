@@ -268,7 +268,8 @@ systemd-run -q --on-active=1 systemctl reboot""")
     def remember(self, name: str) -> None:
         """So that go_back can bring the machine back to how it is now."""
         self._switch_off()
-        self._disk("-c", name)
+        subprocess.run(["qemu-img", "snapshot", "-d", name, str(self.run / "disk.qcow2")], capture_output=True)
+        self._disk("-c", name)  # two of one name can be there, and going back takes the older
         self.switch_on()
 
     def go_back(self, name: str) -> None:
@@ -995,8 +996,9 @@ def look_at_archive(m: Machine) -> None:
             and "one.jsonl" in inside and "credentials" not in inside, modes.replace("\n", "; "))
 
 
-def be_back(m: Machine, before: dict[str, str], files: dict[str, str], when: str) -> None:
-    """The same command over the kept data, and the Operator connected again."""
+def be_back(m: Machine, before: dict[str, str], files: dict[str, str], when: str, *, archived: bool = True) -> None:
+    """The same command over the kept data, and the Operator connected again. Not `archived`: its user was never
+    removed, so its files are still its own."""
     done = m.terminal("reinstall", m.command, WITH_CLAUDE)
     m.fact("the install over the kept data", done.text)
     m.check(f"the install over the kept data ends well, {when}", done.code == 0, f"exit {done.code}")
@@ -1005,12 +1007,12 @@ def be_back(m: Machine, before: dict[str, str], files: dict[str, str], when: str
     in_place(m, m.published(), f"with the kept data, {when}")
     no_manual_steps(m, done.text, f"in the install over the kept data, {when}")
     compare(m, f"data, tokens and settings are back, {when}", before, belongings(m))
-    compare_operator(m, f"with the new user, {when}", files, archived=True)
-    look_at_work_folders(m)
+    compare_operator(m, f"with the new user, {when}", files, archived=archived)
+    look_at_work_folders(m, "tester" if archived else OPERATOR)
     sandbox_works(m, f"with the kept data, {when}")
 
 
-def look_at_work_folders(m: Machine) -> None:
+def look_at_work_folders(m: Machine, owner: str = "tester") -> None:
     folder = f"{WORK}/own"
     shown = m.root(f"stat -c '%a %U:%G %n' /var/lib/harness/operator {folder} {folder}/*; cat {folder}/*", check=False)
     tried = m.root(f"""runuser -u {OPERATOR} -- bash -c 'echo more >>{folder}/notes.md; echo new >{folder}/new && rm {folder}/new' && echo writes
@@ -1022,7 +1024,7 @@ runuser -u tester -- cat /var/lib/{OPERATOR}/.claude/.credentials.json 2>/dev/nu
             "a note of the Operator" in shown and "from the person" in shown and tried == "writes\nreads",
             f"{shown}; {tried}".replace("\n", "; "))
     m.check("they have the owners and modes that both need", all(f"{line}\n" in f"{shown}\n" for line in (
-        f"2770 tester:{OPERATOR} {folder}", f"660 tester:{OPERATOR} {folder}/notes.md",
+        f"2770 tester:{OPERATOR} {folder}", f"660 {owner}:{OPERATOR} {folder}/notes.md",
         f"640 tester:{OPERATOR} {folder}/person.md")), shown.replace("\n", "; "))
 
 
@@ -1274,7 +1276,7 @@ def cut_uninstall(m: Machine) -> None:
                 look_at_archive(m)
             elif way == "by-hand":
                 finish_by_hand(m, f"cut-{place}", cut.text, when)
-            be_back(m, before, files, when)
+            be_back(m, before, files, when, archived=(place, way) != ("copy", "install"))
             if way == "install":
                 gone = m.terminal(f"cut-{place}-last", "teamai uninstall", KEEP)
                 m.check(f"an uninstall later ends well {when}", gone.code == 0, f"exit {gone.code}: {gone.text.strip()[-300:]}")
