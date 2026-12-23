@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import tarfile
 import urllib.error
@@ -343,11 +344,37 @@ def repair(ctx: "Ctx") -> bool:
 
 
 def _run_setup(sys: System, script: list[str]) -> None:
-    result = sys.sudo(f"The Operator runs as a user of its own, {USER}, so that it cannot read your files. This "
-                      "script makes that user, gives it a copy of what it needs, and lets your account start and "
-                      "stop it. It can take a few minutes.", ["bash", *script], attach=True, cwd=_ANYWHERE)
+    why = (f"The Operator runs as a user of its own, {USER}, so that it cannot read the files in your home folder."
+           if _home_is_closed(sys) else
+           f"The Operator runs as a user of its own, {USER}. Your home folder stays open, so the Operator can read "
+           "every file in there that is open to other users.")
+    result = sys.sudo(f"{why} This script makes that user, gives it a copy of what it needs, and lets your account "
+                      "start and stop it. It can take a few minutes.", ["bash", *script], attach=True, cwd=_ANYWHERE)
     if result.code:
         raise StepFailed("The Operator's user could not be set up. The reason is above.")
+
+
+def _home_is_closed(sys: System) -> bool:
+    """To other users, of which the Operator is one. Homes that an older system made are often open, and stay so
+    when the system is upgraded. Offers to close one."""
+    home = Path.home()
+    if not _is_open(home):
+        return True
+    command = ["chmod", "o-rwx", "--", str(home)]
+    sys.say(f"Your home folder, {home}, is open to all users of this computer. The Operator is one of them, so it could "
+            "read every file in there that is open to other users. This command closes the folder to them. It "
+            "needs no sudo. If a program of another user needs something in there, such as a web server, say no.")
+    sys.say(f"    {shlex.join(command)}")
+    if sys.yes("Run it?", default=False):
+        done = sys.run(command)
+        if not _is_open(home):
+            return True
+        sys.say(f"Your home folder could not be closed: {done.err.strip() or f'error {done.code}'}")
+    return False
+
+
+def _is_open(folder: Path) -> bool:
+    return bool(folder.stat().st_mode & 0o007)
 
 
 def _settings(paths: Paths, state: State) -> dict[str, str | None]:

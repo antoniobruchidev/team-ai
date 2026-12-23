@@ -900,3 +900,66 @@ def test_nothing_is_repaired_that_was_not_there(paths, upgraded, recorded):
     system = Computer([])
     subscription.repair(Ctx(system, paths, state))
     assert system.calls == [] and system.output.getvalue() == ""
+
+
+# --- a home folder that is open to others ---
+
+CANNOT = "cannot read the files in your home folder"
+
+
+def set_up(paths, answers, results=None) -> Computer:
+    state = State.load(paths)
+    state.agents = ["claude"]
+    system = Computer(answers, results)
+    try:
+        subscription.operator_setup(system, paths, state)
+    except Declined:
+        pass
+    return system
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A chmod by the installer is real here, in the test's own folder."""
+    folder = tmp_path / "home"
+    run = Computer.run
+
+    def with_chmod(self, argv, **kwargs):
+        done = run(self, argv, **kwargs)
+        if argv[0] == "chmod" and done.code == 0:
+            assert argv[-1] == str(folder)
+            return System.run(self, argv)
+        return done
+    monkeypatch.setattr(Computer, "run", with_chmod)
+    return folder
+
+
+def mode_of(folder) -> int:
+    return stat.S_IMODE(folder.stat().st_mode)
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o750, 0o770])
+def test_a_closed_home_is_not_talked_about(paths, home, mode):
+    home.chmod(mode)
+    shown = set_up(paths, ["y"]).output.getvalue()
+    assert CANNOT in shown and "chmod" not in shown and mode_of(home) == mode
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o751, 0o754, 0o777])
+def test_an_open_home_is_told_and_can_be_closed_before_the_question(paths, home, mode):
+    home.chmod(mode)
+    system = set_up(paths, ["y", "y"])
+    shown = system.output.getvalue()
+    assert mode_of(home) == mode & 0o770
+    assert shown.index("is open to") < shown.index(f"    chmod o-rwx -- {home}\nRun it? [y/N]") < shown.index(CANNOT)
+    assert system.calls[0] == f"chmod o-rwx -- {home}" and SCRIPT in system.calls[1]
+
+
+@pytest.mark.parametrize("answer, results", [("", {}), ("n", {}), ("y", {"chmod": Result(1, "", "not permitted")})])
+def test_a_home_that_stays_open_is_not_called_closed(paths, home, answer, results):
+    home.chmod(0o755)
+    system = set_up(paths, [answer, "y"], results)
+    shown = system.output.getvalue()
+    assert mode_of(home) == 0o755 and "cannot read" not in shown
+    assert "stays open" in shown and SCRIPT in system.calls[-1]
+    assert ("not permitted" in shown) == bool(results)

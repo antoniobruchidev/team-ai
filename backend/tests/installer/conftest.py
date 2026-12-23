@@ -15,6 +15,7 @@ def _not_this_computer(tmp_path, monkeypatch):
     """No test here reaches the TeamAI that may run on this computer, its home folder or its /etc."""
     home = tmp_path / "home"
     home.mkdir()
+    home.chmod(0o750)  # as the systems make it now
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(service, "BASE", "http://127.0.0.1:1")  # nothing listens there
     monkeypatch.setattr(service, "POLL_S", 0.01)
