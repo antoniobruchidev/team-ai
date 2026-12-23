@@ -26,6 +26,7 @@ AGENT = "dev.antoniobruchi.teamai"  # as in scripts/install.sh
 LIB = "/private/var/lib"  # where the Operator's folders are: /var is a link
 SCRATCH = Path("/private/tmp")  # as app.sandbox.macos has it
 APPLICATIONS = Path("/Applications")
+ENVIRONMENTS = ("library-envs", "test-scratch")  # in the data folder; the sandbox gets folders in them
 UNLOAD_S, POLL_S = 40.0, 0.2  # launchd gives TeamAI 20 seconds to end
 _PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp", "crontab": "/usr/bin/crontab", "du": "/usr/bin/du", "find": "/usr/bin/find",
              "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
@@ -131,6 +132,20 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
+def tell_links(sys: System, data: Path) -> None:
+    """The sandbox opens no folder through a link, so TeamAI gets the data folder's real path."""
+    real = os.path.realpath(data)
+    if real != str(data):
+        sys.say(f"Your data folder {data} leads through a link: it really is {real}. The sandbox for the code of your "
+                "workflows accepts no links, so TeamAI uses the real folder. If you move it or change the link later, run "
+                "the install command again. If it is on another disk, connect that before you log in.")
+    for name in ENVIRONMENTS:
+        if (Path(real) / name).is_symlink():
+            sys.say(f"{real}/{name} is a link to {os.readlink(Path(real) / name)}. The sandbox accepts no links, so code "
+                    "nodes that use libraries will not run. To repair it, put a real folder in its place: TeamAI fills it "
+                    "again.")
+
+
 def agent_text(app: Path, data: Path) -> str:
     home, backend = Path.home(), app / "backend"
     return plistlib.dumps({
@@ -138,7 +153,7 @@ def agent_text(app: Path, data: Path) -> str:
         "ProgramArguments": [f"{backend}/.venv/bin/python", "-m", "app.installer.mac_agent"],
         "WorkingDirectory": str(backend),
         "EnvironmentVariables": {
-            "HARNESS_DATA_DIR": str(data),
+            "HARNESS_DATA_DIR": os.path.realpath(data),
             "PATH": f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},

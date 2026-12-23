@@ -33,6 +33,7 @@ Run the same command in the Terminal app, logged in at the Mac's own screen, wit
 - **Tailscale.** If it is missing, the installer shows [its download page](https://tailscale.com/download/mac) and waits while you install the app and sign in. The app works only while you are logged in.
 - **Voice.** The installer does not set up transcribe on a Mac, because it has not been tried there. You can use one on another computer, or the phone's own speech recognition.
 - **Removing the Operator's user.** macOS may refuse this to the Terminal app. The uninstaller then says so: allow the app in System Settings, under Privacy & Security, Full Disk Access, and run `teamai uninstall` again.
+- **Links.** The sandbox accepts no folder that leads through a link. If your home or data folder is one, TeamAI uses the real folder behind it, and the installer says so. If you move it later, run the install command again.
 - **sudo.** There are no commands for system packages, the sandbox or the start with the computer. The Operator's script is `setup-operator-user-macos.sh`, and its folders are in `/private/var/lib`.
 
 The steps, upgrade and uninstall below are otherwise the same. The sandbox and the Operator have some weaker limits on a Mac: see [Security](security.md) and [Operator](operator.md).

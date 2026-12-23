@@ -175,6 +175,37 @@ def test_the_agent_is_known_as_ours_and_another_is_not(m, paths):
         assert not m.service._is_our_unit(other, paths)
 
 
+@pytest.mark.parametrize("link", ["home", ".local", ".local/share/teamai"])
+def test_a_data_folder_behind_a_link_is_used_by_its_real_path_and_told(m, paths, tmp_path, link):
+    real = tmp_path / "disk/real"
+    if link == "home":
+        shutil.rmtree(tmp_path / "home")
+    place = tmp_path / "home" if link == "home" else tmp_path / "home" / link
+    place.parent.mkdir(parents=True, exist_ok=True)
+    real.mkdir(parents=True)
+    place.symlink_to(real)
+    m.service.prepare_files.__globals__["_private_folder"](paths.data)
+    folder = plistlib.loads(m.service.unit_text(paths).encode())["EnvironmentVariables"]["HARNESS_DATA_DIR"]
+    assert folder == os.path.realpath(paths.data) and folder.startswith(os.path.realpath(real))
+    launchd = Launchd(m)
+    m.mac.tell_links(launchd.sys, paths.data)
+    assert f"it really is {folder}" in launchd.said and "accepts no links" in launchd.said
+
+
+def test_a_link_in_the_place_of_the_environments_is_told(m, paths, tmp_path):
+    paths.data.mkdir(parents=True)
+    (paths.data / "library-envs").symlink_to(tmp_path)
+    launchd = Launchd(m)
+    m.mac.tell_links(launchd.sys, paths.data)
+    assert "library-envs is a link" in launchd.said
+
+
+def test_nothing_is_said_without_links(m, paths):
+    launchd = Launchd(m)
+    m.mac.tell_links(launchd.sys, Path(os.path.realpath(paths.data)))
+    assert launchd.said == ""
+
+
 def test_who_listens(m):
     launchd = Launchd(m)
     assert m.mac.listeners(launchd.sys, 7440) == set()

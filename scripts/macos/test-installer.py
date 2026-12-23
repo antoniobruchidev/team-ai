@@ -384,6 +384,25 @@ def upgrade() -> None:
     check("the Operator's environment uses it too", made.returncode == 0 and made.stdout.strip().endswith(pythons[0]), made)
 
 
+def linked() -> None:
+    """The person moves the data folder and leaves a link in its place."""
+    real = HOME / "moved data"
+    out(f"launchctl bootout gui/{os.getuid()}/{LABEL}")
+    wait(lambda: not job(), 40)
+    DATA.rename(real)
+    DATA.symlink_to(real)
+    done = terminal("linked", COMMAND, [ALLOW, *YES_TO_SUDO])
+    check("a data folder behind a link is told", done.code == 0 and f"it really is {real}" in done.text, done.text)
+    look("with a data folder behind a link", NEWER)
+    a_code_step("with a data folder behind a link")
+    out(f"launchctl bootout gui/{os.getuid()}/{LABEL}")
+    wait(lambda: not job(), 40)
+    DATA.unlink()
+    real.rename(DATA)
+    done = terminal("unlinked", COMMAND, [ALLOW, *YES_TO_SUDO])
+    check("and back again", done.code == 0 and wait(answers), done.text)
+
+
 def uninstall() -> None:
     scratch = Path("/private/tmp/teamai-sbx-left-by-a-crash")
     scratch.mkdir(exist_ok=True)
@@ -423,7 +442,7 @@ def main() -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     make_releases(Path(sys.argv[1]).resolve())
     clean_mac()
-    for scenario in (refusals, install, again, operator, upgrade_fails, upgrade, uninstall, come_back):
+    for scenario in (refusals, install, again, operator, upgrade_fails, upgrade, linked, uninstall, come_back):
         print(f"\n===== {scenario.__name__}", flush=True)
         try:
             scenario()

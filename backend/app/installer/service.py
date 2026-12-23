@@ -311,6 +311,7 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
         _write_unit(paths)
     sys.say("Starting TeamAI in the background. The first start can take a few minutes.")
     if mac.HERE:
+        mac.tell_links(sys, paths.data)
         if problem := mac.load(sys, paths.unit, restart=restart):
             raise StepFailed(f"TeamAI's service could not be started: {problem}")
     else:
