@@ -1893,6 +1893,7 @@ def system_upgrade(m: Machine) -> None:
     if m.image != "debian-12":
         raise RuntimeError("this scenario upgrades Debian 12")
     be_installed(m)
+    m.check("the Operator's tools answer after the install", mcp_answers(m))  # and TeamAI makes a token for the question
     before, files, was = belongings(m), operator_files(m), python_of(m)
     m.root("""cd /etc/apt && grep -rl bookworm . | xargs sed -i 's/bookworm/trixie/g'
 apt-get update >/root/upgrade.txt 2>&1 || exit 1
