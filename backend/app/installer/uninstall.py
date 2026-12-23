@@ -949,9 +949,13 @@ def _last_data(paths: Paths) -> str:
 
 def _finish_text(paths: Paths, plan: _Plan, closing: list[str]) -> str:
     own = shlex.join(map(str, _own(paths))) + (f" {_last_data(paths)}" if plan.delete else "")
+    deletes = f"    rm -rf -- {own}"
+    if plan.delete and not problem_with(paths.config):
+        deletes += (f"\n{paths.config} holds tokens, keys and passwords. If you have set up another TeamAI since, it "
+                    "uses that folder too: then answer no.")
     values = {"NAME": REST, "INSTALL": service.COMMAND, "OWN": own,
               **{name: shlex.quote(value) for name, value in {
-                  "ROOT": str(paths.root), "COMMAND": str(paths.command), "DELETES": f"    rm -rf -- {own}",
+                  "ROOT": str(paths.root), "COMMAND": str(paths.command), "DELETES": deletes,
                   "BY_HAND": f"  {_by_hand(paths, plan)}", "CLOSING": "\n".join(closing)}.items()}}
     return re.sub(r"@([A-Z_]+)@", lambda name: values[name[1]], _FINISH)
 

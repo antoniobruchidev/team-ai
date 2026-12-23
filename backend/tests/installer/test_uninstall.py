@@ -674,6 +674,7 @@ def test_the_command_finishes_after_a_cut_in_the_program(ready, half, tmp_path):
     assert asked == [f"rm -f -- {ready.command}", f"rmdir -- {ready.root}"]
     question = done.stdout.index("[y/N]")
     assert all(f"sudo {command}\n" in done.stdout[:question] for command in asked)
+    assert "passwords" not in done.stdout[:question]  # they stay
     end = done.stdout[question:]
     assert "TeamAI is removed" in end and str(ready.data) in end and service.COMMAND in end
     assert "The Operator's files are in the tar files" in end
@@ -705,6 +706,8 @@ def test_finishing_after_delete_takes_the_rest_of_the_data(ready, half, tmp_path
     assert not ready.config.exists() and not ready.log.parent.exists()
     question = done.stdout.index("[y/N]")
     assert f"{ready.config} {ready.log.parent}" in done.stdout[:question]
+    assert f"{ready.config} holds tokens, keys and passwords" in done.stdout[:question]
+    assert "another TeamAI" in done.stdout[:question]  # which may use them by then
     assert "TeamAI and its data are removed" in done.stdout[question:]
 
 
