@@ -44,6 +44,19 @@ def canonical(path: Path | str) -> Path:
         return Path(os.fsdecode(true), *reversed(rest))
 
 
+def unlinked(path: Path | str) -> Path:
+    """On a Mac: the true spelling of a path that leads through no link, as the system finds it in one step, so
+    nobody can put a link in between. OSError (ELOOP) when there is one."""
+    import fcntl
+
+    nofollow_any = getattr(os, "O_NOFOLLOW_ANY", 0x20000000)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | nofollow_any)
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
+    finally:
+        os.close(fd)
+
+
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
     return settings.data_dir / "storage" / slug / node_id
 

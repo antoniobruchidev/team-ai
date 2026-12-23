@@ -216,8 +216,7 @@ async def test_files_outside_stay_closed(sb, tmp_path):
 
 async def test_a_writable_mount_is_written_at_the_path_inside(sb, tmp_path):
     (tmp_path / "store").mkdir()
-    (tmp_path / "way").symlink_to(tmp_path / "store")  # given through a link
-    mount = Mount(tmp_path / "way", "/storage/media", writable=True)
+    mount = Mount(tmp_path / "store", "/storage/media", writable=True)
     where = sb.path_inside(mount)
     spawned, _, err = await _run(sb, f"open({where!r} + '/made', 'w').write('x')", mounts=[mount])
     assert spawned.proc.returncode == 0, err
@@ -258,7 +257,7 @@ while time.time() < end:
 """
 PROBE = """
 import collections, json, os, sys, time
-inner, end = sys.argv[1], time.time() + float(sys.argv[2])
+inner, end, outside = sys.argv[1], time.time() + float(sys.argv[2]), sys.argv[3]
 got = collections.Counter()
 def through_folder():
     fd = os.open(inner, os.O_RDONLY | os.O_DIRECTORY)
@@ -273,7 +272,10 @@ def written():
     open(inner + "/written", "w").close(); return "written"
 while time.time() < end:
     for name, call in (("read", lambda: open(inner + "/what").read()), ("folder", through_folder), ("list", listed),
-                       ("write", written), ("remove", lambda: os.unlink(inner + "/only-outside"))):
+                       ("write", written), ("remove", lambda: os.unlink(inner + "/only-outside")),
+                       # by its own name: a run started while the link was there may have been given it
+                       ("direct", lambda: "outside" + open(outside + "/what").read()),
+                       ("direct list", lambda: "outside" + str(os.listdir(outside)))):
         try: got[name + " " + str(call())] += 1
         except OSError as e: got[type(e).__name__] += 1
 print(json.dumps(got))
@@ -302,17 +304,18 @@ async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
     async def answer(run):
         out, err = await asyncio.wait_for(run.proc.communicate(), 60)
         assert run.proc.returncode == 0, err
+        await run.outcome()
         return json.loads(out)
 
-    inner = store.host / "inner"
-    early = [await start(PROBE, inner, 8, mounts=[store]) for _ in range(2)]  # both hold the same mount
+    inner, target = store.host / "inner", outside / "parent/store/inner"
+    early = [await start(PROBE, inner, 8, target, mounts=[store]) for _ in range(2)]  # both hold the same mount
     swapper = await start(SWAP, top / way, outside / way, mounts=[held])
     answers, refused = [], 0
     try:
         assert await asyncio.wait_for(swapper.proc.stdout.readline(), 30) == b"swapping\n"
         for _ in range(25):
             try:
-                late = await start(PROBE, inner, 0.2, mounts=[store])
+                late = await start(PROBE, inner, 0.2, target, mounts=[store])
             except SandboxUnavailable:
                 refused += 1
                 continue
@@ -323,7 +326,8 @@ async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
         for run in (swapper, *early):
             await run.kill()
     leaks = [a for a in answers if any("outside" in k or k.startswith("remove") for k in a)]
-    assert leaks == [], (len(leaks), len(answers), refused)
+    assert leaks == [], (len(leaks), len(answers), refused, leaks[:2])
+    warnings.warn(f"{what} swapped: {len(answers) - 2} runs started, {refused} refused")
     assert sorted(str(p) for p in outside.rglob("*")) == before
     # the swaps were really met, and the folder was really used
     assert sum(a.get("PermissionError", 0) for a in answers[-2:]) and all(a.get("read given") for a in answers[-2:]), answers[-2:]
@@ -331,7 +335,9 @@ async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
 
 
 async def test_mounts_that_cannot_be_given_are_refused(sb, tmp_path):
-    for bad in (tmp_path / "none", Path("/"), Path("/private/tmp"), Path("/tmp")):
+    (tmp_path / "store" / "in").mkdir(parents=True)
+    (tmp_path / "way").symlink_to(tmp_path / "store")
+    for bad in (tmp_path / "none", Path("/"), Path("/private/tmp"), Path("/tmp"), tmp_path / "way", tmp_path / "way" / "in"):
         with pytest.raises(SandboxUnavailable):
             await _spawn(sb, "print(1)", mounts=[Mount(bad, "/x")])
     assert _left(sb) == ([], [])
@@ -574,7 +580,6 @@ def _node_folder() -> Path | None:
 
 CLIENTS = {
     "curl": ["/usr/bin/curl", "-sS", "-f", "-o", "/dev/null", "-w", "%{http_code}", "URL"],
-    "curl, telling all": ["/usr/bin/curl", "-sSv", "-f", "-o", "/dev/null", "-w", "%{http_code}", "URL"],
     "pip": [PY, "-I", "-m", "pip", "download", "-v", "--no-deps", "--no-cache-dir", "--retries", "0", "--index-url", "URL",
             "-d", ".", "six"],
     "urllib": [PY, "-I", "-c", "import sys, urllib.request as u; print(u.urlopen(sys.argv[1], timeout=20).status)", "URL"],
@@ -610,8 +615,7 @@ async def test_programs_give_the_proxy_its_password_and_never_show_it(sb, client
             assert spawned.proc.returncode != 0 or "403" in out, (url, told[-600:])
         else:
             assert spawned.proc.returncode == 0 and (client == "pip" or "200" in out), (url, told[-600:])
-        if client != "curl, telling all":  # it shows every line it sends, as its user asked
-            assert base64.b64encode(words.encode()).decode() not in told, url
+        assert base64.b64encode(words.encode()).decode() not in told, url
 
 
 async def test_no_other_user_and_no_process_list_shows_the_password(sb):
@@ -630,10 +634,10 @@ async def test_no_other_user_and_no_process_list_shows_the_password(sb):
             tried("the proxy of another run", lambda: socket.create_connection(("127.0.0.1", port), 3))
             """, network=True)
         assert other == []
-        status = subprocess.run(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "-x",
-                                 f"http://127.0.0.1:{url.rpartition(':')[2]}", "https://pypi.org/"],
-                                capture_output=True, text=True).stdout
-        assert status == "407"
+        reader, writer = await asyncio.open_connection("127.0.0.1", int(url.rpartition(":")[2]))
+        writer.write(b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n")  # another program of this Mac
+        assert (await asyncio.wait_for(reader.readline(), 10)).startswith(b"HTTP/1.1 407")
+        writer.close()
     finally:
         await spawned.kill()
 
