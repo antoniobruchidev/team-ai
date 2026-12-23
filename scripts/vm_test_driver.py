@@ -313,6 +313,9 @@ RULES""")
         """The same command installs this version from now on."""
         self.root(f"cp /srv/release/served/v{version}/teamai.sh /srv/release/served/teamai.sh")
 
+    def published(self) -> str:
+        return self.root("sed -n 's/^VERSION=\"\\(.*\\)\"/\\1/p' /srv/release/served/teamai.sh")
+
     def api(self, method: str, path: str, body: dict | None = None):
         """TeamAI's answer to its owner."""
         data = f"-d {shlex.quote(json.dumps(body))}" if body is not None else ""
@@ -996,7 +999,7 @@ def be_back(m: Machine, before: dict[str, str], files: dict[str, str], when: str
     m.check(f"the install over the kept data ends well, {when}", done.code == 0, f"exit {done.code}")
     if done.code:
         raise RuntimeError(done.text[-3000:])
-    in_place(m, OLD, f"with the kept data, {when}")
+    in_place(m, m.published(), f"with the kept data, {when}")
     no_manual_steps(m, done.text, f"in the install over the kept data, {when}")
     compare(m, f"data, tokens and settings are back, {when}", before, belongings(m))
     compare_operator(m, f"with the new user, {when}", files, archived=True)

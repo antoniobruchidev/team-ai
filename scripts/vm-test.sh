@@ -88,8 +88,9 @@ models = Path(sys.argv[1], "config/models.yaml")
 text, count = re.subn(r"(- id: claude-opus-5-5\n    provider: anthropic\n    input_per_m: )[\d.]+", r"\g<1>4.44", models.read_text())
 assert count == 1 and text.count("\nmodels:\n") == 1
 models.write_text(text.replace("\nmodels:\n", "\nmodels:\n  - id: new-in-this-release\n    provider: anthropic\n    input_per_m: 1.00\n    output_per_m: 2.00\n"))
-with Path(sys.argv[1], "scripts/setup-operator-user.sh").open("a") as script:
-    script.write("echo 'scratch: the setup script of the newer release'\n")
+script = Path(sys.argv[1], "scripts/setup-operator-user.sh")
+first, rest = script.read_text().split("\n", 1)
+script.write_text(f"{first}\necho 'scratch: the setup script of the newer release'\n{rest}")
 PY
 }
 
