@@ -1,0 +1,305 @@
+"""What a Mac does in its own way: launchd in the place of systemd, its own tools, its directory of users and its
+way to a disk. The other modules ask HERE and otherwise do as on Linux.
+
+TeamAI runs as a LaunchAgent of the person's desktop session, because the super-operator uses the person's own Claude
+Code, whose sign-in may be in their Keychain. So it starts at the login and not before it.
+
+Every program is named by its whole path: macOS lets sudo look through the person's own PATH, where Homebrew may have
+others by the same names. Standard library only: an upgrade runs this while the Python environment's files move."""
+import fcntl
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys as python
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+from .system import Result, StepFailed, System
+
+HERE = python.platform == "darwin"
+AGENT = "dev.antoniobruchi.teamai"  # as in scripts/install.sh
+LIB = "/private/var/lib"  # where the Operator's folders are: /var is a link
+SCRATCH = Path("/private/tmp")  # as app.sandbox.macos has it
+APPLICATIONS = Path("/Applications")
+UNLOAD_S, POLL_S = 40.0, 0.2  # launchd gives TeamAI 20 seconds to end
+_PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp", "crontab": "/usr/bin/crontab", "du": "/usr/bin/du", "find": "/usr/bin/find",
+             "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
+             "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill",
+             "rm": "/bin/rm", "rmdir": "/bin/rmdir", "sh": "/bin/sh", "tar": "/usr/bin/tar"}
+_FULL_SYNC, _SYNC_AND_WAIT = getattr(fcntl, "F_FULLFSYNC", None), 0x01 | 0x02  # SYNC_VOLUME_FULLSYNC, SYNC_VOLUME_WAIT
+
+
+def program(name: str) -> str:
+    """How to call one of the system's programs."""
+    return _PROGRAMS[name] if HERE else name
+
+
+# --- the disk ---
+
+def flush(fd: int) -> None:
+    """What was written is on the disk when this returns. On a Mac fsync leaves it in the disk's own memory."""
+    if HERE and _FULL_SYNC is not None:
+        try:
+            fcntl.fcntl(fd, _FULL_SYNC)
+            return
+        except OSError:  # a disk that does not know it, such as one of the network
+            pass
+    os.fsync(fd)
+
+
+def sync_volume(folder: Path) -> None:
+    """What `sync -f` does on Linux: all of the folder's file system is on the disk when this returns."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.sync_volume_np(os.fsencode(folder), _SYNC_AND_WAIT):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+def copy_command(source: Path, target: Path, *, share: bool = False) -> list[str]:
+    """As `cp -a -T` does it: a folder that is there already gets what is in the source. `share`: files take no space
+    of their own until they change, where the disk can do that; only for a target that is not there."""
+    inside = source.is_dir() and target.is_dir()
+    return [program("cp"), "-ac" if share else "-a", f"{source}/." if inside else str(source), str(target)]
+
+
+def git() -> str:
+    """One that works, as scripts/install.sh found it: /usr/bin/git opens a dialog until Apple's tools are there."""
+    if not subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=60).returncode:
+        return "/usr/bin/git"
+    return next((place for place in ("/opt/homebrew/bin/git", "/usr/local/bin/git") if os.access(place, os.X_OK)), "git")
+
+
+# --- the Python that the installer brings ---
+
+def python_folder() -> Path:
+    """Of the Python that this program's environment was made with. Its name says which version it is."""
+    return Path(os.path.realpath(python.base_prefix))
+
+
+def python_program() -> str:
+    return str(python_folder() / f"bin/python{python.version_info[0]}.{python.version_info[1]}")
+
+
+def delete_other_pythons(root: Path) -> None:
+    """Those of earlier versions of TeamAI, once nothing goes back to them."""
+    mine = python_folder()
+    if mine.parent != Path(os.path.realpath(root / "python")):
+        return
+    for folder in mine.parent.iterdir():
+        if folder != mine:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextmanager
+def without_other_pythons(root: Path) -> Iterator[None]:
+    """The Operator's setup makes its environment again only when that finds no Python any more. So those of earlier
+    versions are out of the way meanwhile, and gone after it; when it does not succeed they come back."""
+    mine, moved = python_folder(), []
+    if mine.parent == Path(os.path.realpath(root / "python")):
+        for folder in [*mine.parent.iterdir()]:
+            if folder != mine and not folder.name.startswith("."):
+                aside = folder.with_name(f".{folder.name}.aside")
+                shutil.rmtree(aside, ignore_errors=True)
+                os.rename(folder, aside)
+                moved.append((folder, aside))
+    try:
+        yield
+    except BaseException:
+        for folder, aside in moved:
+            os.rename(aside, folder)
+        raise
+    delete_other_pythons(root)
+
+
+# --- the service ---
+
+def agent_file(home: Path) -> Path:
+    return home / f"Library/LaunchAgents/{AGENT}.plist"
+
+
+def service_log() -> Path:
+    return Path.home() / "Library/Logs/TeamAI/teamai.log"
+
+
+def _domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def agent_text(app: Path, data: Path) -> str:
+    home, backend = Path.home(), app / "backend"
+    return plistlib.dumps({
+        "Label": AGENT,
+        "ProgramArguments": [f"{backend}/.venv/bin/python", "-m", "app.installer.mac_agent"],
+        "WorkingDirectory": str(backend),
+        "EnvironmentVariables": {
+            "HARNESS_DATA_DIR": str(data),
+            "PATH": f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ExitTimeOut": 20,
+        "ProcessType": "Interactive",  # otherwise macOS slows it down as background work
+        "SoftResourceLimits": {"NumberOfFiles": 4096},  # launchd's own is 256
+    }).decode()
+
+
+def is_our_agent(text: str, app: Path) -> bool:
+    try:
+        agent = plistlib.loads(text.encode())
+        return (agent["WorkingDirectory"] == f"{app}/backend"
+                and agent["ProgramArguments"][0] == f"{app}/backend/.venv/bin/python")
+    except (plistlib.InvalidFileException, ExpatError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def job(sys: System) -> tuple[str, str, int, int]:
+    """The service as systemd would name it: ActiveState, SubState, the process and the number of restarts."""
+    shown = sys.run([program("launchctl"), "print", f"{_domain()}/{AGENT}"])
+    if shown.code:
+        return "inactive", "dead", 0, 0
+    found: dict[str, str] = {}
+    for name, value in re.findall(r"^\t([a-z ]+) = (.*)$", shown.out, re.MULTILINE):  # one tab: of the job itself
+        found.setdefault(name, value)
+    state = found.get("state", "")
+    pid, runs = (int(found[key]) if found.get(key, "").isdigit() else 0 for key in ("pid", "runs"))
+    if state == "running":
+        return "active", "running", pid, max(runs - 1, 0)
+    starting = runs == 0 or runs == 1 and pid  # otherwise it ended, and launchd tries again in some seconds
+    return "active" if starting else "failed", state or "unknown", pid, max(runs - 1, 0)
+
+
+def is_loaded(sys: System) -> bool:
+    return job(sys)[0] != "inactive"
+
+
+def load(sys: System, agent: Path, *, restart: bool) -> str:
+    """Starts the service. Returns what went wrong, or nothing."""
+    active, *_ = job(sys)
+    if active == "active" and not restart:
+        return ""
+    if active != "inactive" and (problem := unload(sys)):
+        return problem
+    switches = sys.run([program("launchctl"), "print-disabled", _domain()])
+    if re.search(rf'"{re.escape(AGENT)}" => (disabled|true)', switches.out):
+        sys.run([program("launchctl"), "enable", f"{_domain()}/{AGENT}"])
+    done = sys.run([program("launchctl"), "bootstrap", _domain(), str(agent)])
+    if not done.code:
+        return ""
+    return (f"{_said(done)}\nIf you switched TeamAI off in System Settings, under General, Login Items & Extensions, switch "
+            "it on there: it is listed as python3 or by the name of who made that.")
+
+
+def unload(sys: System) -> str:
+    """Stops the service until it is loaded again, here or by the next login. launchd answers before it has ended."""
+    if not is_loaded(sys):
+        return ""
+    done = sys.run([program("launchctl"), "bootout", f"{_domain()}/{AGENT}"])
+    end = time.monotonic() + UNLOAD_S
+    while is_loaded(sys):
+        if time.monotonic() >= end:
+            return _said(done) if done.code else "it did not end in time"
+        time.sleep(POLL_S)
+    return ""
+
+
+def _said(done: Result) -> str:
+    return done.err.strip() or done.out.strip() or f"error {done.code}"
+
+
+def listeners(sys: System, port: int) -> set[int]:
+    """The processes that listen on the port. -1 is one of another account, which only netstat shows."""
+    mine = sys.run([program("lsof"), "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"])  # an error when there is none
+    found = {int(line) for line in mine.out.split() if line.isdigit()}
+    return found or ({-1} if port in listening_ports(sys) else set())
+
+
+def listening_ports(sys: System) -> set[int]:
+    shown = sys.run([program("netstat"), "-an", "-p", "tcp"])
+    if shown.code:
+        raise StepFailed(f"Which ports are in use on this Mac could not be read: {_said(shown)}")
+    lines = (line.split() for line in shown.out.splitlines())
+    ports = (fields[3].rsplit(".", 1)[-1] for fields in lines if len(fields) > 5 and fields[5] == "LISTEN")
+    return {int(port) for port in ports if port.isdigit()}
+
+
+def folder_of(sys: System, pid: int) -> str:
+    """The folder that a process of the person's works in, or nothing."""
+    shown = sys.run([program("lsof"), "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
+    return next((line[1:] for line in shown.out.splitlines() if line.startswith("n")), "")
+
+
+def log_tail(lines: int) -> str:
+    try:
+        return "\n".join(service_log().read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def delete_log() -> None:
+    for file in service_log().parent.glob("teamai.log*"):
+        file.unlink(missing_ok=True)
+    try:
+        service_log().parent.rmdir()
+    except OSError:
+        pass
+
+
+def clear_scratch(start: str, wait_s: float = 10.0) -> None:
+    """The folders of sandboxed runs. The sandbox's own guard deletes them when TeamAI ends; this takes what is left."""
+    def left() -> list[Path]:
+        return [folder for folder in SCRATCH.glob("*") if folder.name.startswith(start) and not folder.is_symlink()
+                and folder.is_dir() and folder.lstat().st_uid == os.getuid()]
+    end = time.monotonic() + wait_s
+    while left() and time.monotonic() < end:
+        time.sleep(POLL_S)
+    for folder in left():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# --- users ---
+
+def has_record(kind: str, name: str) -> bool:
+    """Whether there is that user (Users) or group (Groups). Asked of macOS each time: Python may remember one."""
+    return subprocess.run(["/usr/bin/dscl", ".", "-read", f"/{kind}/{name}", "RecordName"], capture_output=True,
+                          timeout=60).returncode == 0
+
+
+def group_number(name: str) -> int:
+    shown = subprocess.run(["/usr/bin/dscl", ".", "-read", f"/Groups/{name}", "PrimaryGroupID"], capture_output=True,
+                           text=True, timeout=60)
+    found = re.search(r"PrimaryGroupID: (\d+)", shown.stdout)
+    return int(found[1]) if found else -1
+
+
+def mounts() -> list[Path]:
+    shown = subprocess.run(["/sbin/mount"], capture_output=True, text=True, errors="surrogateescape", timeout=60)
+    return [Path(found[1]) for line in shown.stdout.splitlines() if (found := re.search(r" on (/.*) \([^()]*\)$", line))]
+
+
+# --- Tailscale ---
+
+def tailscale_app() -> Path | None:
+    """The app, from Tailscale's own package or from the App Store. Its program is also its command line."""
+    for folder in (APPLICATIONS, Path.home() / "Applications"):
+        if (folder / "Tailscale.app/Contents/MacOS/Tailscale").exists():
+            return folder / "Tailscale.app"
+    return None
+
+
+def tailscale() -> list[str]:
+    """How to call its command line. That of the app needs no sudo, and is told that it is not opened as an app:
+    https://tailscale.com/kb/1080/cli"""
+    if app := tailscale_app():
+        return ["/usr/bin/env", "TAILSCALE_BE_CLI=1", f"{app}/Contents/MacOS/Tailscale"]
+    places = [shutil.which("tailscale"), "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    return [next((place for place in places if place and os.access(place, os.X_OK)), "tailscale")]
+
+
+def at_the_screen() -> bool:
+    """Not over SSH, where a browser would open on a screen that nobody may be looking at."""
+    return not os.environ.get("SSH_CONNECTION")

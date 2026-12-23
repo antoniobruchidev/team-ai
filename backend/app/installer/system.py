@@ -239,8 +239,8 @@ class System:
 
 
 def _environment(extra: dict[str, str] | None) -> dict[str, str]:
-    """C.UTF-8 so that output which is parsed is in English."""
-    return {**os.environ, **(extra or {}), "LC_ALL": "C.UTF-8"}
+    """So that output which is parsed is in English."""
+    return {**os.environ, **(extra or {}), "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
 
 
 def _stop_if_interrupted(code: int) -> None:

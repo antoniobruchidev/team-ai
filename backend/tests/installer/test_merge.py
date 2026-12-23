@@ -126,6 +126,13 @@ def test_the_persons_own_files_are_copied_as_they_are(two):
     assert [p.name for p in (two.next / ".claude/agents/teamai").iterdir()] == ["box.md"]
 
 
+def test_an_upgrade_closes_settings_that_were_open(two):
+    (two.app / ".env").write_text("OPENAI_API_KEY=mine\n")
+    (two.app / ".env").chmod(0o644)
+    merge_settings(Git(), two)
+    assert [stat.S_IMODE((folder / ".env").stat().st_mode) for folder in (two.app, two.next)] == [0o600, 0o600]
+
+
 def test_settings_that_cannot_be_read_stop_it_and_name_the_file(two):
     (two.app / "config/models.yaml").write_text("models: [")
     with pytest.raises(StepFailed, match="config/models.yaml"):

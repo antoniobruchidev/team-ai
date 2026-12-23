@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import phone, service, subscription, uninstall, upgrade, voice, vpn
+from . import mac, phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
 from .state import Paths, State
 from .system import Declined, SaysWhatNext, StepFailed, System, hold_lock
@@ -77,6 +77,9 @@ STEPS: list[Step] = [
     Step("pairing", phone.pairing_done, phone.pair, needs_phone=True),
     Step("finish", phone.finish_done, phone.finish),
 ]
+
+if mac.HERE:  # it has neither: the sandbox needs no permission, and TeamAI starts at the login
+    STEPS = [step for step in STEPS if step.name != "sandbox permissions and start at boot"]
 
 # The names of the steps that `teamai setup` offers, once they are in STEPS.
 SETUP = {
@@ -179,6 +182,8 @@ def _finish_upgrade(ctx: Ctx) -> int:
                             f"To finish it, run: {COMMAND}")
     _set_up_operator_again(ctx, journal)
     upgrade.clean_up(ctx.sys, ctx.paths, journal)
+    if mac.HERE and (not ctx.state.agents or not subscription.needs_repair(ctx.state)):
+        mac.delete_other_pythons(ctx.paths.root)  # nothing uses them any more
     ctx.sys.say(f"TeamAI was upgraded from {journal.old} to {journal.new}.")
     return 0 if ctx.state.finished else _install(ctx)
 

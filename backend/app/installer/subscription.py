@@ -1,5 +1,5 @@
 """Claude Code and Codex for TeamAI's Operator: getting them, setting up the Operator's own user with
-scripts/setup-operator-user.sh, and signing that user in.
+scripts/setup-operator-user.sh (on a Mac setup-operator-user-macos.sh), and signing that user in.
 
 The commands that only look something up as the Operator's user, LOOK_UPS, are shown and allowed
 together, once, before the first of them runs. `sudo -n` keeps them from asking for a password.
@@ -18,11 +18,11 @@ import urllib.error
 import urllib.request
 import zlib
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import service
+from . import mac, service
 from .state import Paths, State, env_get, env_set
 from .system import TIMED_OUT, Declined, Result, StepFailed, System
 
@@ -37,14 +37,24 @@ CODEX = {  # architecture: address, integrity (as the npm registry gives it)
     "aarch64": (f"{_CODEX_FILES}{CODEX_VERSION}-linux-arm64.tgz",
                 "sha512-6vRE7ZxkngT6L5JQ9WUQ2UnztS6hqyfcQiFqvk0yhcvWsrZLJNiiDZcKzGbLfJK2sDy7tSt9uWdP1cIgMHIkaw=="),
 }
+_BUILD = "unknown-linux-musl"  # how Codex names the program's folder, after the architecture
+if mac.HERE:
+    _BUILD = "apple-darwin"
+    CODEX = {
+        "x86_64": (f"{_CODEX_FILES}{CODEX_VERSION}-darwin-x64.tgz",
+                   "sha512-IbHIskdPWGAXFCdGiB8CosfXXtdvMmusrQ2AdW2kFHd6aSJZ+dvgalwjpxmAytalnNM3pQgXwS/6fU1OclFv8Q=="),
+        "aarch64": (f"{_CODEX_FILES}{CODEX_VERSION}-darwin-arm64.tgz",
+                    "sha512-yOKvCJktlbxdETtXAidz2GcC4z/WMYPmu2plncYJtUI5AhnFIExen8n9eL/El6n9hYbzzZFf1JgyW7yHx6kwTw=="),
+    }
 CLAUDE_INSTALLER = "https://claude.ai/install.sh"
 GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/operator.md"
 
 # As scripts/setup-operator-user.sh has them.
 USER = "harness-operator"
-HOME = "/var/lib/harness-operator"
-FILES = "/var/lib/harness/operator"
-REPOS = "/var/lib/harness/repos"
+_LIB = mac.LIB if mac.HERE else "/var/lib"
+HOME = f"{_LIB}/harness-operator"
+FILES = f"{_LIB}/harness/operator"
+REPOS = f"{_LIB}/harness/repos"
 LOGINS = {"claude": f"{HOME}/.claude/.credentials.json", "codex": f"{HOME}/.codex/auth.json"}
 
 NAMES = {"claude": "Claude Code", "codex": "Codex"}
@@ -69,8 +79,22 @@ def _tool(agent: str) -> str:
     return f"{HOME}/.local/bin/{agent}"
 
 
+def as_operator(*argv: str) -> list[str]:
+    """The one way in which the installer runs something as the Operator's user, for System.approve. Without its
+    first word it is one for System.sudo."""
+    return ["sudo", "-u", USER, "-H", *argv]
+
+
+def setup_script(paths: Paths, *options: str) -> list[str]:
+    """The one way in which it runs the script that makes and removes that user; it is a command for root."""
+    if mac.HERE:
+        return ["/bin/bash", str(paths.app / "scripts/setup-operator-user-macos.sh"), *options]
+    return ["bash", str(paths.app / "scripts/setup-operator-user.sh"), *options]
+
+
 def _look_up(agent: str, argv: list[str]) -> list[str]:
-    return ["sudo", "-n", "-u", USER, "-H", _tool(agent), *argv]
+    sudo, *command = as_operator(_tool(agent), *argv)
+    return [sudo, "-n", *command]
 
 
 LOOK_UPS = [_look_up(agent, argv) for agent in NAMES for argv in (_VERSION, _STATUS[agent])]
@@ -186,7 +210,7 @@ def fetch_codex(sys: System, dest: Path, arch: str) -> Path:
         _download(sys, address, archive, integrity)
         sys.say("Unpacking it.")
         _unpack(archive, unpacked)
-        program = unpacked / "package/vendor" / f"{arch}-unknown-linux-musl" / "bin/codex"
+        program = unpacked / "package/vendor" / f"{arch}-{_BUILD}" / "bin/codex"
         if not os.access(program, os.X_OK):
             raise StepFailed("The download of Codex does not hold the program where it should be.")
     except BaseException:
@@ -282,19 +306,25 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     state.setup_pending = True
     state.save()
     uninstall.make_room(sys, state)
-    script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
-              "--repo", str(paths.app), "--from-installer"]
+    options = ["--owner", service.account(), "--repo", str(paths.app), "--from-installer"]
+    if mac.HERE:
+        options += ["--python", mac.python_program()]
     copies = claude_program() if "claude" in state.agents else ""
     if "claude" not in state.agents:
-        script.append("--no-claude")
+        options.append("--no-claude")
     if state.owner_reads_home:
-        script.append("--owner-reads-home")
+        options.append("--owner-reads-home")
+
+    def run_setup(options: list[str]) -> None:
+        with mac.without_other_pythons(paths.root) if mac.HERE else nullcontext():
+            _run_setup(sys, setup_script(paths, *options))
+
     if "codex" in state.agents and _codex_version(sys) != CODEX_VERSION:
         with _download_folder(paths) as folder:
             program = fetch_codex(sys, folder, platform.machine())
-            _run_setup(sys, [*script, "--codex", str(program)])
+            run_setup([*options, "--codex", str(program)])
     else:
-        _run_setup(sys, script)
+        run_setup(options)
     state.claude_copied = copies or state.claude_copied
     state.operator_python = python_version()
     if state.to_restore or (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
@@ -313,7 +343,9 @@ def claude_program() -> str:
 
 
 def python_version() -> str:
-    """The computer's own Python, which this program's environment and the Operator's are both made with."""
+    """The computer's own Python, which this program's environment and the Operator's are both made with. On a Mac it is the one that TeamAI brings, by its version and build."""
+    if mac.HERE:
+        return mac.python_folder().name
     return ".".join(platform.python_version_tuple()[:2])
 
 
@@ -333,7 +365,7 @@ def repair(ctx: "Ctx") -> bool:
     if not needs_repair(state):
         return False
     known = state.operator_python not in ("", _UNKNOWN)
-    sys.say((f"This computer now has Python {python_version()}. The Operator's user was set up with "
+    sys.say((f"{'TeamAI' if mac.HERE else 'This computer'} now has Python {python_version()}. The Operator's user was set up with "
              f"{state.operator_python}, so the Operator would start without its tools." if known else
              "It is not known which Python the Operator's user was set up with. If this computer got a new one since, "
              "the Operator would start without its tools.")
@@ -353,7 +385,7 @@ def _run_setup(sys: System, script: list[str]) -> None:
            f"The Operator runs as a user of its own, {USER}. Your home folder stays open, so the Operator can read "
            "every file in there that is open to other users.")
     result = sys.sudo(f"{why} This script makes that user, gives it a copy of what it needs, and lets your account "
-                      "start and stop it. It can take a few minutes.", ["bash", *script], attach=True, cwd=_ANYWHERE)
+                      "start and stop it. It can take a few minutes.", script, attach=True, cwd=_ANYWHERE)
     if result.code:
         raise StepFailed("The Operator's user could not be set up. The reason is above.")
 
@@ -458,7 +490,7 @@ def _sign_in_one(sys: System, agent: str) -> bool:
     while True:
         try:
             sys.sudo(f"This signs the Operator's user in to {name}, with your subscription. Follow what it shows.",
-                     ["-u", USER, "-H", _tool(agent), *_SIGN_IN[agent]], attach=True, cwd=_ANYWHERE)
+                     as_operator(_tool(agent), *_SIGN_IN[agent])[1:], attach=True, cwd=_ANYWHERE)
         except Declined:
             pass
         if signed_in(sys, agent):
@@ -476,7 +508,7 @@ def _close_logins(sys: System, files: list[str]) -> None:
     if not readable:
         return
     closed = sys.sudo("Your account can read the Operator's sign-in. This closes it.",
-                      ["-u", USER, "-H", "chmod", "600", *readable], cwd=_ANYWHERE)
+                      as_operator(mac.program("chmod"), "600", *readable)[1:], cwd=_ANYWHERE)
     if closed.code or _readable(sys, files):
         raise StepFailed("The Operator's sign-in could not be closed to your account: "
                          f"{', '.join(readable)} can still be read.")

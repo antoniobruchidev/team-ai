@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from . import service, subscription
+from . import mac, service, subscription
 from .state import Paths, env_get, env_set
 from .system import Declined, StepFailed, System
 
@@ -129,10 +129,15 @@ def _set_up(ctx: "Ctx") -> bool:
     health, _ = _health(_here())
     if health is not None:
         first = ("here", f"The one that runs on this computer (model {_plain(health['model'])})")
+    elif mac.HERE:
+        first = None
+        sys.say("transcribe has not been tried on a Mac, so this installer does not set it up here. It can run on a Linux "
+                "computer of yours that this Mac reaches, or the phone can do it alone, as is told next if you decide later.")
     else:
         first = ("install", "Install one on this computer")
     choice = sys.choose("Which transcribe service do you want to use?",
-                        [first, ("other", "One on another computer"), ("later", "Decide later")], first[0])
+                        [*([first] if first else []), ("other", "One on another computer"), ("later", "Decide later")],
+                        first[0] if first else "later")
     if choice == "later":
         return False
     if choice == "other":
@@ -316,6 +321,8 @@ def revoke_token(sys: System) -> bool:
 
 
 def _check_boot(sys: System) -> None:
+    if mac.HERE:  # how it starts there is the person's own doing
+        return
     if sys.run(["systemctl", "--user", "is-enabled", "transcribe"]).code:
         sys.say("The transcribe service is not set to start by itself. If you do not start it in another way, run: "
                 "systemctl --user enable transcribe")

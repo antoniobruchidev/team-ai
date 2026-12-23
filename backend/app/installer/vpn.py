@@ -6,12 +6,13 @@ program is replaced. The step is one that the person may give up: the install th
 import http.client
 import ipaddress
 import json
+import shlex
 import time
 import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from . import service, subscription
+from . import mac, service, subscription
 from .state import env_get, env_set
 from .system import NOT_STARTED, Declined, Result, StepFailed, System
 
@@ -27,12 +28,38 @@ CHECK_S, TRY_S, POLL_S = 60.0, 10.0, 2.0  # the address check
 _PROXIES = {f"http://{host}:{service.PORT}" for host in ("127.0.0.1", "localhost")}
 _STATUS = ["status", "--json"]
 _SERVE_STATUS = ["serve", "status", "--json"]
+DOWNLOAD = "https://tailscale.com/download/mac"
 # Only where the person's own account may not ask.
 LOOK_UPS = [["sudo", "-n", "tailscale", *argv] for argv in (_STATUS, _SERVE_STATUS)]
 
 
 class _GiveUp(Exception):
     """The install goes on without the phone. str() says why."""
+
+
+def _cli() -> list[str]:
+    return mac.tailscale() if mac.HERE else ["tailscale"]
+
+
+def _needs_root() -> bool:
+    """To change something. The Mac's app does it as the person."""
+    return not (mac.HERE and mac.tailscale_app())
+
+
+def _change(sys: System, why: str, argv: list[str]) -> None:
+    command = [*_cli(), *argv]
+    if _needs_root():
+        sys.sudo(why, command, attach=True)
+        return
+    sys.say(f"{why}\n    {shlex.join(command)}")
+    if not sys.yes("Run it?", default=False):
+        raise Declined(shlex.join(command))
+    sys.attach(command)
+
+
+def _shown(argv: list[str]) -> str:
+    """A command that changes something, for the person to type."""
+    return shlex.join([*(["sudo"] if _needs_root() else []), *_cli(), *argv])
 
 
 # --- the step ---
@@ -44,7 +71,7 @@ def done(ctx: "Ctx") -> bool:
     address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
     if state.phone != "yes" or not address or state.serve_port is None:
         return False
-    if ctx.sys.run(["tailscale", "version"]).code == NOT_STARTED:
+    if ctx.sys.run([*_cli(), "version"]).code == NOT_STARTED:
         return False
     status, _ = _read(ctx.sys, _STATUS)
     config, _ = _read(ctx.sys, _SERVE_STATUS)
@@ -73,7 +100,7 @@ def run(ctx: "Ctx") -> None:
         state.save()
         if port is not None:
             why = (f"{why}\nTeamAI is still served inside your Tailscale network. To turn that off, run: "
-                   f"sudo tailscale serve --https={port} off")
+                   f"{_shown(['serve', f'--https={port}', 'off'])}")
         sys.say(f"{why}\nThe installer goes on without the phone. To finish it later, run: teamai setup")
         return
     state.skipped = [item for item in state.skipped if item != SKIPPED]
@@ -91,14 +118,20 @@ def run(ctx: "Ctx") -> None:
 # --- Tailscale itself ---
 
 def _get_tailscale(sys: System, paths) -> None:
-    if sys.run(["tailscale", "version"]).code != NOT_STARTED:
+    if sys.run([*_cli(), "version"]).code != NOT_STARTED:
+        return
+    if mac.HERE:
+        while sys.run([*_cli(), "version"]).code == NOT_STARTED:
+            sys.say(f"Tailscale is not installed. Get it from {DOWNLOAD} or from the App Store, open it, allow what macOS "
+                    "asks for, and sign in. The installer waits here.")
+            _again(sys, "Tailscale was not installed.")
         return
     sys.say("Tailscale is not installed. Its own installer adds it to this computer's packages. It is this "
             f"script: {INSTALLER}\nIt runs as you and calls sudo itself, so it may ask for your password.")
     if not sys.yes("Download and run it?", default=False):
         raise _GiveUp("Tailscale was not installed.")
     subscription.run_installer(sys, paths, INSTALLER, "sh", "install-tailscale.sh")
-    if sys.run(["tailscale", "version"]).code == NOT_STARTED:
+    if sys.run([*_cli(), "version"]).code == NOT_STARTED:
         raise _GiveUp("Tailscale's installer did not install it. What it said is above.")
 
 
@@ -108,8 +141,10 @@ def _connect(sys: System) -> str:
     while True:
         status, problem = _read(sys, _STATUS)
         if status is None:
-            sys.say(f"Tailscale does not answer: {problem}\nIf its service is not running, this starts it: "
-                    "sudo systemctl enable --now tailscaled")
+            start = ("Open the Tailscale app: its symbol is then in the menu bar." if mac.HERE and mac.tailscale_app() else
+                     "If its service is not running, start it." if mac.HERE else
+                     "If its service is not running, this starts it: sudo systemctl enable --now tailscaled")
+            sys.say(f"Tailscale does not answer: {problem}\n{start}")
             _again(sys, "Tailscale does not answer.")
         elif status.get("BackendState") == "Running":
             name = _dns_name(status)
@@ -118,10 +153,14 @@ def _connect(sys: System) -> str:
             sys.say("This computer has no name in your Tailscale network, because MagicDNS is off. Turn it on as "
                     f"described here: {MAGICDNS}")
             _again(sys, "This computer has no name in your Tailscale network.", default="again")
+        elif not tried and mac.HERE and mac.tailscale_app():
+            tried = True
+            sys.say("This Mac is not connected to your Tailscale network. Click Tailscale's symbol in the menu bar, sign in "
+                    "or connect there, and come back here.")
+            _again(sys, "Tailscale is not connected.", default="again")
         elif not tried:
             tried = True
-            sys.sudo("This signs this computer in to your Tailscale network. Open the link that it shows.",
-                     ["tailscale", "up"], attach=True)
+            _change(sys, "This signs this computer in to your Tailscale network. Open the link that it shows.", ["up"])
         else:
             sys.say("Tailscale is still not connected. If your network asks for an approval of new devices, "
                     "approve this computer in Tailscale's admin console.")
@@ -207,6 +246,8 @@ def _is_teamai(address: str) -> bool:
 
 def _listening(sys: System) -> set[int]:
     """The ports that programs on this computer listen on."""
+    if mac.HERE:
+        return mac.listening_ports(sys)
     shown = sys.run(["ss", "-ltnH"])
     if shown.code:
         raise _GiveUp("Which ports are in use on this computer could not be read, so nothing was served: "
@@ -229,7 +270,7 @@ def _serve(sys: System, name: str) -> int:
         public = _funneled(config, found[0] if found else None)
         if public is not None:
             raise StepFailed(f"Tailscale Funnel is on for port {public}, so TeamAI would be reachable from the "
-                             f"internet. To turn it off, run: sudo tailscale funnel --https={public} off")
+                             f"internet. To turn it off, run: {_shown(['funnel', f'--https={public}', 'off'])}")
         if found is None:
             raise _GiveUp(f"Other programs already use ports {PORTS[0]} and {PORTS[1]}, and they are left alone. "
                           "Free one of them first.")
@@ -243,10 +284,9 @@ def _serve(sys: System, name: str) -> int:
             sys.say("TeamAI is not served yet. What Tailscale said is above.")
             _again(sys, "TeamAI is not served over Tailscale.")
         try:
-            sys.sudo("This serves TeamAI over HTTPS to the devices in your Tailscale network only. If it shows a "
-                     "link to turn on HTTPS or Serve, open it: the command waits until you have.",
-                     ["tailscale", "serve", "--bg", f"--https={port}", f"http://127.0.0.1:{service.PORT}"],
-                     attach=True)
+            _change(sys, "This serves TeamAI over HTTPS to the devices in your Tailscale network only. If it shows a "
+                         "link to turn on HTTPS or Serve, open it: the command waits until you have.",
+                    ["serve", "--bg", f"--https={port}", f"http://127.0.0.1:{service.PORT}"])
         except Declined:
             raise _GiveUp("TeamAI was not served over Tailscale.") from None
         ran = True
@@ -265,7 +305,7 @@ def served_address(ctx: "Ctx") -> str:
     address = env_get(ctx.paths.app / ".env", "HARNESS_PUBLIC_URL")
     if port is None or not address:
         return ""
-    shown = ctx.sys.run(["tailscale", *_SERVE_STATUS], private=True)
+    shown = ctx.sys.run([*_cli(), *_SERVE_STATUS], private=True)
     config, _ = _parse(shown)
     if shown.code == NOT_STARTED or config is not None and not any(
             _serves_us(config, key, port) for key in config.get("Web") or {} if key.endswith(f":{port}")):
@@ -274,7 +314,7 @@ def served_address(ctx: "Ctx") -> str:
 
 
 def off_command(port: int) -> list[str]:
-    return ["sudo", "tailscale", "serve", f"--https={port}", "off"]
+    return [*(["sudo"] if _needs_root() else []), *_cli(), "serve", f"--https={port}", "off"]
 
 
 # --- the address ---
@@ -318,11 +358,11 @@ def _fetch(url: str) -> object:
 def _read(sys: System, argv: list[str]) -> tuple[dict | None, str]:
     """What a --json command of tailscale says, or None and why. What it says names the network's
     devices and people, so it stays out of the log."""
-    shown = sys.run(["tailscale", *argv], private=True)
+    shown = sys.run([*_cli(), *argv], private=True)
     if shown.code and "denied" in f"{shown.err}{shown.out}".lower():
-        sys.approve("Your account may not ask Tailscale how it is set up. These commands only read, as root:",
-                    LOOK_UPS)
-        shown = sys.run_approved(["sudo", "-n", "tailscale", *argv], private=True)
+        look_ups = [["sudo", "-n", *_cli(), *words] for words in (_STATUS, _SERVE_STATUS)] if mac.HERE else LOOK_UPS
+        sys.approve("Your account may not ask Tailscale how it is set up. These commands only read, as root:", look_ups)
+        shown = sys.run_approved(["sudo", "-n", *_cli(), *argv], private=True)
     return _parse(shown)
 
 

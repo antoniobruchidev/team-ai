@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from . import service, subscription, voice, vpn
+from . import mac, service, subscription, voice, vpn
 from .state import Paths, env_get, env_set, write_private
 from .system import StepFailed, System
 
@@ -229,9 +229,9 @@ def open_signed_in(ctx: "Ctx", workflow: str = "") -> None:
                     f"http://127.0.0.1:{service.PORT}", *(["--workflow", workflow] if workflow else [])], private=True)
     link = made.out.strip()
     if made.code or not link:
-        raise StepFailed("The sign-in link could not be made. To see why, look at: journalctl --user -u teamai")
+        raise StepFailed("The sign-in link could not be made. To see why, look at: " + service.HOW_TO_LOOK)
     sys.hide(link)
-    desktop = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    desktop = mac.at_the_screen() if mac.HERE else bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     if desktop and _open_browser(sys, link):
         return
     sys.say("Open this link in a browser on this computer. It signs you in, so keep it to yourself:")
@@ -251,7 +251,7 @@ def _check_running(sys: System) -> None:
         return
     if service.port_is_taken(sys):  # the link would hand it the owner's token
         raise StepFailed(service.PORT_TAKEN)
-    raise StepFailed("TeamAI is not running. To start it, run: systemctl --user start teamai")
+    raise StepFailed("TeamAI is not running. To start it, run: " + service.HOW_TO_START)
 
 
 def _open_browser(sys: System, link: str) -> bool:
@@ -264,7 +264,7 @@ def _open_browser(sys: System, link: str) -> bool:
             write_private(file, page)
             sys.say(f"Opening TeamAI in your browser, and waiting {READ_S:.0f} seconds until it has read the link.")
             began = time.monotonic()
-            if sys.launch(["xdg-open", str(file)], READ_S):
+            if sys.launch([mac.program("open") if mac.HERE else "xdg-open", str(file)], READ_S):
                 return False
             time.sleep(max(0.0, READ_S - (time.monotonic() - began)))
     except (OSError, StepFailed):
@@ -310,8 +310,7 @@ def finish(ctx: "Ctx") -> None:
     skipped = set(state.skipped)
     if state.phone != "yes" or vpn.SKIPPED in skipped:
         skipped = skipped - {vpn.SKIPPED, voice.SKIPPED, PASSWORD, PAIRING} | {NOT_WANTED}
-    lines = [f"TeamAI {service.installed_version(paths)} is installed. It runs in the background and starts with the "
-             "computer."]
+    lines = [f"TeamAI {service.installed_version(paths)} is installed. {service.RUNS}"]
     if state.agents and subscription.SKIPPED not in skipped:
         lines.append(f"The Operator works with {' and '.join(subscription.NAMES[agent] for agent in state.agents)}.")
     if NOT_WANTED not in skipped:
@@ -333,9 +332,10 @@ def finish(ctx: "Ctx") -> None:
     if "claude" in state.agents:
         lines.append("The super-operator uses your own Claude Code sign-in, not the Operator's. If you have not signed "
                      "in there, run claude once.")
-    lines.append("Restart the computer once when it suits you"
-                 + (": only then does your account belong to the Operator's group." if state.agents else
-                    ", so that all the new permissions apply."))
+    if not mac.HERE:  # which takes a new member of a group, and has got no new permissions
+        lines.append("Restart the computer once when it suits you"
+                     + (": only then does your account belong to the Operator's group." if state.agents else
+                        ", so that all the new permissions apply."))
     sys.say("\n" + "\n".join(lines) + "\n")
     state.finished = True  # all is set up: what the browser does changes nothing
     state.save()

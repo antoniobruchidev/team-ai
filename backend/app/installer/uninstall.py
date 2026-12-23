@@ -20,13 +20,14 @@ import stat
 import tarfile
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import phone, service, subscription, upgrade, voice, vpn
+from . import mac, phone, service, subscription, upgrade, voice, vpn
 from .state import Paths, State, write_private
-from .subscription import USER
+from .subscription import USER, as_operator, setup_script
 from .system import Declined, StepFailed, System
 from .unpack import entries
 
@@ -41,7 +42,7 @@ _TALKS = (".claude/projects", ".codex/sessions")  # in the Operator's home
 _LOGINS = (".codex/auth.json", ".claude/.credentials.json", ".claude/*/.credentials.json")
 MOUNTS = Path("/proc/self/mountinfo")
 REST = "finish-uninstall"  # in the program's root folder
-_UNPACK = str(Path(__file__).with_name("unpack.py"))
+_UNPACK, _PACK = (str(Path(__file__).with_name(name)) for name in ("unpack.py", "pack.py"))
 _THINGS = "Operator's repos, files and conversations"
 
 # Run as the Operator's user, with its home and /var/lib/harness. It opens its own files to itself, so
@@ -71,7 +72,7 @@ finish() {
     echo "To install TeamAI again instead, run: @INSTALL@" >&2
     return 1
   fi
-  exec 9<"$HOME" && flock -n 9 || { echo "The installer is already running in another terminal." >&2; return 1; }
+  exec 9<"$HOME" && @LOCK@ || { echo "The installer is already running in another terminal." >&2; return 1; }
   if [ -e "$root/app" ] || [ -e "$root/upgrade.json" ]; then
     echo "TeamAI is there again, so nothing was changed. To repair it, run: @INSTALL@" >&2
     return 1
@@ -79,7 +80,7 @@ finish() {
   others=
   for path in "$root"/* "$root"/.[!.]*; do
     case ${path#"$root"/} in
-      app.previous | app.next | download | @NAME@) ;;
+      app.previous | app.next | download | @PYTHON@@NAME@) ;;
       *) if [ -e "$path" ] || [ -L "$path" ]; then others="$others $path"; fi ;;
     esac
   done
@@ -99,7 +100,7 @@ finish() {
     rm -rf -- "$path" || { unfinished; return 1; }
   done
   sudo rm -f -- "$command" || { unfinished; return 1; }
-  sync -f "${command%/*}"
+  @SYNC@ "${command%/*}"
   rm -f -- "$root/@NAME@"
   if [ -n "$others" ]; then
     echo "This is not TeamAI's, so it was left there:$others"
@@ -153,11 +154,19 @@ def _harness() -> Path:
 
 
 def _sudoers() -> Path:
-    return _system("/etc/sudoers.d/harness-operator")
+    return _system(f"{'/private' if mac.HERE else ''}/etc/sudoers.d/harness-operator")
+
+
+def _is_whole() -> bool:
+    """Whether there is an Operator's user that may have worked since an uninstall was cut off, and has its files. On
+    Linux that user goes before its files. On a Mac it goes after them, and its sudo rule before."""
+    return _listed("passwd", USER) and (not mac.HERE or _sudoers().exists())
 
 
 def _listed(file: str, name: str) -> bool:
     """Whether the computer has that user (passwd) or group (group)."""
+    if mac.HERE:
+        return mac.has_record({"passwd": "Users", "group": "Groups"}[file], name)
     return any(line.startswith(f"{name}:") for line in _lines(file))
 
 
@@ -167,6 +176,8 @@ def _lines(file: str) -> list[str]:
 
 def _mounts() -> list[Path]:
     """Where something is mounted. The file writes odd characters as octal numbers."""
+    if mac.HERE:
+        return mac.mounts()
     lines = MOUNTS.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
     return [Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split(" ")[4])) for line in lines]
 
@@ -262,12 +273,14 @@ def _look_at_folders(plan: _Plan, paths: Paths, state: State) -> None:
     if other := [place for place in plan.disks if place not in ours]:
         raise StepFailed(f"Something is mounted at {other[0]}, among the Operator's files. "
                          "Unmount it and try again. Nothing was changed.")
-    if not plan.user:
+    if not _is_whole():
         plan.copied = next((file for file in _files(paths, [state.archived]) if not _incomplete(file, plan)), None)
-        plan.aside = {} if plan.copied else _places_aside(_full_folders())
+        plan.aside = {} if plan.copied or plan.user else _places_aside(_full_folders())
 
 
 def _harness_holds() -> list[str]:
+    if mac.HERE:  # also a copy of Codex, which is root's
+        return [name for name in ("operator", "repos") if (_harness() / name).is_dir()]
     return sorted({*os.listdir(_harness())} - {"lost+found"}) if _harness().is_dir() else []
 
 
@@ -275,7 +288,7 @@ def _full_folders() -> list[Path]:
     """Of the two, those that hold more than the empty folders that disks leave, or the setup makes."""
     harness = _harness()
     full = {_home(): _holds(_home()),
-            harness: _holds(harness, "repos", "operator") or _holds(harness / "repos") or _holds(harness / "operator")}
+            harness: _holds(harness, "repos", "operator", *(["codex"] if mac.HERE else [])) or _holds(harness / "repos") or _holds(harness / "operator")}
     return [folder for folder, holds in full.items() if holds]
 
 
@@ -315,8 +328,9 @@ def _aside_commands(places: dict[Path, Path]) -> dict[str, list[str]]:
     """Only a rename: nothing in the folders is read, changed or followed."""
     if not places:
         return {}
-    return {"aside": ["sudo", "mkdir", "-m", "700", "--", *(str(place.parent) for place in places.values())],
-            **{f"move {folder}": ["sudo", "mv", "-T", "--", str(folder), str(place)]
+    return {"aside": ["sudo", mac.program("mkdir"), "-m", "700", "--", *(str(place.parent) for place in places.values())],
+            **{f"move {folder}": ["sudo", *([mac.program("mv"), "-h"] if mac.HERE else ["mv", "-T"]), "--", str(folder),
+                                  str(place)]
                for folder, place in places.items()}}
 
 
@@ -326,7 +340,7 @@ def make_room(sys: System, state: State) -> None:
     or folders that it cannot enter."""
     if _listed("passwd", USER):
         return
-    full, group = _full_folders(), _listed("group", USER)
+    full, group = _full_folders(), not mac.HERE and _listed("group", USER)  # the Mac's script takes its own up again
     problems = [_others_group(state) if group else "", _not_movable(full)]
     if any(problems):
         raise StepFailed("\n".join([*filter(None, problems), "Nothing was changed. Try again when that is solved."]))
@@ -404,11 +418,14 @@ def _show(ctx: "Ctx", plan: _Plan) -> None:
         goes.append(f"the Operator's sudo rule, {_sudoers()}{'' if plan.user else ', if it is still there'}")
         if going := [str(folder) for folder in plan.folders if folder not in plan.aside]:
             goes.append(f"the Operator's folders, {' and '.join(going)}")
+    if mac.HERE:
+        goes += [f"the Python that came with TeamAI, {paths.root / 'python'}",
+                 f"the log of TeamAI's service, {mac.service_log()}"]
     goes += [f"a permission for the sandbox, {file}" for file in service.added_files(state)]
     if plan.serve:
         goes.append(f"TeamAI's address in your Tailscale network, on port {state.serve_port}")
     lines = ["This removes:", *(f"  {what}" for what in goes)]
-    if plan.user and (_home() in plan.folders or _harness_holds()):
+    if plan.user and not plan.copied and (_home() in plan.folders or _harness_holds()):
         lines.append(f"Unless you type delete below, the {_THINGS} are first copied into {paths.data / ARCHIVE}, "
                      "without the sign-ins.")
     if plan.copied:
@@ -459,14 +476,15 @@ def _ask_to_delete(sys: System, plan: _Plan) -> bool:
 
 
 def _sizes_as_root(sys: System, folders: list[Path]) -> dict[Path, str]:
-    command = ["sudo", "du", "--summarize", "--block-size=1", "--", *map(str, folders)]
+    how, unit = (["-sk"], 1024) if mac.HERE else (["--summarize", "--block-size=1"], 1)
+    command = ["sudo", mac.program("du"), *how, "--", *map(str, folders)]
     sizes = {}
     if folders:
         try:
             sys.approve("Folders of the Operator were moved aside, where only root can enter. This "
                         "measures them for the list of what is on this computer. It changes nothing:", [command])
             lines = sys.run_approved(command, timeout=None, cwd=_ANYWHERE).out.splitlines()
-            sizes = {name: _amount(int(size)) for size, _, name in (line.partition("\t") for line in lines)
+            sizes = {name: _amount(int(size) * unit) for size, _, name in (line.partition("\t") for line in lines)
                      if size.isdigit()}
         except Declined:
             pass
@@ -497,10 +515,6 @@ def _amount(size: int) -> str:
 
 # --- the commands ---
 
-def _as_operator(*argv: str) -> list[str]:
-    return ["sudo", "-u", USER, "-H", *argv]
-
-
 def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
     """In the order in which they run, but for the first look at the size. Those for the sandbox are
     service.py's."""
@@ -508,32 +522,38 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
     commands = {}
     if plan.user:
         if _system("/usr/bin/crontab").exists():
-            commands["timers"] = ["sudo", "crontab", "-u", USER, "-r"]
-        commands["stop"] = ["sudo", "pkill", "-KILL", "-u", USER]
+            commands["timers"] = ["sudo", mac.program("crontab"), "-u", USER, "-r"]
+        commands["stop"] = ["sudo", mac.program("pkill"), "-KILL", "-u", USER]
         talks = [str(_home() / name) for name in _TALKS] if _home() in plan.folders else []
         holds = _harness_holds() if _harness() in plan.folders else []
-        if (talks or holds) and not plan.delete:
-            commands["measure"] = _as_operator("du", "--summarize", "--total", "--count-links", "--block-size=1", "--",
+        if (talks or holds) and not plan.delete and mac.HERE:
+            commands |= {} if plan.copied else _mac_copy(holds, talks)
+        elif (talks or holds) and not plan.delete:
+            commands["measure"] = as_operator("du", "--summarize", "--total", "--count-links", "--block-size=1", "--",
                                                *([harness] if holds else []), *talks)
             # A disk has a folder that only root can read.
             closed = [place / "lost+found" for place in plan.disks if (place / "lost+found").exists()]
-            commands["prepare"] = _as_operator("sh", "-c", _PREPARE, "sh", home, harness)
+            commands["prepare"] = as_operator("sh", "-c", _PREPARE, "sh", home, harness)
             places = " -o ".join(f"-path */{name}" for name in _LOGINS).split(" ")
-            commands["logins"] = _as_operator(
+            commands["logins"] = as_operator(
                 "find", *(f"{harness}/{name}" for name in holds), *talks,
                 *(word for place in closed for word in ("-path", str(place), "-prune", "-o")),
                 "(", *places, ")", "-print0")
             # Each hard link as a file: so every repo is whole without the others.
-            commands["archive"] = _as_operator(
+            commands["archive"] = as_operator(
                 "tar", "--create", "--file=-", "--hard-dereference", *(f"--exclude={name}" for name in _LOGINS),
                 *(["--anchored"] if closed else []),
                 *(f"--exclude={place.relative_to(_harness())}" for place in closed if place.is_relative_to(harness)),
                 *(["--directory", harness, *holds] if holds else []),
                 *(["--directory", home, *_TALKS] if talks else []))
         if not plan.delete:  # -execdir: a whole path could lead through a link that was put there after the look
-            commands["own"] = ["sudo", "find", *_kept_folders(paths, plan), "-xdev", "(", "-user", USER, "-o", "-group",
-                               USER, ")", "-execdir", "chown", "-h", "--", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
-    if plan.operator:
+            commands["own"] = ["sudo", mac.program("find"), *_kept_folders(paths, plan), "-xdev", "(", "-user", USER, "-o", "-group",
+                               USER, ")", "-execdir", mac.program("chown"), "-h", "--", f"{os.getuid()}:{os.getgid()}", "{}",
+                               ";" if mac.HERE else "+"]
+    if plan.operator and mac.HERE:
+        commands |= _aside_commands({} if plan.delete else plan.aside)
+        commands["uninstall"] = ["sudo", *setup_script(paths, "--uninstall", "--delete-work")]
+    elif plan.operator:
         commands["rule"] = ["sudo", "rm", "-f", "--", str(_sudoers())]
         if plan.user:
             commands["user"] = ["sudo", "userdel", USER]
@@ -541,13 +561,28 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
             commands["group"] = ["sudo", "groupdel", USER]
         commands |= _folder_commands(plan)
     if plan.delete and plan.kept:
-        commands["kept"] = ["sudo", "rm", "-rf", "--one-file-system", "--", *map(str, plan.kept)]
+        commands["kept"] = ["sudo", mac.program("rm"), "-rf", "-x" if mac.HERE else "--one-file-system", "--",
+                            *map(str, plan.kept)]
     if plan.serve:
         commands["serve"] = vpn.off_command(ctx.state.serve_port)
     if plan.command:
-        commands["command"] = ["sudo", "rm", "-f", "--", str(paths.command)]
-    commands["root"] = ["sudo", "rmdir", "--", str(paths.root)]
+        commands["command"] = ["sudo", mac.program("rm"), "-f", "--", str(paths.command)]
+    commands["root"] = ["sudo", mac.program("rmdir"), "--", str(paths.root)]
     return commands
+
+
+def _mac_copy(holds: list[str], talks: list[str]) -> dict[str, list[str]]:
+    """What _commands has for Linux, with a Mac's tools."""
+    home, harness = str(_home()), str(_harness())
+    places = " -o ".join(f"-path */{name}" for name in _LOGINS).split(" ")
+    folders = [*(f"{harness}/{name}" for name in holds), *talks]
+    return {
+        "measure": as_operator(mac.program("du"), "-sclk", "--", *folders),
+        "prepare": as_operator(mac.program("sh"), "-c", _PREPARE, "sh", home, harness),
+        "logins": as_operator(mac.program("find"), *folders, "(", *places, ")", "-print0"),
+        "archive": as_operator(mac.python_program(), "-I", _PACK, harness, *holds,
+                               *(["--", home, *_TALKS] if talks else [])),
+    }
 
 
 def _folder_commands(plan: _Plan) -> dict[str, list[str]]:
@@ -580,7 +615,10 @@ def _reasons(plan: _Plan) -> str:
             does += ["measure and copy its files, as that user and not as root, into a file of yours"]
         if "own" in plan.commands:
             does.append("make what it owns in your folders yours")
-    if plan.operator:
+    if "uninstall" in plan.commands:
+        does += [*(["move the Operator's folders aside"] if "aside" in plan.commands else []),
+                 "remove the Operator's sudo rule, folders, user and group, with TeamAI's own script"]
+    elif plan.operator:
         parts = ["sudo rule", *(name for name in ("user", "group") if name in plan.commands)]
         if any(name == "folders" or name.startswith("empty ") for name in plan.commands):
             parts.append("folders")
@@ -598,8 +636,17 @@ def _run(sys: System, plan: _Plan, name: str, problem: str) -> None:
         done = sys.run_approved(plan.commands[name], timeout=None, cwd=_ANYWHERE)
         if done.code:
             raise StepFailed(f"{problem}: {_why(done)}")
-        if name in ("user", "group"):  # they do not wait for the disk, and a cut would leave a part of the user
-            sys.run(["sync", "-f", str(_system("/etc"))], timeout=None)
+        if name in ("user", "group", "uninstall"):  # they do not wait for the disk; a cut would leave a part of the user
+            _sync(sys, _system("/etc"))
+
+
+def _sync(sys: System, folder: Path) -> None:
+    """For what root did. That it could not be written says the next step."""
+    if mac.HERE:
+        with suppress(StepFailed):
+            upgrade.sync(sys, folder)
+    else:
+        sys.run(["sync", "-f", str(folder)], timeout=None)
 
 
 def _why(done) -> str:
@@ -704,7 +751,8 @@ def _free_name(folder: Path, start: str, end: str) -> Path:
 def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
     sys, state = ctx.sys, ctx.state
     if plan.user:
-        give_up(ctx, tell=not plan.delete)  # of an earlier uninstall, which this one does not go on with
+        if not plan.copied:
+            give_up(ctx, tell=not plan.delete)  # of an earlier uninstall, which this one does not go on with
         _end_processes(sys, plan)
         if "archive" in plan.commands:
             _archive(ctx, plan)
@@ -714,11 +762,20 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
     state.setup_pending, state.operator_python = True, ""  # whoever goes on with this Operator has to set it up again
     state.save()
     sys.say("Removing the Operator's user." if plan.user else "Removing what is left of the Operator's setup.")
+    if "uninstall" in plan.commands:
+        _change_folders(sys, plan)  # first: the script would delete them
+        _run(sys, plan, "uninstall", "The Operator's user could not be removed")
+        _forget_operator(state)
+        return
     _run(sys, plan, "rule", "The Operator's sudo rule could not be removed")
     _run(sys, plan, "user", "The Operator's user could not be removed")
     if _listed("group", USER):  # userdel may have taken it along
         _run(sys, plan, "group", "The Operator's group could not be removed")
     _change_folders(sys, plan)
+    _forget_operator(state)
+
+
+def _forget_operator(state: State) -> None:
     state.agents, state.setup_pending, state.owner_reads_home, state.claude_copied = [], False, False, ""
     state.archived = ""
     state.save()
@@ -748,10 +805,10 @@ def _end_processes(sys: System, plan: _Plan) -> None:
 
 def _check_space(sys: System, paths: Paths, plan: _Plan) -> None:
     done = sys.run_approved(plan.commands["measure"], timeout=None, cwd=_ANYWHERE)
-    total = re.search(r"^(\d+)\ttotal$", done.out, re.MULTILINE)  # it complains about folders that are not there
+    total = re.search(r"^\s*(\d+)\s+total$", done.out, re.MULTILINE)  # it complains about folders that are not there
     if not total:
         raise StepFailed(f"The size of the Operator's files could not be read: {_why(done)}. Nothing was changed.")
-    needed, place = int(total[1]) * 11 // 10 + upgrade.MARGIN, paths.data
+    needed, place = int(total[1]) * (1024 if mac.HERE else 1) * 11 // 10 + upgrade.MARGIN, paths.data
     while not place.exists():
         place = place.parent
     if (available := upgrade.free(place)) < needed:
@@ -781,7 +838,7 @@ def _archive(ctx: "Ctx", plan: _Plan) -> None:
     try:
         with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             done = sys.run_approved(plan.commands["archive"], timeout=None, cwd=_ANYWHERE, write_to=file)
-            os.fsync(file.fileno())
+            mac.flush(file.fileno())
         problem = _why(done) if done.code else _incomplete(partial, plan)
         if problem:
             raise StepFailed(f"The Operator's files could not be copied, so they are not deleted: {problem}")
@@ -800,7 +857,7 @@ def give_up(ctx: "Ctx", tell: bool = True) -> None:
     paths, state = ctx.paths, ctx.state
     if not state.archived:
         return
-    if _listed("passwd", USER):
+    if _is_whole():
         for archive in _files(paths, [state.archived]):
             if archive.exists():
                 later = archive.with_name(f"{archive.name}.superseded")
@@ -848,6 +905,8 @@ def _open_to_operator() -> None:
 
 
 def _group_number() -> int:
+    if mac.HERE:
+        return mac.group_number(USER)
     for line in _lines("group"):
         if line.startswith(f"{USER}:"):
             return int(line.split(":")[2])
@@ -929,8 +988,8 @@ def _delete_if_empty(folder: Path) -> None:
 
 
 def _own(paths: Paths) -> list[Path]:
-    """What the installer keeps beside the program."""
-    return [paths.previous, paths.next, paths.root / "download"]
+    """What the installer keeps beside the program. The Python that this runs with goes last."""
+    return [paths.previous, paths.next, paths.root / "download", *([paths.root / "python"] if mac.HERE else [])]
 
 
 def _others(paths: Paths) -> list[Path]:
@@ -955,7 +1014,10 @@ def _finish_text(paths: Paths, plan: _Plan, closing: list[str]) -> str:
     if plan.delete and not problem_with(paths.config):
         deletes += (f"\n{paths.config} holds tokens, keys and passwords. If you have set up another TeamAI since, it "
                     "uses that folder too: then answer no.")
-    values = {"NAME": REST, "INSTALL": service.COMMAND, "OWN": own,
+    lock, sync = "flock -n 9", "sync -f"
+    if mac.HERE:  # sync takes no folder there, and there is no flock
+        lock, sync = "/usr/bin/perl -e 'open(my $h, \"<&=\", 9) or exit 1; flock($h, 6) or exit 1'", "/bin/sync; :"
+    values = {"LOCK": lock, "SYNC": sync, "PYTHON": "python | " if mac.HERE else "", "NAME": REST, "INSTALL": service.COMMAND, "OWN": own,
               **{name: shlex.quote(value) for name, value in {
                   "ROOT": str(paths.root), "COMMAND": str(paths.command), "DELETES": deletes,
                   "BY_HAND": f"  {_by_hand(paths, plan)}", "CLOSING": "\n".join(closing)}.items()}}
@@ -991,7 +1053,7 @@ def _remove_program(ctx: "Ctx", plan: _Plan, closing: list[str]) -> None:
         upgrade.delete(folder)
     _run(sys, plan, "command", f"{paths.command} could not be removed")
     if "command" in plan.commands:  # while it is there, it needs the script
-        sys.run(["sync", "-f", str(paths.command.parent)], timeout=None)
+        _sync(sys, paths.command.parent)
     forget_the_rest(sys, paths)
     if others := _others(paths):
         sys.say("This is not TeamAI's, so it was left there: " + ", ".join(map(str, others)))
@@ -1095,14 +1157,14 @@ def _restore_commands(ctx: "Ctx", archive: Path) -> tuple[list[list[str]], list[
     tops = {name.split("/")[0] for name in names}
     commands = []
     if "repos" in tops:
-        commands.append(_as_operator(*_unpack(_harness(), "repos")))
-    commands += [_as_operator(*_unpack(_home(), name)) for name in _TALKS if name in names]
+        commands.append(as_operator(*_unpack(_harness(), "repos")))
+    commands += [as_operator(*_unpack(_home(), name)) for name in _TALKS if name in names]
     if "operator" in tops:  # through root, because the person's own sudo rule may not allow -g
         commands.append(["sudo", "sudo", "-u", service.account(), "-g", USER, *_unpack(_harness(), "operator")])
     if _TALKS[0] in names and ctx.state.owner_reads_home:
-        commands.append(_as_operator("chmod", "-R", "g+rX", "--", str(_home() / _TALKS[0])))
+        commands.append(as_operator("chmod", "-R", "g+rX", "--", str(_home() / _TALKS[0])))
     return commands, [_printable(name) for name in sorted(tops - {"repos", "operator", ".claude", ".codex"})]
 
 
 def _unpack(folder: Path, part: str) -> list[str]:
-    return ["/usr/bin/python3", "-I", _UNPACK, str(folder), part]
+    return [mac.python_program() if mac.HERE else "/usr/bin/python3", "-I", _UNPACK, str(folder), part]

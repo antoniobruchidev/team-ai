@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import service
+from . import mac, service
 from .state import Paths, State, write_private
 from .system import Declined, SaysWhatNext, StepFailed, System
 
@@ -40,7 +40,7 @@ MARGIN = 500 << 20  # bytes to leave free
 KEPT_BACKUPS = 2
 BACKUP_NAME = re.compile(r"\d{8}-\d{6}-\d+\.\d+\.\d+(\.partial)?")
 _KEPT = "kept"  # a file in a backup that no later upgrade deletes
-_SETUP_SCRIPT = "scripts/setup-operator-user.sh"
+_SETUP_SCRIPT = f"scripts/setup-operator-user{'-macos' if mac.HERE else ''}.sh"
 
 
 @dataclass
@@ -83,6 +83,8 @@ class _Folder:
         """For the one that needs root. An archive, so that the person can delete the backup later."""
         tar = ["sudo", "tar", "--acls", "--xattrs", "--numeric-owner"]
         archive = f"{self.name}.tar"
+        if mac.HERE:
+            return self._mac_commands(archive)
         return {
             "measure": ["sudo", "du", "--summarize", "--block-size=1", "--", str(self.path)],
             "save": [*tar, "--create", "--file", str(_partial(self.backup) / archive),
@@ -93,6 +95,24 @@ class _Folder:
                      "--directory", str(self.work)],
             "aside": ["sudo", "mv", "-T", "--", str(self.path), str(self.replaced)],
             "back": ["sudo", "mv", "-T", "--", str(self.copy), str(self.path)],
+        }
+
+
+    def _mac_commands(self, archive: str) -> dict[str, list[str]]:
+        """The same with a Mac's tools. Without what the Finder and macOS note about files: some of it only macOS may
+        write, so putting it back would fail."""
+        tar = ["sudo", mac.program("tar"), "--no-mac-metadata", "--no-xattrs", "--no-fflags", "--acls", "--numeric-owner"]
+        move = ["sudo", mac.program("mv"), "-h", "--"]
+        return {
+            "measure": ["sudo", mac.program("du"), "-sk", "--", str(self.path)],
+            "save": [*tar, "--create", "--file", str(_partial(self.backup) / archive),
+                     "--directory", str(self.path.parent), self.path.name],
+            "delete": ["sudo", mac.program("rm"), "-rf", "--", str(self.work)],
+            "make": ["sudo", mac.program("mkdir"), "-m", "755", "--", str(self.work)],
+            "copy": [*tar, "--extract", "--same-owner", "--same-permissions", "--file", str(self.backup / archive),
+                     "--directory", str(self.work)],
+            "aside": [*move, str(self.path), str(self.replaced)],
+            "back": [*move, str(self.copy), str(self.path)],
         }
 
 
@@ -297,7 +317,7 @@ def _measure(sys: System, folder: _Folder) -> int:
     size = re.match(r"\d+", done.out)  # it also complains when a file goes away meanwhile
     if not size:
         raise StepFailed(f"The size of {folder.path} could not be read: {done.err.strip()}. Nothing was changed.")
-    return int(size[0])
+    return int(size[0]) * (1024 if mac.HERE else 1)
 
 
 def _size(folder: _Folder) -> int | None:
@@ -648,7 +668,8 @@ def _forget(paths: Paths) -> None:
 # --- files ---
 
 def _copy(sys: System, source: Path, target: Path) -> None:
-    done = sys.run(["cp", "-a", "--reflink=auto", "-T", "--", str(source), str(target)], timeout=None)
+    command = ["cp", "-a", "--reflink=auto", "-T", "--", str(source), str(target)]
+    done = sys.run(mac.copy_command(source, target, share=True) if mac.HERE else command, timeout=None)
     if done.code:
         raise StepFailed(f"{source} could not be copied: {done.err.strip()}")
 
@@ -661,6 +682,12 @@ def _as_root(sys: System, folder: _Folder, action: str) -> None:
 
 def sync(sys: System, folder: Path) -> None:
     """What is in the folder's file system is on the disk when this returns."""
+    if mac.HERE:
+        try:
+            mac.sync_volume(folder)
+        except OSError as error:
+            raise StepFailed(f"{folder} could not be written to the disk: {error.strerror}") from error
+        return
     done = sys.run(["sync", "-f", str(folder)], timeout=None)
     if done.code:
         raise StepFailed(f"{folder} could not be written to the disk: {done.err.strip()}")
@@ -670,7 +697,7 @@ def sync_folder(folder: Path) -> None:
     """The same for the names in it."""
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fsync(fd)
+        mac.flush(fd)
     finally:
         os.close(fd)
 

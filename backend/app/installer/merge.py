@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from . import mac
 from .state import Paths, write_private
 from .system import Result, StepFailed, System
 
@@ -58,7 +59,7 @@ def restore_settings(sys: System, folder: Path, program: Path) -> None:
 
 
 def _as_shipped(sys: System, program: Path, name: str) -> Result:
-    return sys.run(["git", "-C", str(program), "show", f"HEAD:{name}"])
+    return sys.run([mac.git() if mac.HERE else "git", "-C", str(program), "show", f"HEAD:{name}"])
 
 
 def _copy_own(sys: System, source: Path, target: Path) -> None:
@@ -66,12 +67,15 @@ def _copy_own(sys: System, source: Path, target: Path) -> None:
     local = [file.relative_to(source) for file in sorted(source.glob("config/local-*.yaml"))]
     for name in [*local, Path(AGENTS), Path(".env")]:
         if (source / name).exists():
+            if name == Path(".env"):  # so that its copy is closed to the Operator from its first moment on
+                (source / name).chmod(0o600)
             _copy(sys, source / name, target / name)
 
 
 def _copy(sys: System, source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    done = sys.run(["cp", "-a", "-T", "--", str(source), str(target)], timeout=None)
+    command = ["cp", "-a", "-T", "--", str(source), str(target)]
+    done = sys.run(mac.copy_command(source, target) if mac.HERE else command, timeout=None)
     if done.code:
         raise StepFailed(f"{source} could not be copied to {target}: {done.err.strip()}")
 
