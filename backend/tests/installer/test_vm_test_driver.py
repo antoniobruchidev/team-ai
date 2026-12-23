@@ -9,6 +9,9 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
 
 _SPEC = importlib.util.spec_from_file_location(
     "vm_test_driver", Path(__file__).resolve().parents[3] / "scripts" / "vm_test_driver.py")
@@ -357,3 +360,12 @@ def test_the_rights_of_the_work_folders_are_compared(machine):
         machine.root = lambda script, **kw: next(answers)
         driver.look_at_work_folders(machine)
         assert (not machine.wrong()) == fine
+
+
+def test_the_workflow_with_a_history_is_one_that_teamai_runs(settings):
+    with TestClient(create_app(settings)) as app:
+        app.headers["Authorization"] = f"Bearer {app.app.state.tokens.owner_token()}"
+        made = app.post("/api/workflows/import", json=driver.RUNS)
+        assert made.status_code == 201 and made.json()["slug"] == "has-a-history", made.text
+        started = app.post("/api/workflows/has-a-history/runs", json={})
+        assert started.status_code == 201, started.text

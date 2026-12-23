@@ -697,7 +697,8 @@ RUNS = {"version": 1, "name": "Has a history", "slug": "has-a-history", "nodes":
     {"id": "goal", "type": "goal", "position": {"x": 0, "y": 0}, "config": {"objective": "x", "criteria": [], "context": ""}},
     {"id": "words", "type": "text", "position": {"x": 0, "y": 200}, "config": {"text": "words of the person"}},
     {"id": "code", "type": "python_code", "position": {"x": 300, "y": 200},
-     "config": {"inputs": ["words"], "outputs": ["value"], "code": "value = inputs['words'].upper()"}}],
+     "config": {"inputs": ["words"], "outputs": ["value"], "code": "value = inputs['words'].upper()"}},
+    {"id": "operator", "type": "operator", "position": {"x": 0, "y": 400}, "config": {"inputs": [], "outputs": []}}],
     "edges": [{"id": "e1", "source": "words", "source_port": "text", "target": "code", "target_port": "words",
                "kind": "data", "back": False}]}
 
