@@ -348,7 +348,7 @@ def test_everything_the_installer_made_goes_and_the_data_stays(ready):
     assert tree(ready.tickets) == kept["tickets"] and (ready.data / "runs.db").read_text() == "runs"
     assert (ready.config / "owner_token").exists()
     assert ran(box, "sudo tailscale") == ["sudo tailscale serve --https=443 off"]
-    assert not any("reset" in call for call in box.calls)
+    assert not any("tailscale" in call and "reset" in call for call in box.calls)  # it would close others' too
     assert ran(box, "sudo apparmor_parser") == [f"sudo apparmor_parser -R {etc(ready, 'apparmor.d/teamai-bwrap')}"]
     assert ran(box, "sudo loginctl") == []
     state = State.load(ready)  # the marker by which an install knows the data
