@@ -15,6 +15,7 @@ import pytest
 
 import app.sandbox
 from app.config import Settings
+from app.operator.agents.server_proc import free_port
 from app.sandbox import Limits, Mount, SandboxUnavailable
 
 pytestmark = pytest.mark.real_sandbox
@@ -102,8 +103,8 @@ async def test_the_same_mounts_used_again_do_not_follow_a_link_put_there_since(s
         warnings.warn(f"started again: {await _answer(run)}")
 
 
-async def test_what_bwrap_mounted_is_checked_too(sb, tmp_path, monkeypatch):
-    """The link comes after the last look of the backend: the run ends before its code, or its env, counts."""
+async def test_the_open_folder_is_mounted_wherever_its_name_leads_by_then(sb, tmp_path, monkeypatch):
+    """The link comes after the last look of the backend."""
     from app.sandbox import systemd
 
     top, outside = _tree(tmp_path)
@@ -116,7 +117,20 @@ async def test_what_bwrap_mounted_is_checked_too(sb, tmp_path, monkeypatch):
 
     monkeypatch.setattr(systemd, "build_command", late)
     code, out, err = await _answer(await _start(sb, LOOK, "/storage/s", mounts=[Mount(store, "/storage/s")]))
-    assert (code, out) == (125, "") and "swapped" in err
+    assert (code, out) == (0, '["given"]\n'), err
+
+
+async def test_a_run_behind_pasta_gets_its_folders_and_no_descriptor(sb, tmp_path):
+    (tmp_path / "file").write_text("text")
+    for ports in ([], [free_port()]):
+        sb.network = True
+        run = await sb.spawn([PY, "-I", "-c", "import os; print(open('/f').read(), os.listdir('/s'), sorted(os.listdir('/proc/self/fd')),"
+                              " sorted(os.listdir('/proc/1/fd')))"],
+                             python=PY, limits=Limits(), network=False, inbound_ports=ports, timeout_s=60,
+                             mounts=[Mount(tmp_path / "file", "/f"), Mount(tmp_path, "/s")])
+        code, out, err = await _answer(run)
+        assert code == 0 and out.startswith("text ['file") or "'data'" in out, err
+        assert "30" not in out.partition("]")[2], out
 
 
 async def test_the_env_and_odd_names_arrive_as_before(sb, tmp_path):

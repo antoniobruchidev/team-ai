@@ -1,6 +1,7 @@
 """The command line for one sandboxed run: systemd-run (limits) around [pasta] around bwrap (view)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .core import Limits, Mount
@@ -91,24 +92,56 @@ BLOCK_SCRIPT = (
 )
 
 
-# The first program inside a run with mounts. bwrap follows a link that was put on the way to a folder after it
-# was checked, so what it mounted is compared with what was opened (device:inode) before any code starts.
-CHECK_SCRIPT = (
-    'want=$1; shift; got=\n'
-    'while [ "$1" != -- ]; do got="$got$(/usr/bin/stat -c %d:%i -- "$1") "; shift; done\n'
-    'if [ "$got" != "$want" ]; then\n'
-    '  echo "sandbox: a folder given to this run was swapped for another while it started" >&2; exit 125\n'
-    'fi\n'
-    'shift; exec "$@"\n'
-)
+# Runs in the unit just before bwrap, outside the sandbox: gets the open folders of the mounts from the backend, by
+# its socket (pasta closes inherited descriptors, and hides /proc), and leaves them open for bwrap at FIRST_FD and up.
+FIRST_FD = 300
+MAX_MOUNTS = 200  # descriptors in one message: the kernel takes 253
+FETCH_SCRIPT = f"""
+import os, signal, socket, sys
+path, count, *argv = sys.argv[1:]
+try:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(60)
+        s.connect(path)
+        fds = socket.recv_fds(s, 1, int(count))[1]
+    if len(fds) != int(count):
+        raise OSError("not every folder arrived")
+    for n, fd in enumerate(fds):
+        os.dup2(fd, {FIRST_FD} + n)
+        os.close(fd)
+except OSError as e:
+    print("sandbox: the folders of this run cannot be opened:", e, file=sys.stderr)
+    sys.exit(125)
+for name in ("SIGPIPE", "SIGXFSZ"):  # Python ignores them, and a program started from it would too
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.execvp(argv[0], argv)
+"""
+# What a mount may not cover, lie in or lie around: a link in one place could otherwise lead to the other.
+OWN_DIRS = ["/usr", "/etc", "/proc", "/dev", *(f"/{d}" for d in TOP_DIRS)]
 
 
-def _checked(argv: list[str], seen: dict[str, str], env: dict[str, str]) -> list[str]:
-    """argv after the check of the mounts. The caller's env comes only then: an LD_PRELOAD may point into one."""
-    if "=" in argv[0]:  # env(1) would take it for a variable
-        argv = ["/bin/sh", "-c", 'exec "$@"', "sh", *argv]
-    return ["/bin/sh", "-c", CHECK_SCRIPT, "sh", "".join(f"{i} " for i in seen.values()), *seen, "--",
-            "/usr/bin/env", "--", *(f"{k}={v}" for k, v in env.items()), *argv]
+def _under(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def lay_out(mounts: list[Mount], python_paths: list[Path] = ()) -> list[Mount]:
+    """The mounts to make, none inside another: bwrap walks the way to each place inside, and in another mount that
+    way is made of what other runs may write. One that shows what the mount around it already shows there is left
+    out. ValueError for every other nesting, and for a place of the sandbox's own."""
+    own = [*OWN_DIRS, *(str(p) for p in python_paths)]
+    kept: list[Mount] = []
+    places = [(os.path.normpath("/" + m.inside.lstrip("/")), m) for m in mounts]
+    for place, m in sorted(places, key=lambda pm: (len(Path(pm[0]).parts), not pm[1].writable)):
+        if not m.inside.startswith("/") or _under("/tmp", place) \
+                or any(_under(place, o) or _under(o, place) for o in own):
+            raise ValueError(f"{m.inside} is a place of the sandbox's own")
+        around = next((k for k in kept if _under(place, k.inside)), None)
+        if around is None:
+            kept.append(Mount(m.host, place, m.writable))
+        elif os.path.normpath(around.host / os.path.relpath(place, around.inside)) != os.path.normpath(m.host) \
+                or around.writable != m.writable:
+            raise ValueError(f"{m.inside} lies inside {around.inside}, which is another folder of this run")
+    return kept
 
 
 def _top_dir(name: str) -> list[str]:
@@ -145,9 +178,10 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
                   lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
                   inbound_ports: list[int | tuple[int, int]] | None = None,
-                  nameserver: str | None = None, seen: dict[str, str] | None = None) -> list[str]:
+                  nameserver: str | None = None, fetch: tuple[str, str] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts.
-    `seen`: what each mount must turn out to be inside, by its path there (device:inode).
+    `mounts` as lay_out gives them, and with any `fetch`: the trusted Python and the socket that FETCH_SCRIPT gets
+    their open folders from, in the same order.
     `nameserver` is for a pasta that finds none itself (forwarder_rules)."""
     forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
@@ -185,6 +219,10 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     # --cap-drop ALL: in a network run the code shares pasta's namespaces, where it is uid 0; without this it
     # keeps CAP_NET_ADMIN and could flush the nft block or delete a blackhole route. A new user namespace
     # (unshare -Ur) only grants caps over that child namespace, never over pasta's, so the block holds.
+    if mounts:
+        if fetch is None:
+            raise ValueError("mounts need their open folders")
+        cmd += [fetch[0], "-I", "-S", "-c", FETCH_SCRIPT, fetch[1], str(len(mounts))]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--cap-drop", "ALL", "--clearenv"]
     if not shared_ns:
@@ -200,11 +238,10 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     cmd += ["--proc", "/proc", "--dev", "/dev", "--size", str(limits.scratch_mb * 1024 * 1024), "--tmpfs", "/tmp"]
     for p in python_paths:
         cmd += ["--ro-bind", str(p), str(p)]
-    for m in mounts:
-        cmd += ["--bind" if m.writable else "--ro-bind", str(m.host), m.inside]
+    # By descriptor: bwrap compares what it mounted with the open folder, and ends when it is another one.
+    for n, m in enumerate(mounts, FIRST_FD):
+        cmd += ["--bind-fd" if m.writable else "--ro-bind-fd", str(n), m.inside]
     base = {"PATH": PATH, "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
-    if seen:
-        argv, env = _checked(list(argv), seen, env), {}
     for key, value in {**base, **env}.items():
         cmd += ["--setenv", key, value]
     cmd += ["--chdir", "/tmp", "--"]

@@ -6,20 +6,25 @@ import ctypes
 import errno
 import ipaddress
 import json
+import logging
 import os
 import math
 import secrets
 import shutil
+import socket
 import sys
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .command import DNS_FORWARD, build_command
+from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
 from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
 from .paths import open_unlinked
 
 if TYPE_CHECKING:
     from app.config import Settings
+
+log = logging.getLogger(__name__)
 
 CGROUP = Path("/sys/fs/cgroup")
 POLL_S = 0.25
@@ -30,6 +35,8 @@ IN_NONBLOCK = 0o4000
 IN_CLOEXEC = 0o2000000
 # A unit's own timeout is the caller's job; this only catches a run whose backend went away.
 RUNTIME_SLACK_S = 60
+OLD_BWRAP = ("this bubblewrap cannot be given folders safely: install your system's updates for it "
+             "(it needs --bind-fd: version 0.10, or a security update of an older one)")
 NO_PASTA = "no network helper (install passt)"
 NO_BUS = ("your account has no D-Bus: install the package dbus-user-session, run `systemctl --user daemon-reload` "
           "and `systemctl --user start dbus.socket`, then `systemctl --user restart teamai`")
@@ -62,27 +69,56 @@ def _last_line(text: str) -> str:
     return lines[-1] if lines else "no output"
 
 
-def _open_mounts(mounts: list[Mount]) -> tuple[list[int], dict[str, str]]:
-    """Each mount's folder held open, and what it is (device:inode) by its path inside. Callers give the real path
-    they checked: a link there now was put later, perhaps by a run that may write in a folder above."""
-    held: list[int] = []
-    seen: dict[str, str] = {}
-    try:
-        for m in mounts:
-            fd = open_unlinked(m.host)
-            held.append(fd)
-            st = os.fstat(fd)
-            seen[m.inside] = f"{st.st_dev}:{st.st_ino}"
-    except OSError as e:
-        _close_all(held)
-        why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
-        raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None
-    return held, seen
+class _HandOver:
+    """The folders of a run's mounts, opened here and handed to the run's FETCH_SCRIPT, once, by a socket in the user's
+    runtime folder (no node may be given a folder there).
 
+    Callers give the real path they checked: a link there now was put later, perhaps by a run that may write in a
+    folder above."""
 
-def _close_all(fds: list[int]) -> None:
-    while fds:
-        os.close(fds.pop())
+    def __init__(self, mounts: list[Mount]):
+        self.held: list[int] = []
+        self.folder: str | None = None
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
+        try:
+            for m in mounts:
+                try:
+                    self.held.append(open_unlinked(m.host))
+                except OSError as e:
+                    why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
+                    raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None
+            try:
+                self.folder = tempfile.mkdtemp(prefix="teamai-mounts-", dir=f"/run/user/{os.getuid()}")
+                self.path = f"{self.folder}/s"
+                self.socket.bind(self.path)
+                self.socket.listen(1)
+            except OSError as e:
+                raise SandboxUnavailable(f"the run's folders cannot be handed over: {e.strerror}") from None
+        except BaseException:
+            self._clean()
+            raise
+        self._task = asyncio.ensure_future(self._serve())
+        self._task.add_done_callback(self._ended)
+
+    async def _serve(self) -> None:
+        conn, _ = await asyncio.get_running_loop().sock_accept(self.socket)
+        with conn:
+            socket.send_fds(conn, [b"."], self.held)
+
+    def _ended(self, task: asyncio.Task) -> None:
+        self._clean()
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("a sandboxed run did not get its folders: %s", task.exception())
+
+    def _clean(self) -> None:
+        self.socket.close()
+        while self.held:
+            os.close(self.held.pop())
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+    def close(self) -> None:
+        self._task.cancel()
 
 
 def _memory_mb(value: str) -> int:
@@ -176,6 +212,7 @@ class SystemdSandbox:
         self.network = False
         self.network_reason: str = NO_PASTA
         self.pasta_finds_dns = True
+        self._binds_open_folders = False  # looked at when the first run with mounts starts
         self._python_paths: dict[str, list[Path]] = {}
         # The only interpreter ever run on the host: the backend's own (library envs are made from it).
         self.base_python = os.path.realpath(sys.executable)
@@ -319,25 +356,40 @@ class SystemdSandbox:
         blocked = await self.host_addresses() if network else []
         runtime_max = None if timeout_s is None else math.ceil(timeout_s) + RUNTIME_SLACK_S
         paths = await self.python_paths(python)
+        try:
+            mounts = lay_out(mounts, paths)
+        except ValueError as e:
+            raise SandboxUnavailable(str(e)) from None
+        if len(mounts) > MAX_MOUNTS:
+            raise SandboxUnavailable(f"a run can have {MAX_MOUNTS} folders at most")
+        if mounts and not self._binds_open_folders:
+            await self._look_at_bwrap()  # it may have been updated since
+            if not self._binds_open_folders:
+                raise SandboxUnavailable(OLD_BWRAP)
         nameserver = self._nameserver() if network else None
         slice_oom = await self._slice_oom()
         unit = self._unit_name()
-        held, seen = _open_mounts(mounts)
-        cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
-                            mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
-                            runtime_max_s=runtime_max, blocked=blocked, ip=self.ip,
-                            lan=lan, nft=self.nft, host_ports=host_ports, inbound_ports=inbound_ports,
-                            nameserver=nameserver, seen=seen)
+        hand_over = _HandOver(mounts) if mounts else None
         try:
+            cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
+                                mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
+                                runtime_max_s=runtime_max, blocked=blocked, ip=self.ip,
+                                lan=lan, nft=self.nft, host_ports=host_ports, inbound_ports=inbound_ports,
+                                nameserver=nameserver, fetch=(self.base_python, hand_over.path) if hand_over else None)
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except BaseException:
-            _close_all(held)
+            if hand_over:
+                hand_over.close()
             raise
         spawned = SystemdSpawned(self, unit, proc, limits, slice_oom)
-        # Open until the run is over: a deleted folder's inode number must not come back for another one.
-        spawned._exited.add_done_callback(lambda _: _close_all(held))
+        if hand_over:
+            spawned._exited.add_done_callback(lambda _: hand_over.close())
         return spawned
+
+    async def _look_at_bwrap(self) -> None:
+        rc, out, err = await _run("bwrap", "--help")
+        self._binds_open_folders = rc == 0 and "--ro-bind-fd " in out + err
 
     async def _slice_oom(self) -> int | None:
         """How often the slice's own memory limit has triggered the OOM killer so far."""
