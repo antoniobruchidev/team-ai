@@ -1,0 +1,25 @@
+name: Mac probe
+on:
+  push:
+    branches: [feat/macos]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/macos/probe.sh
+      - name: Does the backend install and import
+        if: always()
+        run: |
+          PY=$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3)
+          "$PY" --version && "$PY" -m venv "$RUNNER_TEMP/venv"
+          cd backend && "$RUNNER_TEMP/venv/bin/pip" install -q . && "$RUNNER_TEMP/venv/bin/python" -c "import app.main; print('PASS  backend imports')"
