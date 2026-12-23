@@ -523,3 +523,49 @@ def test_mounts_in_its_folders_or_made_by_it_are_found(tmp_path):
 def test_an_uninstall_unmounts_before_it_removes():
     text = block("uninstall() {", "\n}\n")
     assert text.index("stop_operator") < text.index("unmount_operator") < text.index("remove_folder")
+
+
+# --- the ways to start a program of the Operator that do not pass the launcher ---
+
+def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
+    names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny SSHD_DENY={tmp_path}/ssh.conf OP_USER=harness-operator"
+    body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
+    return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
+                           + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("cron, at", [(None, ""), (None, None), ("someone", "someone\nharness-operator\n"), ("someone\n", "x\n")])
+def test_cron_at_and_ssh_are_closed_to_the_operator_and_given_back(tmp_path, cron, at):
+    """A job of cron, and a login over ssh, are in no session of ours: from there it could take pictures of the screen."""
+    for name, text in (("cron.deny", cron), ("at.deny", at)):
+        if text is not None:
+            (tmp_path / name).write_text(text)
+    for _ in range(2):
+        r = other_starts(tmp_path, "close_other_starts")
+        assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
+        for name, text in (("cron.deny", cron), ("at.deny", at)):
+            lines = (tmp_path / name).read_text().splitlines()
+            assert lines.count("harness-operator") == 1
+            assert [x for x in lines if x != "harness-operator"] == [x for x in (text or "").splitlines() if x != "harness-operator"]
+        assert (tmp_path / "ssh.conf").read_text().splitlines()[-1] == "DenyUsers harness-operator"
+    assert other_starts(tmp_path, "open_other_starts").returncode == 0
+    assert not (tmp_path / "ssh.conf").exists()
+    left = (tmp_path / "cron.deny").read_text().splitlines() if (tmp_path / "cron.deny").exists() else []
+    assert left == (cron or "").splitlines()
+    # Without at.deny only root may use `at`: an empty one, which macOS comes with, stays.
+    assert (tmp_path / "at.deny").exists() and "harness-operator" not in (tmp_path / "at.deny").read_text()
+
+
+def test_a_list_that_is_a_link_is_not_written(tmp_path):
+    (tmp_path / "victim").write_text("x\n")
+    (tmp_path / "cron.deny").symlink_to(tmp_path / "victim")
+    assert other_starts(tmp_path, "close_other_starts").returncode == 9
+    assert (tmp_path / "victim").read_text() == "x\n"
+
+
+def test_the_other_starts_are_closed_before_the_operator_runs_and_opened_after_it_is_gone():
+    text = SCRIPT.read_text()
+    main = text[text.index("# 3. The hidden system user"):]
+    assert main.index("\nclose_other_starts") < main.index('install -d -o "$OP_USER"')
+    un = block("uninstall() {", "\n}\n")
+    assert un.index("stop_operator") < un.index('"/$kind/$OP_USER"') < un.index("open_other_starts")

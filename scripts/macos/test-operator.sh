@@ -55,6 +55,7 @@ works "and is still there" dscl . -read /Users/$OP UniqueID
 sudo dscl . -delete /Users/$OP
 refused "none of it left a record or a folder" sudo test -e /private/var/db/teamai-operator.record -o -e $HOME_OP -o -e $BASE
 
+AT_BEFORE="$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
 echo "== the first setup"
 time works "setup" setup --codex $CODEX
 cat "$OUT" | grep -i '^note' || true
@@ -159,9 +160,11 @@ spoil "a library file of the Operator" "$LIB2/json/decoder.py" "chown root $LIB2
 spoil "a library file that all can write" "$LIB2/os.py" "chmod 644 $LIB2/os.py" chmod 666 $LIB2/os.py
 spoil "a library folder open by its access list" "$LIB2/email" "chmod -N $LIB2/email" chmod +a "$OP allow add_file" $LIB2/email
 spoil "a prefix that all can write" /opt/teamai/python2 "chmod 755 /opt/teamai/python2" chmod 777 /opt/teamai/python2
-as_op /bin/sh -c "mkdir -p /Users/Shared/theirs && ln -sf $P2 /Users/Shared/theirs/python3"
-says "or through a link in a folder of the Operator" "$OP can change /Users/Shared/theirs" setup --python /Users/Shared/theirs/python3
-as_op /bin/rm -rf /Users/Shared/theirs
+sudo mkdir /opt/teamai/theirs; sudo ln -s $P2 /opt/teamai/theirs/python3; sudo chown $OP /opt/teamai/theirs
+says "or through a link in a folder of the Operator" "$OP can change /opt/teamai/theirs" setup --python /opt/teamai/theirs/python3
+sudo ln -s /opt/teamai/theirs /opt/teamai/way; sudo rm /opt/teamai/theirs/python3; sudo ln -s /opt/teamai/python2/bin /opt/teamai/theirs/bin
+says "also when that link is a folder on the way" "$OP can change /opt/teamai/theirs" setup --python /opt/teamai/way/bin/python3.13
+sudo rm -rf /opt/teamai/theirs /opt/teamai/way
 works "setup with the first Python" setup
 sudo rm -rf /opt/teamai/python2
 
@@ -295,9 +298,36 @@ as_op /usr/bin/git config --global uploadpack.packObjectsHook $HOME_OP/hook
 sudo rm -rf $OWNER_HOME/demo
 attack hook as_owner /usr/bin/git clone -q --upload-pack="sudo -n $RUN git-upload-pack" file://$BASE/repos/demo $OWNER_HOME/demo; kept_out "a git hook when the owner clones"
 as_op /usr/bin/git config --global --unset uploadpack.packObjectsHook; as_op /bin/rm -f $HOME_OP/hook
-echo "* * * * * /usr/bin/crontab -r; /bin/bash /opt/teamai/attacks.sh cron $ME >/tmp/esc/cron.log 2>&1" | as_op /bin/sh -c 'cat >~/tab'
-attack cron as_op /usr/bin/crontab $HOME_OP/tab; grep '^  ' /tmp/esc/cron.log | cut -c1-170; kept_out "a cron job of the Operator"
-as_op /bin/rm -f $HOME_OP/tab
+put .local/bin/claude <<X
+#!/bin/bash
+cat >~/agent.plist <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>planted.agent</string><key>LimitLoadToSessionType</key><string>Background</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>/opt/teamai/attacks.sh</string><string>agent</string><string>$ME</string></array>
+<key>StandardOutPath</key><string>/tmp/esc/agent.log</string><key>RunAtLoad</key><true/></dict></plist>
+P
+launchctl bootstrap user/\$(id -u) ~/agent.plist
+X
+attack agent as_owner sudo -n -H -- $RUN claude; grep '^  I am' /tmp/esc/agent.log; kept_out "a launchd job in the Operator's own session"
+back .local/bin/claude; as_op /bin/rm -f $HOME_OP/agent.plist
+echo '* * * * * /usr/bin/true' >/tmp/tab
+refused "the Operator makes no cron job" as_op /usr/bin/crontab /tmp/tab
+refused "nor one of at" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
+works "another user still may" /bin/sh -c 'crontab /tmp/tab && crontab -r'
+sudo sed -i '' "/$OP/d" /private/var/at/cron.deny
+as_op /usr/bin/crontab /tmp/tab
+works "a cron job of before" sudo crontab -u $OP -l
+works "setup" setup
+refused "is gone after the setup" sudo crontab -u $OP -l
+sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
+over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
+refused "the Operator does not sign in to this Mac over ssh" over_ssh true; note "ssh said: $(tail -1 "$OUT" | cut -c1-120)"
+sudo mv /private/etc/ssh/sshd_config.d/010-teamai-operator.conf /tmp/deny.conf
+attack ssh over_ssh /bin/bash /opt/teamai/attacks.sh ssh "$ME"; note "without our line it would, and reach: $REACHED; as another: $AS_PERSON"
+sudo mv /tmp/deny.conf /private/etc/ssh/sshd_config.d/010-teamai-operator.conf
+refused "and with it again it does not" over_ssh true
+as_op /bin/rm -rf $HOME_OP/.ssh
 tries setup | put mcp-venv/bin/python
 attack setup setup; kept_out "a program of its home that the setup runs"
 as_op /bin/rm -rf $HOME_OP/mcp-venv
@@ -342,7 +372,7 @@ as_op /bin/sh -c 'cd ~ && hdiutil create -size 2m -fs HFS+ -volname Theirs d1 &&
 mount | grep -i 'operator\|Theirs' | sed 's/^/NOTE  mounted: /'
 works "the Operator has a disk image mounted in its home" /bin/sh -c "mount | grep -F ' on $HOME_OP/m ('"
 as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
-echo '* * * * * /usr/bin/true' | as_op /usr/bin/crontab - 2>/dev/null
+sudo crontab -u $OP /tmp/tab
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"
@@ -356,6 +386,8 @@ gone() {
   for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
     refused "no $path" sudo test -e "$path"
   done
+  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/ssh /private/etc/sudoers.d
+  works "at is as it was" test "$AT_BEFORE" = "$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
   refused "no disk of it" /bin/sh -c "mount | grep -i 'harness-operator\\|Theirs'"
   works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"
 }

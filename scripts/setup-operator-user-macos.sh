@@ -38,6 +38,9 @@ REPOS=$BASE/repos
 CX_LIB=$BASE/codex
 BIN=$BASE/bin
 RUN=$BIN/run-as-operator
+CRON_DENY=/private/var/at/cron.deny
+AT_DENY=/private/var/at/at.deny
+SSHD_DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf
 SUDOERS=/private/etc/sudoers.d/harness-operator
 RECORD=/private/var/db/teamai-operator.record
 OWNER="${SUDO_USER:-}"
@@ -260,7 +263,7 @@ root_only() {
 
 check_folders() {
   local dir
-  for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d; do root_only "$dir"; done
+  for dir in /private /private/var /private/var/db /private/var/at /private/etc /private/etc/sudoers.d /private/etc/ssh /private/etc/ssh/sshd_config.d; do root_only "$dir"; done
   for dir in "$LIB" "$BASE" "$BIN"; do
     if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi
   done
@@ -312,6 +315,34 @@ free_id() {
   while [[ "$used" == *" $id "* ]]; do id=$((id + 1)); done
   if [ "$id" -ge 500 ]; then fail "no free id between 350 and 499"; fi
   echo "$id"
+}
+
+# --- the other ways to start something as the Operator
+# A job of cron or at, and a login over ssh with a key that the Operator puts in its own home, do not pass the
+# launcher: they are in the system's session, from where a program can take pictures of the screen. The lists name
+# only our user, so for everybody else nothing changes.
+close_other_starts() {
+  local list
+  crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
+  for list in "$CRON_DENY" "$AT_DENY"; do
+    if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
+    if [ -e "$list" ] && grep -F -x "$OP_USER" "$list" >/dev/null; then continue; fi
+    if [ -s "$list" ] && [ -n "$(tail -c 1 "$list")" ]; then echo >>"$list"; fi # its last line has no end
+    echo "$OP_USER" >>"$list"
+    chown root:wheel "$list"
+  done
+  printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
+}
+
+open_other_starts() { # nothing is left of ours; an empty at.deny stays, for without it only root may use at
+  local list rest
+  for list in "$CRON_DENY" "$AT_DENY"; do
+    if [ -L "$list" ] || [ ! -f "$list" ]; then continue; fi
+    rest="$(grep -v -F -x "$OP_USER" "$list" || true)"
+    if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
+  done
+  if [ ! -s "$CRON_DENY" ]; then rm -f "$CRON_DENY"; fi
+  rm -f "$SSHD_DENY"
 }
 
 # --- the given Python
@@ -486,6 +517,7 @@ uninstall() {
       fail "macOS did not let this program delete $OP_USER from its $kind. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
     fi
   done
+  open_other_starts
   rm -rf "$BASE"/.codex.* "$BASE"/.teamai-gone.* "$LIB"/.teamai-gone.*
   if [ "$MADE_BASE" -eq 1 ]; then rmdir "$BASE" 2>/dev/null || true; fi
   if [ "$MADE_LIB" -eq 1 ]; then rmdir "$LIB" 2>/dev/null || true; fi
@@ -573,6 +605,14 @@ if [ "$(launchctl asuser "$OP_ID" launchctl manageruid 2>/dev/null)" != "$OP_ID"
   fail "macOS does not open a session of its own for $OP_USER, so its programs could act as $OWNER: not set up"
 fi
 if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
+
+close_other_starts
+if ! (as_operator /usr/bin/crontab -l </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
+  fail "macOS still lets $OP_USER make jobs for cron, which would run outside its session: is it in /private/var/at/cron.allow?"
+fi
+if ! grep -E '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' /private/etc/ssh/sshd_config >/dev/null; then
+  echo "note: /etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d. If Remote Login is on, add this line to it: DenyUsers $OP_USER"
+fi
 
 #    Its private home: 700, or 750 with --owner-reads-home, when the owner, in its group, reads the transcripts
 #    there. Its logins are files its tools keep at 600. A run without the flag closes the home again.
