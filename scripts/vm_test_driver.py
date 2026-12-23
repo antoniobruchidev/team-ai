@@ -9,6 +9,7 @@ In a run's folder: <name>.terminal.txt (all that a terminal showed), questions.t
 what led to it, and the answer), checks.txt, and facts.txt (what the checks looked at)."""
 import argparse
 import codecs
+import hashlib
 import json
 import os
 import pty
@@ -32,6 +33,7 @@ SETTLE_S = 5.0  # a line that only may be a question is one when nothing follows
 SIGN_IN = "http://127.0.0.1:7440/"
 HOME = "/home/tester"
 OPERATOR = "harness-operator"
+WORK = "/var/lib/harness/operator"  # where it keeps its notes; the files are shared with the person
 OLD, NEWER, BROKEN = "0.4.0", "0.4.1", "0.4.2"  # as scripts/vm-test.sh makes them
 GONE = -999  # the code of a program whose computer lost its power
 
@@ -79,6 +81,7 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
     pid, terminal = pty.fork()
     if pid == 0:
         try:
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)  # ignored under nohup, and that is inherited
             os.execvp(command[0], command)
         finally:
             os._exit(127)
@@ -278,7 +281,7 @@ systemd-run -q --on-active=1 systemctl reboot""")
         the machine. With `hold`, the installer and what it started stand still from then on."""
         watcher = subprocess.Popen([*self._ssh, "-o", "BatchMode=yes", "root@127.0.0.1", "python3 -"], text=True,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        watcher.stdin.write(WATCH.replace("CONDITION", condition).replace("HOLD", str(hold)))
+        watcher.stdin.write((LOOK + WATCH).replace("CONDITION", condition).replace("HOLD", str(hold)))
         watcher.stdin.close()
 
         def seen(_: str) -> bool:
@@ -337,12 +340,13 @@ RULES""")
 
 
 # Runs in the machine. The names are for the conditions.
-WATCH = """\
+LOOK = """\
 import json, os, time
 from pathlib import Path
 
 ROOT = Path("/opt/teamai")
 DATA = Path("/home/tester/.local/share/teamai")
+BACKUPS = Path("/home/tester/.local/share/teamai-backups")
 
 def processes():
     for folder in Path("/proc").glob("[0-9]*"):
@@ -363,6 +367,14 @@ def phase():
 def listed(file, name):
     return any(line.startswith(name + ":") for line in open("/etc/" + file))
 
+def names_in(*pattern):
+    # How many there are, in the first folder that fits.
+    try:
+        return len(os.listdir(next(iter(Path("/").glob("/".join(pattern).lstrip("/"))))))
+    except (OSError, StopIteration):
+        return 0
+"""
+WATCH = """
 end = time.monotonic() + 1800
 while not (CONDITION):
     if time.monotonic() > end:
@@ -372,8 +384,21 @@ if HOLD:
     for session in Path("/sys/fs/cgroup/user.slice").glob("user-*.slice/session-*.scope"):
         if session.parent.name != "user-0.slice":
             (session / "cgroup.freeze").write_text("1")
+            for _ in range(5000):
+                if "frozen 1" in (session / "cgroup.events").read_text():
+                    break
+                time.sleep(0.001)
+    os.sync()  # so that this state is the one that the machine finds again, and not one from seconds before
 print("seen, with the phase", phase() or "(none)", "and in /opt/teamai", *sorted(os.listdir(ROOT)) if ROOT.exists() else "")
 """
+
+
+def is_so(m: Machine, condition: str, when: str) -> bool:
+    """Whether the state that a power cut was meant to leave is there after the start. If it is not, the rest
+    would test something else."""
+    shown = m.root(f"python3 - <<'PY'\n{LOOK}\nprint(bool({condition}))\nPY", check=False)
+    return m.check(f"the machine is in the state that the cut was meant to leave, {when}", shown == "True", "" if shown == "True"
+                   else f"{condition}: {shown}")
 
 
 # --- scenarios ---
@@ -455,9 +480,11 @@ WITH_CLAUDE = [*YES_TO_SUDO, ALLOW,
                Answer(r"Which one do you want to connect\?[\s\S]*Choose \[\d+\]: ?$", "claude", limit=1),
                Answer(r"May the super-operator read[^\n]*\[Y/n\] ?$", "", limit=1),
                Answer(r"Will you use TeamAI from a phone\? \[y/N\] ?$", "n", limit=1)]
-UPGRADE = [Answer(r"Upgrade it to [\d.]+\? \[y/N\] ?$", "y", limit=1), *YES_TO_SUDO, ALLOW]
+GO_BACK = Answer(r"Go back to TeamAI [\d.]+\? \[y/N\] ?$", "y", limit=1)
+UPGRADE = [Answer(r"Upgrade it to [\d.]+\? \[y/N\] ?$", "y", limit=1), GO_BACK, *YES_TO_SUDO, ALLOW]
 KEEP = [Answer(r"Remove TeamAI from this computer\? \[y/N\] ?$", "y", limit=1),
         Answer(r"type delete\. To keep it, press Enter: ?$", "", limit=1), ALLOW]
+FINISH = [Answer(r"Finish the uninstall\? \[y/N\] ?$", "y", limit=1), *KEEP]
 DELETE = [KEEP[0], Answer(KEEP[1].question, "delete", limit=1), ALLOW]
 
 
@@ -476,6 +503,8 @@ def install(m: Machine) -> None:
     look_at_files(m)
     look_at_apparmor(m)
     look_for_secrets(m, done.text)
+    m.check("the install ends at the example, on this computer's own address", bool(re.search(
+        r"http://127\.0\.0\.1:7440/login\?token=\S+&workflow=example-loop\s", done.text)))
 
     look_at_restart(m, m.reboot(BOOT_PROBE))
     time.sleep(5)
@@ -561,7 +590,7 @@ runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS HOME=/home/tester XDG_RUNTI
             " | ".join(shown.split("\n")[-4:]))
 
 
-def look_at_files(m: Machine) -> None:
+def look_at_files(m: Machine, when: str = "after the install") -> None:
     home = "/home/tester"
     wanted = {  # path: owner and mode
         "/opt/teamai": "tester:root 755", "/opt/teamai/app": "tester:tester 755",
@@ -573,13 +602,13 @@ def look_at_files(m: Machine) -> None:
     found = dict(line.split(" ", 1) for line in shown.split("\n") if " " in line)
     wrong = [f"{path} is {found.get(path, 'missing')}, not {mode}" for path, mode in wanted.items()
              if found.get(path) != mode]
-    m.check("owners and modes", not wrong, "; ".join(wrong))
+    m.check(f"owners and modes {when}", not wrong, "; ".join(wrong))
     foreign = m.root("find /opt/teamai ! -user tester -print -quit; "
                      "find /opt/teamai ! -type l \\( -perm /002 -o -perm /020 ! -group tester \\) -print -quit")
-    m.check("the program is tester's, and only tester can write it", not foreign, foreign)
+    m.check(f"the program is tester's, and only tester can write it, {when}", not foreign, foreign)
     secrets_open = m.root(f"find {home}/.config/harness -type f -perm /077")
-    m.check("every token file is closed", not secrets_open, secrets_open)
-    m.fact("owners and modes", m.root(
+    m.check(f"every token file is closed {when}", not secrets_open, secrets_open)
+    m.fact(f"owners and modes {when}", m.root(
         f"stat -c '%A %U:%G %n' {home} {home}/.config {home}/.local {home}/.local/share /opt/teamai /opt/teamai/app "
         f"/opt/teamai/app/workflows /opt/teamai/app/backend/.venv {home}/.config/systemd/user/teamai.service; "
         f"find {home}/.config/harness {home}/.local/share/teamai {home}/.local/state/teamai -printf '%M %u:%g %p\\n'",
@@ -608,8 +637,9 @@ def look_for_secrets(m: Machine, shown: str) -> None:
     link = re.search(r"https?://(?:localhost|127\.0\.0\.1):7440/\S+", shown)
     m.check("the install ends with a sign-in link", bool(link))
     if link:
-        code = m.root(f"curl -s -o /dev/null -w '%{{http_code}}' {shlex.quote(link[0])}", check=False)
-        m.check("the sign-in link signs in", code in ("200", "302", "303", "307"), f"status {code}")
+        code = m.root(f"curl -s -o /dev/null -w '%{{http_code}} %{{redirect_url}}' {shlex.quote(link[0])}", check=False)
+        m.check("the sign-in link signs in", code.split(" ")[0] in ("200", "302", "303", "307"), f"status {code}")
+        m.fact("where the sign-in link leads", code)
     # One file at a time, with a line end after each: most have none of their own.
     values = set(m.root("find /home/tester/.config/harness -type f ! -name '*.json' -exec cat {} \\; -exec echo \\;",
                         check=False).split())
@@ -645,12 +675,49 @@ def be_installed(m: Machine) -> None:
         done = m.terminal("0-install", m.command, WITH_CLAUDE)
         if not m.check("TeamAI is installed, with a stand-in for Claude", done.code == 0, f"exit {done.code}"):
             raise RuntimeError(done.text[-3000:])
+        no_manual_steps(m, done.text, "in the install")
+        (m.run / "setup-command").write_text(setup_command(done.text))
     if "yes" not in m.root(f"[ ! -e {HOME}/.config/seeded ] || echo yes"):
         make_belongings(m)
     m.publish(installed_version(m))  # the same command goes on with this version, until a scenario says otherwise
 
 
+def setup_command(text: str) -> str:
+    found = re.search(r"sudo bash \S*setup-operator-user\.sh[^\n]*", text)
+    return found[0].strip() if found else ""
+
+
+def no_manual_steps(m: Machine, text: str, when: str) -> None:
+    """Those that setup-operator-user.sh prints for a person who runs it by hand."""
+    shown = re.findall(r"Add to \S*\.env|[Rr]estart the backend|(?:[Ll]og|[Ss]ign) the operator in", text)
+    m.check(f"no steps are shown that the installer does itself, {when}", not shown, "; ".join(shown))
+
+
+RUNS = {"version": 1, "name": "Has a history", "slug": "has-a-history", "nodes": [
+    {"id": "goal", "type": "goal", "position": {"x": 0, "y": 0}, "config": {"objective": "x", "criteria": [], "context": ""}},
+    {"id": "words", "type": "text", "position": {"x": 0, "y": 200}, "config": {"text": "words of the person"}},
+    {"id": "code", "type": "python_code", "position": {"x": 300, "y": 200},
+     "config": {"inputs": ["words"], "outputs": ["value"], "code": "value = inputs['words'].upper()"}}],
+    "edges": [{"id": "e1", "source": "words", "source_port": "text", "target": "code", "target_port": "words",
+               "kind": "data", "back": False}]}
+
+
+def make_history(m: Machine) -> None:
+    """A run of a workflow, to its end."""
+    m.api("POST", "workflows/import", RUNS)
+    run = m.api("POST", "workflows/has-a-history/runs", {})
+    end = time.monotonic() + 90
+    while (found := m.api("GET", f"runs/{run['id']}"))["run"]["status"] in ("pending", "queued", "running"):
+        if time.monotonic() > end:
+            break
+        time.sleep(1)
+    m.fact("the run", json.dumps(found, indent=1))
+    m.check("a run was made, with its result", found["run"]["status"] == "completed"
+            and "WORDS OF THE PERSON" in json.dumps(found), found["run"]["status"])
+
+
 def make_belongings(m: Machine) -> None:
+    make_history(m)
     m.api("POST", "workflows", {"name": "Made by the person"})
     m.api("PUT", "settings/models/models/anthropic/claude-sonnet-5-5",
           {"input_per_m": 7.77, "output_per_m": 10, "file": "shared"})
@@ -697,26 +764,33 @@ cd /opt/teamai/app && sha256sum .env config/local-models.yaml""").split("\n")
     found["prices"] = json.dumps([model["input_per_m"] for model in m.api("GET", "settings/models")["models"]
                                   if model["id"] in ("claude-sonnet-5-5", "own-model")])
     found["destinations"] = json.dumps(m.api("GET", "destinations"))
+    found["history"] = " ".join(f"{run['id']} {run['status']} {_digest(m.api('GET', 'runs/' + run['id']))}"
+                                for run in m.api("GET", "runs?limit=200"))
     return found
+
+
+def _digest(thing) -> str:
+    return hashlib.sha256(json.dumps(thing, sort_keys=True).encode()).hexdigest()
 
 
 def compare(m: Machine, what: str, before: dict[str, str], after: dict[str, str]) -> None:
     changed = [f"{name}: {'gone' if name not in after else 'new' if name not in before else 'changed'}"
                for name in sorted({*before, *after}) if before.get(name) != after.get(name)]
-    wanted = {"workflows": "made-by-the-person", "prices": "7.77"}
+    wanted = {"workflows": "made-by-the-person", "prices": "7.77", "history": " completed "}
     empty = [name for name, text in wanted.items() if text not in before[name]]
     m.check(what, not changed and not empty, f"{len(before)} things compared" + "".join(f"; {one}" for one in changed + empty))
 
 
 def operator_files(m: Machine) -> dict[str, str]:
-    """Its repos and conversations: kind, mode without setgid, owners, the target of a link, contents."""
-    shown = m.root(f"""for top in /var/lib/harness/repos /var/lib/{OPERATOR}/.claude/projects; do
+    """Its repos, conversations and work folders: kind, mode without setgid, owners, the target of a link, contents."""
+    shown = m.root(f"""for top in /var/lib/harness/repos /var/lib/{OPERATOR}/.claude/projects {WORK}; do
   find $top -mindepth 1 -printf '%p\\t%y %m %u:%g %l\\n'; echo ---; find $top -type f -exec sha256sum {{}} +; echo ---
 done""", timeout=300)
-    facts, sums, more_facts, more_sums, _ = (shown + "\n").split("---\n")
-    digests = {name: digest for digest, name in (line.split("  ", 1) for line in (sums + more_sums).splitlines())}
+    parts = (shown + "\n").split("---\n")
+    digests = {name: digest for digest, name in (line.split("  ", 1) for line in "".join(parts[1::2]).splitlines()
+                                                 if "  " in line)}
     found = {}
-    for line in (facts + more_facts).splitlines():
+    for line in "".join(parts[:-1:2]).splitlines():
         name, tab, about = line.partition("\t")
         if not tab:  # the rest of a name with a line end in it
             continue
@@ -733,8 +807,9 @@ def in_place(m: Machine, version: str, when: str) -> None:
     found = installed_version(m)
     left = m.root("ls -A /opt/teamai | grep -vx -e app || true")
     m.check(f"TeamAI {version} is in /opt/teamai/app, and nothing of an upgrade is left, {when}",
-            found == version and not set(left.split()) - {"app.next"}, f"{found}; beside it: {left or 'nothing'}")
+            found == version and not left, f"{found}; beside it: {left or 'nothing'}")
     healthy(m, when)
+    look_at_files(m, when)
 
 
 ASKED_BEFORE = r"Which one do you want to connect|super-operator read|from a phone|Run them\?"
@@ -750,6 +825,9 @@ def upgrade_fails(m: Machine) -> None:
     m.check("the upgrade says that it did not work, why, and that the old version runs", done.code == 1
             and f"The upgrade to TeamAI {BROKEN} did not work" in done.text and "this release does not start" in done.text
             and f"TeamAI {OLD} runs again" in done.text, f"exit {done.code}")
+    end = done.text[done.text.rfind(f"TeamAI {OLD} runs again"):]
+    m.check("it names the log and says to wait for a newer release, and not to run the same command again",
+            "install.log" in end and "wait for a newer release" in end and "run the same command again" not in end, end.strip())
     in_place(m, OLD, "after the upgrade that failed")
     compare(m, "everything is as before the upgrade that failed", before, belongings(m))
     compare_operator(m, "after the upgrade that failed", files)
@@ -759,11 +837,16 @@ def upgrade_fails(m: Machine) -> None:
     m.publish(OLD)
 
 
-def compare_operator(m: Machine, when: str, before: dict[str, str], wanted: int = 10) -> None:
-    after = operator_files(m)
+def compare_operator(m: Machine, when: str, before: dict[str, str], wanted: int = 10, *, archived: bool = False) -> None:
+    """From an archive, the files in the work folders come back as the person's, open to the Operator's group: those
+    folders are the person's, and what was the Operator's there belongs to a user that is gone."""
+    after = {name: about for name, about in operator_files(m).items() if "since-" not in name}
+    if archived:
+        before = {name: about.replace(f" {OPERATOR}:", " tester:", 1) if name.startswith(f"{WORK}/") else about
+                  for name, about in before.items()}
     changed = [f"{name}: {before.get(name)} -> {after.get(name)}" for name in sorted({*before, *after})
                if before.get(name) != after.get(name)]
-    m.check(f"the Operator's repos and conversations are the same {when}", not changed and len(before) >= wanted,
+    m.check(f"the Operator's repos, conversations, notes and memory are the same {when}", not changed and len(before) >= wanted,
             "; ".join([f"{len(before)} compared", *changed[:5]]))
 
 
@@ -779,6 +862,12 @@ def upgrade(m: Machine) -> None:
     m.check("the upgrade asks nothing that was answered before", not again, "; ".join(again) or
             " | ".join(one.text.split("\n")[-1][-60:] for one in done.asked))
     in_place(m, NEWER, "after the upgrade")
+    no_manual_steps(m, done.text, "in the upgrade")
+    had = (m.run / "setup-command")
+    if had.exists():
+        same = setup_command(done.text)
+        m.check("the Operator's setup runs with the same choices as in the install", bool(same)
+                and set(same.split()) == set(had.read_text().split()), same)
     m.check("the program of the old version is gone", not m.root("ls -d /opt/teamai/app.previous 2>/dev/null", check=False))
     m.check("the service and the command are the same", unit == m.root(
         f"cat {HOME}/.config/systemd/user/teamai.service /usr/local/bin/teamai"))
@@ -847,9 +936,14 @@ def everything_named_teamai(m: Machine) -> str:
   -o \\( -iname '*teamai*' -o -iname '*harness*' \\) -print -prune 2>/dev/null | sort""", check=False)
 
 
-def look_if_clean(m: Machine, when: str, kept: set[str]) -> None:
+KEPT = {f"{HOME}/{name}" for name in (".local/share/teamai", ".config/harness", ".local/share/harness", ".local/state/teamai")}
+BACKUPS = f"{HOME}/.local/share/teamai-backups"  # there once an upgrade made one
+
+
+def look_if_clean(m: Machine, when: str, kept: set[str], may: frozenset[str] | set[str] = frozenset({BACKUPS})) -> None:
     left = {name for name in everything_named_teamai(m).split("\n") if name}
-    m.check(f"only what the uninstaller names is left {when}", left <= kept, "; ".join(sorted(left)) or "nothing")
+    m.check(f"only what the uninstaller names is left {when}", left <= kept | may, "; ".join(sorted(left)) or "nothing")
+    m.check(f"what it promised is kept {when}", kept <= left, "missing: " + ("; ".join(sorted(kept - left)) or "nothing"))
     m.fact(f"left {when}", "\n".join(sorted(left)))
     shown = m.root(f"""grep -h {OPERATOR} /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/subuid /etc/subgid
 ls /etc/sudoers.d /var/spool/cron/crontabs 2>/dev/null | grep -i harness
@@ -861,15 +955,12 @@ find / -xdev \\( -nouser -o -nogroup \\) -not -path '/proc/*' -not -path '/var/l
     m.check(f"no user, group, rule, profile, process, service or ownerless file is left {when}", not shown, shown)
 
 
-KEPT = {f"{HOME}/{name}" for name in (".local/share/teamai", ".local/share/teamai-backups", ".config/harness",
-                                      ".local/share/harness", ".local/state/teamai")}
-
-
 def uninstall(m: Machine) -> None:
     """Keeping the data; then the same command again, over it."""
     be_installed(m)
     before, files = belongings(m), operator_files(m)
     work_as_operator(m)
+    fail_in_sandbox(m)
     done = m.terminal("uninstall", "teamai uninstall", KEEP)
     m.fact("the uninstall", done.text)
     m.check("the uninstall ends well", done.code == 0 and "TeamAI is removed. Your data is still here" in done.text,
@@ -877,6 +968,14 @@ def uninstall(m: Machine) -> None:
     look_if_clean(m, "after the uninstall", KEPT)
     look_at_archive(m)
     be_back(m, before, files, "after the uninstall")
+
+
+def fail_in_sandbox(m: Machine) -> None:
+    """A run of the sandbox that failed, which systemd keeps loaded: under the name that the sandbox gives them."""
+    m.root("""runuser -u tester -- env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/run/user/1000 \\
+  systemd-run --user --quiet --unit teamai-sbx-vm-test.service false; sleep 1""", check=False)
+    shown = m.root("systemctl --user -M tester@ list-units --all --no-legend --plain 'teamai-sbx*'", check=False)
+    m.check("before the uninstall, a failed run of the sandbox is loaded", "failed" in shown, shown)
 
 
 def look_at_archive(m: Machine) -> None:
@@ -896,15 +995,16 @@ def be_back(m: Machine, before: dict[str, str], files: dict[str, str], when: str
     m.check(f"the install over the kept data ends well, {when}", done.code == 0, f"exit {done.code}")
     if done.code:
         raise RuntimeError(done.text[-3000:])
-    healthy(m, f"with the kept data, {when}")
+    in_place(m, OLD, f"with the kept data, {when}")
+    no_manual_steps(m, done.text, f"in the install over the kept data, {when}")
     compare(m, f"data, tokens and settings are back, {when}", before, belongings(m))
-    compare_operator(m, f"with the new user, {when}", files)
+    compare_operator(m, f"with the new user, {when}", files, archived=True)
     look_at_work_folders(m)
     sandbox_works(m, f"with the kept data, {when}")
 
 
 def look_at_work_folders(m: Machine) -> None:
-    folder = "/var/lib/harness/operator/own"
+    folder = f"{WORK}/own"
     shown = m.root(f"stat -c '%a %U:%G %n' /var/lib/harness/operator {folder} {folder}/*; cat {folder}/*", check=False)
     tried = m.root(f"""runuser -u {OPERATOR} -- bash -c 'echo more >>{folder}/notes.md; echo new >{folder}/new && rm {folder}/new' && echo writes
 runuser -u tester -- cat {folder}/notes.md >/dev/null && echo reads
@@ -914,6 +1014,9 @@ runuser -u tester -- cat /var/lib/{OPERATOR}/.claude/.credentials.json 2>/dev/nu
     m.check("the work folders are back: the Operator writes its notes and the person reads them",
             "a note of the Operator" in shown and "from the person" in shown and tried == "writes\nreads",
             f"{shown}; {tried}".replace("\n", "; "))
+    m.check("they have the owners and modes that both need", all(f"{line}\n" in f"{shown}\n" for line in (
+        f"2770 tester:{OPERATOR} {folder}", f"660 tester:{OPERATOR} {folder}/notes.md",
+        f"640 tester:{OPERATOR} {folder}/person.md")), shown.replace("\n", "; "))
 
 
 def uninstall_all(m: Machine) -> None:
@@ -924,8 +1027,20 @@ def uninstall_all(m: Machine) -> None:
     m.fact("the uninstall of everything", done.text)
     m.check("the uninstall of everything ends well", done.code == 0 and "TeamAI and its data are removed." in done.text,
             f"exit {done.code}: {done.text.strip()[-300:]}")
-    look_if_clean(m, "after deleting everything", set())
+    look_if_clean(m, "after deleting everything", set(), set())
     m.root(f"rm -f {HOME}/.config/seeded")
+
+
+def close_in_sign_in(m: Machine, answers: list[Answer]) -> None:
+    """The person closes the terminal while Codex waits for its code to be used."""
+    done = m.terminal("operator-closed", m.command, answers, stop=m.when(
+        "running('codex login --device-auth') and not time.sleep(8)", lambda _: GONE))
+    m.fact("the install whose terminal was closed", done.text)
+    m.check("the terminal is closed while Codex waits for the sign-in", done.code == GONE, f"exit {done.code}")
+    time.sleep(10)
+    left = m.root("pgrep -af 'codex login|app[.]installer|teamai[.]sh' || true")
+    lock = m.root(f"runuser -u tester -- flock -n {HOME} echo free || echo taken")
+    m.check("nothing of it runs on, and the next installer can start", not left and lock == "free", f"{lock}; {left or 'nothing runs'}")
 
 
 def install_both(m: Machine) -> None:
@@ -933,6 +1048,7 @@ def install_both(m: Machine) -> None:
     both = [Answer(r"codex login --device-auth\nRun it\? \[y/N\] ?$", "n", limit=1),  # it needs an account
             Answer(r"What now\?[\s\S]*Choose \[\d+\]: ?$", "continue", limit=1),
             Answer(WITH_CLAUDE[3].question, "both", limit=1), *WITH_CLAUDE]
+    close_in_sign_in(m, [Answer(both[0].question, "y", limit=1), *both[1:]])
     done = m.terminal("operator-install", m.command, both)
     m.fact("the install with Claude and Codex", done.text)
     m.check("the install with Claude and Codex ends well", done.code == 0, f"exit {done.code}")
@@ -944,8 +1060,9 @@ def operator(m: Machine) -> None:
     """With the real Codex beside the stand-in, a crontab, and files of the kinds that an AI may leave."""
     m.root("command -v crontab || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cron) >/dev/null 2>&1",
            timeout=600)
-    if not installed_version(m):
-        install_both(m)
+    if installed_version(m):
+        raise RuntimeError("this scenario needs a machine without TeamAI: it installs it with the real Codex")
+    install_both(m)
     be_installed(m)
     look_at_operator(m)
     m.root(f"""cat >/srv/odd.sh <<'SCRIPT'
@@ -996,54 +1113,121 @@ id {OPERATOR}; id tester""", check=False)
 
 # --- power cuts ---
 
+def made_since(place: str) -> list[str]:
+    return [f"since-{place}-{thing}" for thing in ("workflow", "note", "ticket", "setting")]
+
+
+def make_since(m: Machine, names: list[str]) -> None:
+    """After a power cut, by a person who works on: a workflow, a note of the Operator, a ticket and a setting."""
+    workflow, note, ticket, setting = names
+    m.api("POST", "workflows", {"name": workflow})
+    m.api("PUT", f"settings/models/models/anthropic/{setting}",
+          {"input_per_m": 2, "output_per_m": 2, "file": "local", "create": True})
+    m.root(f"""runuser -u {OPERATOR} -- bash -c 'umask 007; echo {note} >{WORK}/own/{note}.md'
+runuser -u tester -- bash -c 'echo {ticket} >{HOME}/.local/share/harness/tickets/{ticket}.txt'; sync""")
+
+
+IN_USE = f"{HOME}/.local/share/teamai/workflows {HOME}/.local/share/harness/tickets /opt/teamai/app/config {WORK}"
+
+
+def look_at_since(m: Machine, names: list[str], text: str, when: str, in_use: str = IN_USE) -> None:
+    """Each is in use, or in a place that the text names."""
+    places = " ".join(shlex.quote(place) for place in re.findall(r"(?:is|are) kept in (/\S+?)\.(?=\s|$)", text))
+    found = {}
+    for name in names:
+        if m.root(f"grep -rlF {name} {in_use} 2>/dev/null | head -1", check=False):
+            found[name] = "in use"
+        elif places and (file := m.root(f"grep -rlF {name} {places} 2>/dev/null | head -1", check=False)):
+            found[name] = file
+    m.check(f"what was made since is in use, or where the text says, {when}", len(found) == len(names),
+            "; ".join(f"{name}: {found.get(name, 'NOT FOUND')}" for name in names))
+
+
+def without_since(found: dict[str, str]) -> dict[str, str]:
+    """Without what make_since made. A setting is in a file with others, which `prices` compares."""
+    found = {name: about for name, about in found.items() if "since-" not in name and name != "config/local-models.yaml"}
+    found["workflows"] = " ".join(name for name in found["workflows"].split() if not name.startswith("since-"))
+    return found
+
+
+# Where the power goes, and in which state the machine is then. The disk has it: is_so looks after the start.
+UPGRADE_CUTS = {
+    "clone": "(ROOT / 'app.next/.git').exists() and not (ROOT / 'app.next/backend/.venv').exists() and not phase()",
+    "backup": "phase() == 'backup'",
+    "copy": "phase() == 'backup' and any(5 * 10**7 < file.stat().st_size < 3 * 10**8 for file in BACKUPS.glob('*.partial/data/own/large'))",
+    "switch": "phase() == 'switch'",
+    "renames": "phase() == 'switch'",
+    "start": "phase() == 'start'",
+    "broken": "phase() == 'start'",
+    "healthy": "phase() == 'healthy'",
+    "back": "phase() == 'back'",
+}
+
+
 def cut_upgrade(m: Machine) -> None:
-    """The power goes at each phase of an upgrade."""
+    """The power goes at each phase of an upgrade, in the download before it, and while a failed one is put back."""
     be_installed(m)
-    m.publish(NEWER)
     before, files = belongings(m), operator_files(m)
     m.remember("installed")
-    for phase in ("backup", "switch", "renames", "start", "healthy"):
-        when = f"after a power cut at {phase}"
+    for place, condition in UPGRADE_CUTS.items():
+        when = f"after a power cut at {place}"
         m.go_back("installed")
-        cut = m.terminal(f"cut-{phase}", m.command, UPGRADE, stop=m.cut_power_when(
-            f"phase() == '{'switch' if phase == 'renames' else phase}'"))
-        if not m.check(f"the power goes during the upgrade, at {phase}", cut.code == GONE, f"exit {cut.code}"):
+        m.publish(BROKEN if place == "back" else NEWER)
+        cut = m.terminal(f"cut-{place}", m.command, UPGRADE, stop=m.cut_power_when(condition))
+        if not m.check(f"the power goes during the upgrade, at {place}", cut.code == GONE, f"exit {cut.code}"):
             continue
         m.switch_on()
-        if phase == "renames":  # the moment between the two is too short to hit, so its state is made by hand
+        if not is_so(m, condition, when):
+            continue
+        if place == "renames":  # the moment between the two is too short to hit, so its state is made by hand
             m.root("systemctl --user -M tester@ stop teamai; cd /opt/teamai && [ ! -e app.previous ] && mv app app.previous && sync")
             m.cut_power()
             m.switch_on()
+            is_so(m, "(ROOT / 'app.previous').exists() and not (ROOT / 'app').exists()", f"{when}, between the two")
         time.sleep(15)
         m.fact(f"what is there {when}", m.root("cat /opt/teamai/upgrade.json; ls -A /opt/teamai; "
                                                f"curl -sS -m 5 {SIGN_IN}healthz", check=False))
-        made = '"ok":true' in m.root(f"curl -sS -m 5 {SIGN_IN}healthz", check=False)
-        if made:
-            m.api("POST", "workflows", {"name": f"After the cut at {phase}"})
-        refused = m.terminal(f"cut-{phase}-uninstall", "teamai uninstall", KEEP)
+        go_on_after(m, place, when, before, files)
+
+
+def go_on_after(m: Machine, place: str, when: str, before: dict[str, str], files: dict[str, str]) -> None:
+    names = made_since(place)
+    made = '"ok":true' in m.root(f"curl -sS -m 5 {SIGN_IN}healthz", check=False)
+    if made:
+        make_since(m, names)
+    else:
+        m.note(f"      (TeamAI did not run {when}, so nothing was made)")
+    if place == "broken":  # it ran, was used, and then stopped working
+        m.check(f"TeamAI ran before it is broken by hand, {when}", made)
+        m.root("systemctl --user -M tester@ stop teamai; echo 'raise RuntimeError(\"broken by hand\")' "
+               ">>/opt/teamai/app/backend/app/main.py")
+    if place != "clone":  # there the upgrade had not begun
+        refused = m.terminal(f"cut-{place}-uninstall", "teamai uninstall", KEEP)
         m.check(f"`teamai uninstall` first asks to put the upgrade right, {when}", refused.code != 0 and not refused.asked
                 and "teamai.sh | bash" in refused.text, refused.text.strip()[-300:])
-        done = m.terminal(f"cut-{phase}-again", m.command, UPGRADE)
-        m.fact(f"the same command {when}", done.text)
-        m.check(f"the same command ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
-        in_place(m, NEWER, when)
-        after = belongings(m)
-        slug = f"after-the-cut-at-{phase}"
-        if made:
-            m.check(f"what was made since is not lost, and the text says where it is, {when}",
-                    slug in after["workflows"] or bool(place := re.search(r"is kept in (\S*/\.teamai\.teamai-\S+)\.\s", done.text))
-                    and slug in m.root(f"find {shlex.quote(place[1])} -name '*.json'"), after["workflows"])
-            after["workflows"] = " ".join(name for name in after["workflows"].split() if name != slug)
-            after = {name: value for name, value in after.items() if slug not in name}
-        else:
-            m.note(f"      (TeamAI did not run {when}, so nothing was made)")
-        compare(m, f"data, tokens and settings are the same {when}", before, after)
-        compare_operator(m, when, files)
-        if phase == "start":
-            gone = m.terminal("cut-start-uninstall-2", "teamai uninstall", KEEP)
-            m.check(f"the uninstall then ends well {when}", gone.code == 0, f"exit {gone.code}: {gone.text.strip()[-300:]}")
-            kept = {name for name in everything_named_teamai(m).split("\n") if ".teamai-20" in name}
-            look_if_clean(m, f"after that uninstall, {when}", KEPT | kept)
+    answers = [Answer(UPGRADE[0].question, "n", limit=1), *UPGRADE[1:]] if place == "back" else UPGRADE
+    done = m.terminal(f"cut-{place}-again", m.command, answers)
+    m.fact(f"the same command {when}", done.text)
+    m.check(f"the same command ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
+    asked = "\n".join(one.text for one in done.asked)
+    if place in ("start", "healthy"):
+        m.check(f"the upgrade that works is finished, and nothing goes back, {when}",
+                not re.search(r"Upgrade it to|Go back to", asked) and "Going back" not in done.text, asked[-300:])
+    if place in ("broken", "back"):
+        question = next((one.text for one in done.asked if "Go back to TeamAI" in one.text), "")
+        m.check(f"going back is a question, which first says what goes where, {when}",
+                "set aside, not deleted" in question and " goes to " in question, question[-800:])
+    in_place(m, OLD if place == "back" else NEWER, when)
+    after = belongings(m)
+    if made:
+        look_at_since(m, names, done.text, when)
+        before, after = without_since(before), without_since(after)
+    compare(m, f"data, tokens and settings are the same {when}", before, after)
+    compare_operator(m, when, files)
+    if place == "start":
+        gone = m.terminal("cut-start-uninstall-2", "teamai uninstall", KEEP)
+        m.check(f"the uninstall then ends well {when}", gone.code == 0, f"exit {gone.code}: {gone.text.strip()[-300:]}")
+        look_if_clean(m, f"after that uninstall, {when}", KEPT | {BACKUPS})
 
 
 def make_large(m: Machine) -> None:
@@ -1058,11 +1242,15 @@ def cut_uninstall(m: Machine) -> None:
     ways go on: `teamai uninstall`, and the same command as for the install."""
     make_large(m)
     before, files = belongings(m), operator_files(m)
+    packages = "'opt/teamai/{}/backend/.venv/lib/python3*/site-packages'"
+    whole = int(m.root(f"python3 - <<'PY'\n{LOOK}\nprint(names_in({packages.format('app')}))\nPY"))
     m.remember("large")
-    for place, condition in (
-            ("copy", "any(file.stat().st_size > 10**8 for file in DATA.glob('operator-archive/*.partial'))"),
-            ("program", "(ROOT / 'app.previous').exists() and not (ROOT / 'app').exists() and not time.sleep(0.1)")):
-        for way in ("uninstall", "install"):
+    for place, condition, ways in (
+            ("copy", "any(file.stat().st_size > 10**8 for file in DATA.glob('operator-archive/*.partial'))",
+             ("uninstall", "install")),
+            ("program", f"not (ROOT / 'app').exists() and 0 < names_in({packages.format('app.previous')}) < {whole * 2 // 3}",
+             ("uninstall", "install", "by-hand"))):
+        for way in ways:
             when = f"after a power cut in the {place}, going on with {way}"
             m.go_back("large")
             cut = m.terminal(f"cut-{place}-{way}", "teamai uninstall", KEEP, stop=m.cut_power_when(condition))
@@ -1071,9 +1259,13 @@ def cut_uninstall(m: Machine) -> None:
             m.switch_on()
             m.fact(f"what is there {when}", m.root(f"ls -A /opt/teamai /opt/teamai/*; ls -l /usr/local/bin/teamai "
                                                   f"{HOME}/.local/share/teamai/operator-archive; id {OPERATOR}", check=False))
+            if not is_so(m, condition, when):
+                continue
             if way == "uninstall":
-                finish_uninstall(m, f"cut-{place}", cut.text, when)
+                finish_uninstall(m, f"cut-{place}", when)
                 look_at_archive(m)
+            elif way == "by-hand":
+                finish_by_hand(m, f"cut-{place}", cut.text, when)
             be_back(m, before, files, when)
             if way == "install":
                 gone = m.terminal(f"cut-{place}-last", "teamai uninstall", KEEP)
@@ -1081,19 +1273,19 @@ def cut_uninstall(m: Machine) -> None:
                 look_if_clean(m, f"at the end, {when}", KEPT)
 
 
-def finish_uninstall(m: Machine, name: str, shown: str, when: str) -> None:
-    done = m.terminal(f"{name}-finish", "teamai uninstall", KEEP)
-    if done.code == 127 or "TeamAI does not work" in done.text:
-        # The program is gone or in part. The command itself should end well while it is still there.
-        m.check(f"the `teamai` command that is still there finishes the uninstall {when}", done.code == 127,
-                f"exit {done.code}: {done.text.strip()[-300:]}")
-        by_hand = re.search(r"finish with:\n\s*(sudo rm [^\n]+)", shown)
-        if not m.check(f"the command to finish by hand was shown {when}", bool(by_hand)):
-            return
-        done = m.terminal(f"{name}-by-hand", by_hand[1], [])
+def finish_uninstall(m: Machine, name: str, when: str) -> None:
+    done = m.terminal(f"{name}-finish", "teamai uninstall", FINISH)
     m.fact(f"finishing the uninstall {when}", done.text)
-    m.check(f"the uninstall ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
+    m.check(f"`teamai uninstall` finishes it {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
     look_if_clean(m, when, KEPT)
+
+
+def finish_by_hand(m: Machine, name: str, shown: str, when: str) -> None:
+    command = re.search(r"If that command is gone, with:\n\s*(sudo rm [^\n]+)", shown)
+    if m.check(f"the command to finish by hand was shown {when}", bool(command), shown[-300:]):
+        done = m.terminal(f"{name}-by-hand", command[1], [])
+        m.check(f"it ends well {when}", done.code == 0, f"exit {done.code}: {command[1]}")
+        look_if_clean(m, when, KEPT)
 
 
 # --- what an uninstall that was cut off leaves of the Operator (the table in the installer's task 12) ---
@@ -1103,6 +1295,8 @@ def finish_uninstall(m: Machine, name: str, shown: str, when: str) -> None:
 USER_GONE = f"not listed('passwd', '{OPERATOR}') and not listed('shadow', '{OPERATOR}')"
 GROUP_AND_HOME_GONE = (f"{USER_GONE} and not listed('group', '{OPERATOR}') and not listed('gshadow', '{OPERATOR}') "
                        f"and not Path('/var/lib/{OPERATOR}').exists()")
+FOLDERS_WHOLE = f"Path('/var/lib/{OPERATOR}').exists() and names_in('var/lib/harness/repos/large') == 301"
+FOLDERS_PARTIAL = "0 < names_in('var/lib/harness/repos/large') < 290"  # as make_large makes them
 MENU_END = Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=2)
 SETUP = [Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subscription", limit=1), *WITH_CLAUDE]
 
@@ -1112,7 +1306,7 @@ def leftovers(m: Machine) -> None:
     before, files = belongings(m), operator_files(m)
     number = m.root(f"id -u {OPERATOR}")
     m.remember("large")
-    for row, condition in (("4", USER_GONE), ("6", GROUP_AND_HOME_GONE)):
+    for row, condition in (("4", f"{USER_GONE} and {FOLDERS_WHOLE}"), ("6", f"{GROUP_AND_HOME_GONE} and {FOLDERS_PARTIAL}")):
         for way in ("uninstall", "install"):
             when = f"in row {row}, going on with {way}"
             m.go_back("large")
@@ -1123,8 +1317,10 @@ def leftovers(m: Machine) -> None:
             m.fact(f"what is there {when}", m.root(
                 f"grep {OPERATOR} /etc/passwd /etc/group; ls -A /var/lib/{OPERATOR} /var/lib/harness; "
                 "find /var/lib/harness | wc -l", check=False))
+            if not is_so(m, condition, when):
+                continue
             if way == "uninstall":
-                finish_uninstall(m, f"row-{row}", cut.text, when)
+                finish_uninstall(m, f"row-{row}", when)
                 be_back(m, before, files, when)
                 continue
             be_back(m, before, files, when)
@@ -1140,8 +1336,12 @@ def leftovers(m: Machine) -> None:
     for way in ("setup", "uninstall"):
         when = f"in row 12, going on with {way}"
         m.go_back("large")
-        m.terminal(f"row-12-{way}-cut", "teamai uninstall", KEEP, stop=m.cut_power_when(USER_GONE))
+        cut = m.terminal(f"row-12-{way}-cut", "teamai uninstall", KEEP, stop=m.cut_power_when(f"{USER_GONE} and {FOLDERS_WHOLE}"))
+        if not m.check(f"the power goes for row 12 ({way})", cut.code == GONE, f"exit {cut.code}"):
+            continue
         m.switch_on()
+        if not is_so(m, f"{USER_GONE} and {FOLDERS_WHOLE}", when):
+            continue
         later = [Answer(WITH_CLAUDE[3].question, "later", limit=1), *WITH_CLAUDE]
         done = m.terminal(f"row-12-{way}-later", m.command, later)
         m.check(f"the install with `later` ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
@@ -1230,12 +1430,14 @@ install -o guest -g guest -m 600 {HOME}/.ssh/authorized_keys /home/guest/.ssh/; 
         m.fact(name, done.text)
         m.check(f"the install stops and shows what to do ({name})", done.code == 1 and wanted in done.text,
                 done.text.strip()[-400:])
-        changed = m.root("find / -xdev -newer /root/mark -not -path '/var/log/*' -not -path '/proc/*' -not -path '/run*' "
+        # -cnewer also sees a file whose date was set back, or that only changed its owner or mode.
+        changed = m.root("find / -xdev \\( -newer /root/mark -o -cnewer /root/mark \\) -not -path '/var/log/*' -not -path '/proc/*' -not -path '/run*' "
                          "-not -path '/sys/*' -not -path '/var/lib/systemd/*' -not -path '/var/cache/*' "
-                         "-not -path '/tmp*' 2>/dev/null", check=False)
+                         "-not -path /tmp -not -path '/tmp/systemd-private*' 2>/dev/null", check=False)
         m.check(f"nothing was changed ({name})", not changed, changed.replace("\n", "; "))
 
-    nothing_changed("no-sudo-rule", "su - -c 'usermod -aG sudo guest'")
+    ubuntu = m.image.startswith("ubuntu")  # where root has no password
+    nothing_changed("no-sudo-rule", "\n  sudo usermod -aG sudo guest" if ubuntu else "su - -c 'usermod -aG sudo guest'")
     m.root("mv $(readlink -f /usr/bin/sudo) /root/sudo-put-away")
     nothing_changed("no-sudo-at-all", "su - -c 'apt-get install -y sudo && usermod -aG sudo guest'")
     m.root("install -o root -g root -m 4755 /root/sudo-put-away /usr/bin/sudo")
@@ -1319,6 +1521,9 @@ def voice(m: Machine) -> None:
         # transcribe's own questions, with what it suggests.
         Answer(r"(Device \(cpu|Preferred language|Model|Compute type)[^\n]*\]: ?$", "", limit=4), MENU_END])
     m.fact("setting voice up", done.text)
+    warned = done.text.find("half an hour")
+    m.check("before the download it says that this can take long, and that Ctrl-C is safe", 0 <= warned
+            and "Ctrl-C is safe" in done.text[warned:] and "3 GB" in done.text and warned < done.text.find("Voice works"))
     m.check("the voice step ends well", done.code == 0 and "Voice works: the test recording became text" in done.text,
             f"exit {done.code}: {done.text.strip()[-400:]}")
     settings = m.root(f"cat {HOME}/.config/transcribe/config.json; grep HARNESS_VOICE /opt/teamai/app/.env | sed 's/TOKEN=.*/TOKEN=.../'",

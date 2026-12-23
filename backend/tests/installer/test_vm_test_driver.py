@@ -2,6 +2,7 @@
 fail when what they look at is broken. The programs here are small shell scripts, in a real pseudo-terminal
 or on made-up folders; no virtual machine is started."""
 import importlib.util
+import signal
 import subprocess
 import sys
 import time
@@ -67,6 +68,17 @@ def test_a_program_that_ignores_the_hang_up_is_ended_too():
     with pytest.raises(driver.Unexpected):
         run("trap '' HUP; echo working; for i in $(seq 60); do sleep 1; done", silence_s=0.5)
     assert time.monotonic() - began < 30
+
+
+def test_a_terminal_that_closes_is_heard_also_when_the_test_itself_ignores_hang_ups(tmp_path):
+    """As under nohup. ssh would inherit that, live on, and keep the terminal in the machine open."""
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        done = run(f"trap 'echo heard >{tmp_path}/heard; exit' HUP; echo working; for i in $(seq 100); do sleep 0.1; done",
+                   stop=driver.Stop(lambda shown: "working" in shown, lambda _: driver.GONE))
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert done.code == driver.GONE and (tmp_path / "heard").exists()
 
 
 # --- the checks ---
@@ -244,16 +256,17 @@ def test_the_answer_to_a_menu_that_comes_back_can_be_another_one():
 @pytest.mark.parametrize("condition, code", [("True", 0), ("running('no-such-program-anywhere')", None), ("1/0", 1)],
                          ids=["comes", "never", "fails"])
 def test_the_program_that_waits_for_a_moment_says_whether_it_came(condition, code):
-    script = driver.WATCH.replace("CONDITION", condition).replace("HOLD", "False").replace("+ 1800", "+ 0.2")
+    script = (driver.LOOK + driver.WATCH).replace("CONDITION", condition).replace("HOLD", "False").replace("+ 1800", "+ 0.2")
     done = subprocess.run([sys.executable, "-"], input=script, capture_output=True, text=True)
     assert (done.returncode == 0 and "seen" in done.stdout) == (code == 0), done
 
 
 def test_what_a_person_has_must_all_be_there_and_the_same(machine):
-    had = {"file": "a", "workflows": "example-loop made-by-the-person", "prices": "[7.77, 1.0]"}
+    had = {"file": "a", "workflows": "example-loop made-by-the-person", "prices": "[7.77, 1.0]",
+           "history": "run-1 completed 0a"}
     driver.compare(machine, "the same", had, dict(had))
     assert not machine.wrong()
-    for after in ({**had, "file": "b"}, {name: had[name] for name in ("workflows", "prices")}, {**had, "more": "c"}):
+    for after in ({**had, "file": "b"}, {name: had[name] for name in ("workflows", "prices", "history")}, {**had, "more": "c"}):
         driver.compare(machine, "the same", had, after)
         assert "the same" in machine.wrong()
     empty = {**had, "workflows": "example-loop"}  # nothing of the person was there to compare
@@ -277,10 +290,12 @@ def test_what_an_uninstall_leaves_is_seen(machine):
     def look(names, others=""):
         answers = iter(["\n".join(names), others])
         machine.root = lambda script, **kw: next(answers)
-        driver.look_if_clean(machine, "now", {"/home/tester/.config/harness"})
+        driver.look_if_clean(machine, "now", {"/home/tester/.config/harness"}, may={"/home/tester/.local/share/teamai-backups"})
         return machine.wrong()
 
-    assert not look([]) and not look(["/home/tester/.config/harness"])
+    assert not look(["/home/tester/.config/harness"])
+    assert not look(["/home/tester/.config/harness", "/home/tester/.local/share/teamai-backups"])
+    assert "kept" in look([])  # what the uninstaller promised to keep
     assert "only what" in look(["/etc/sudoers.d/harness-operator"])
     assert "no user" in look([], "harness-operator:x:990:")
 
@@ -297,3 +312,48 @@ def test_kept_folders_have_to_be_closed_to_the_old_number(machine):
     assert "kept" in look(one, "755 root:root", "ls: cannot open directory: Permission denied")
     assert "kept" in look(one, "700 root:root", "operator repos")
     assert "kept" in look("", "", "")
+
+
+def test_a_cut_counts_only_when_its_state_outlived_the_power(machine):
+    """What was not on the disk yet is gone after a restart, and the test would then try another state."""
+    for shown, good in (("True", True), ("False", False), ("", False)):
+        machine.root = lambda script, shown=shown, **kw: shown
+        assert driver.is_so(machine, "phase() == 'start'", "after the cut") == good
+        assert bool(machine.wrong()) != good
+
+
+def test_what_was_made_since_a_cut_has_to_be_in_use_or_where_the_text_says(machine, tmp_path):
+    names = driver.made_since("start")
+    live, aside, elsewhere = (tmp_path / name for name in ("live", "aside", "elsewhere"))
+    for folder in (live, aside, elsewhere):
+        folder.mkdir()
+
+    def look(place, text):
+        for number, name in enumerate(names):
+            (place / str(number)).write_text(name)
+        driver.look_at_since(machine, names, text, "now", in_use=str(live))
+        for file in place.iterdir():
+            file.unlink()
+        return machine.wrong()
+
+    told = f"What was in /x until now is kept in {aside}. Delete it when you do not need it.\n"
+    assert not look(live, "") and not look(aside, told)
+    assert "since" in look(aside, "") and "since" in look(elsewhere, told)
+
+
+@pytest.mark.parametrize("text, good", [
+    ("The Operator is set up.", True), ("Then restart the backend.", False), ("Add to /opt/teamai/app/.env:", False)])
+def test_manual_steps_that_the_installer_does_itself_are_seen(machine, text, good):
+    driver.no_manual_steps(machine, text, "now")
+    assert (not machine.wrong()) == good
+
+
+def test_the_rights_of_the_work_folders_are_compared(machine):
+    good = ("2770 tester:harness-operator /var/lib/harness/operator/own\n660 tester:harness-operator "
+            "/var/lib/harness/operator/own/notes.md\n640 tester:harness-operator /var/lib/harness/operator/own/person.md\n"
+            "a note of the Operator\nfrom the person")
+    for shown, fine in ((good, True), (good.replace("660", "666"), False), (good.replace("2770 tester", "2770 root"), False)):
+        answers = iter([shown, "writes\nreads"])
+        machine.root = lambda script, **kw: next(answers)
+        driver.look_at_work_folders(machine)
+        assert (not machine.wrong()) == fine
