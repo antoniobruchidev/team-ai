@@ -12,16 +12,18 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Operator can be set up with Codex alone, without Claude Code.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
 
-### Security
-
-- Code in a workflow's sandbox now runs with no Linux capabilities, so a network node cannot switch off the limits that keep it off your home network.
-
 ### Fixed
 
 - Preparing a deploy server on Ubuntu 26.04 no longer adds a second sandbox rule beside the one Ubuntu ships.
 - TeamAI runs on Python 3.11 again, so also on Debian 12.
 - Code nodes with network work on Debian 12, and TeamAI notices when names cannot be looked up in the sandbox.
 - When the sandbox cannot start because your account has no D-Bus, as on Debian's cloud images, TeamAI says what to install.
+
+## [0.3.1] - 2026-12-22
+
+### Security
+
+- Code in a workflow's sandbox now runs with no Linux capabilities. Before, on some systems (seen on Debian 13 and Ubuntu 24.04), code in a node with internet access could switch off the limits that keep it off your home network. Update if you run workflows with code you did not write yourself. A package holds its own copy of the sandbox, so also build and deploy again the packages you made with an earlier version.
 
 ## [0.3.0] - 2026-12-20
 
@@ -221,7 +223,8 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/antoniobruchidev/team-ai/releases/tag/v0.1.0
