@@ -43,6 +43,7 @@ COMMAND = f"curl -fsSL https://127.0.0.1:{PORT}/teamai.sh | bash"
 TOOLS, TOOLS_AWAY = "/Library/Developer/CommandLineTools", "/Library/Developer/away-CommandLineTools"
 OPEN_GIT = Answer(r"Open it\? \[y/N\] ?$", "y", limit=1)
 failed: list[str] = []
+BEGAN = time.monotonic()
 
 
 def check(what: str, good: bool, found: object = "") -> bool:
@@ -57,7 +58,8 @@ def note(text: str) -> None:
 
 
 def run(command: str, **options) -> subprocess.CompletedProcess:
-    return subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, **options)
+    return subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, errors="replace",
+                          **{"timeout": 180, **options})
 
 
 def out(command: str) -> str:
@@ -163,14 +165,14 @@ def give_git_back() -> None:
 
 def terminal(name: str, command: str, answers: list[Answer], stop: Stop | None = None) -> Finished:
     """What a person sees who types the command in the Terminal app: a login zsh with nothing set beforehand."""
-    print(f"----- {name}: {command}", flush=True)
+    print(f"----- {round(time.monotonic() - BEGAN)} s, {name}: {command}", flush=True)
     keep = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR") if key in os.environ}
     environment = {**keep, "SHELL": "/bin/zsh", "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "TERM_PROGRAM": "Apple_Terminal",
                    "CURL_CA_BUNDLE": str(WORK / "all.pem")}
     whole = ["/usr/bin/env", "-i", *(f"{key}={value}" for key, value in environment.items()), "/bin/zsh", "-lic",
              f"setopt pipefail; {command}"]
     try:
-        done = use_terminal(whole, answers, WORK / f"{name}.terminal.txt", stop=stop, silence_s=900, limit_s=2400)
+        done = use_terminal(whole, answers, WORK / f"{name}.terminal.txt", stop=stop, silence_s=240, limit_s=900)
     except Unexpected as problem:
         print("\n".join(f"  {one.text.splitlines()[-1]} >>> {one.reply}" for one in problem.asked))
         check(f"{name}: every question was expected", False, problem)

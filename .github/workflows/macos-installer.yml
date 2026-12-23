@@ -2,6 +2,9 @@ name: Mac installer
 on:
   push:
     branches: [feat/macos, "feat/macos-*"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -28,6 +31,24 @@ jobs:
           name: web-pages
           path: frontend.tar.gz
           retention-days: 3
+  parts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-python
+      - name: The installer's tests, with this Mac's bash and tools
+        run: |
+          "$TEST_PYTHON" -m venv backend/.venv
+          backend/.venv/bin/pip install -q './backend[dev]'
+          scripts/test.sh -q --tb=short tests/installer/test_install_sh_mac.py tests/installer/test_mac.py \
+            tests/installer/test_state.py tests/installer/test_merge.py
   installer:
     needs: web-pages
     strategy:
@@ -35,7 +56,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,23 +65,9 @@ jobs:
         with:
           name: web-pages
           path: ${{ runner.temp }}
-      - name: A Python for the tests themselves
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
-          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
-          "$RUNNER_TEMP/uv/uv" python install -q 3.13
-          PY="$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)"
-          "$PY" -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q './backend[dev]'
-          echo "TEST_PYTHON=$PY" >> "$GITHUB_ENV"
-      - name: The installer's tests, with this Mac's bash and tools
-        run: |
-          ln -s "$RUNNER_TEMP/venv" backend/.venv
-          scripts/test.sh -q tests/installer/test_install_sh_mac.py tests/installer/test_mac.py tests/installer/test_state.py \
-            tests/installer/test_merge.py
-          rm backend/.venv
+      - uses: ./.github/actions/test-python
       - name: Install, upgrade and uninstall for real
-        if: always()
+        timeout-minutes: 60
         run: '"$TEST_PYTHON" -u scripts/macos/test-installer.py "$RUNNER_TEMP/frontend.tar.gz"'
       - uses: actions/upload-artifact@v4
         if: always()
