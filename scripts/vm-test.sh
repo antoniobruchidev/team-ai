@@ -20,8 +20,12 @@
 # The machine cannot reach this computer or its local network: QEMU runs in a network namespace of its
 # own, made by pasta, with a filter. No step here needs sudo or changes this computer.
 #
+# VM_TEST_OUTBOUND="INTERFACE ADDRESS", such as "wlan9 192.0.2.7", sends the machine's connections and the
+# image's download out through that interface of this computer, from that address of its own, when it has a
+# faster one than the default. The filter is the same.
+#
 # Everything is kept in VM_TEST_DIR (/media/storage/teamai-vm); the results of a run are in its folder
-# runs/. The machine's disk is deleted at the end. Run at most two at a time: each takes 4 GB of memory.
+# runs/. The machine's disk is deleted at the end. Each run takes 4 GB of memory.
 #
 # Needs qemu-system-x86, qemu-utils, cloud-image-utils, passt, nftables, openssl, and Node for the release.
 set -euo pipefail
@@ -31,6 +35,12 @@ VERSION=0.4.0 NEWER=0.4.1 BROKEN=0.4.2
 MEMORY_MB=4096 PROCESSORS=4 DISK=20G
 RELEASE_HOST=release.test # only the machine knows it: its own loopback
 FETCH=(curl -fsSL --proto '=https' --proto-redir '=https' --retry 3)
+OUTBOUND=() # for pasta
+if [ -n "${VM_TEST_OUTBOUND:-}" ]; then
+  read -r interface address <<<"$VM_TEST_OUTBOUND"
+  OUTBOUND=(--outbound-if4 "$interface" --outbound "$address")
+  FETCH+=(--interface "ifhost!$interface!$address")
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -227,14 +237,17 @@ start_machine() {
   qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$RUN/disk.qcow2" "$DISK"
   write_seed
   printf 'nameserver 10.77.0.1\n' >"$RUN/resolv.conf"
-  dns="$(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2; exit }' /etc/resolv.conf)"
-  [ -n "$dns" ] || die "this computer has no IPv4 name server in /etc/resolv.conf"
+  local servers=/etc/resolv.conf
+  # That often names systemd-resolved on this computer's loopback, which another interface does not lead to.
+  if [ ${#OUTBOUND[@]} -gt 0 ] && [ -r /run/systemd/resolve/resolv.conf ]; then servers=/run/systemd/resolve/resolv.conf; fi
+  dns="$(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2; exit }' "$servers")"
+  [ -n "$dns" ] || die "this computer has no IPv4 name server in $servers"
   PORT="$(free_port)"
   export RUN PORT PROCESSORS MEMORY_MB
   # Its own process group, so that cleaning up ends pasta and QEMU together and nothing else.
   setsid pasta --foreground --quiet --ipv4-only --config-net --no-map-gw --host-lo-to-ns-lo \
     --address 10.77.0.2 --netmask 24 --gateway 10.77.0.1 --dns-forward 10.77.0.1 --dns-host "$dns" \
-    --tcp-ports "127.0.0.1/$PORT" --udp-ports none --tcp-ns none --udp-ns none \
+    "${OUTBOUND[@]}" --tcp-ports "127.0.0.1/$PORT" --udp-ports none --tcp-ns none --udp-ns none \
     -- bash -c "$IN_NAMESPACE" >"$RUN/machine.log" 2>&1 </dev/null &
   MACHINE=$!
   say "Machine started: process $MACHINE, SSH on 127.0.0.1:$PORT"
