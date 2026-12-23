@@ -529,9 +529,9 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
                 *(f"--exclude={place.relative_to(_harness())}" for place in closed if place.is_relative_to(harness)),
                 *(["--directory", harness, *holds] if holds else []),
                 *(["--directory", home, *_TALKS] if talks else []))
-        if not plan.delete:
+        if not plan.delete:  # -execdir: a whole path could lead through a link that was put there after the look
             commands["own"] = ["sudo", "find", *_kept_folders(paths, plan), "-xdev", "(", "-user", USER, "-o", "-group",
-                               USER, ")", "-exec", "chown", "-h", "--", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
+                               USER, ")", "-execdir", "chown", "-h", "--", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
     if plan.operator:
         commands["rule"] = ["sudo", "rm", "-f", "--", str(_sudoers())]
         if plan.user:

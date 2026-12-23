@@ -388,7 +388,32 @@ def test_what_the_operators_group_owns_in_the_kept_folders_becomes_the_persons(r
     [find] = ran(box, "sudo find")
     for place in (ready.data, ready.config, ready.tickets, aside):
         assert f" {place} " in find
-    assert find.endswith(f"( -user {USER} -o -group {USER} ) -exec chown -h -- {os.getuid()}:{os.getgid()} {{}} +")
+    assert find.endswith(f"( -user {USER} -o -group {USER} ) -execdir chown -h -- {os.getuid()}:{os.getgid()} {{}} +")
+
+
+def test_a_link_in_the_kept_folders_gives_the_person_nothing_from_elsewhere(ready, tmp_path):
+    """Should something of the Operator still run: it changes its folder for a link between the look and the
+    chown, for which there is a stand-in. That writes down which files it would have changed."""
+    box = Computer(ready)
+    run(box)
+    [find] = [call for call in box.as_root if call[1] == "find"]
+    folder, elsewhere, shims = ready.data / "work", tmp_path / "elsewhere", tmp_path / "shims"
+    for place in (folder, elsewhere, shims):
+        place.mkdir()
+    for place in (folder, elsewhere):
+        (place / "file").write_text("")
+    (shims / "chown").write_text(f"""#!/bin/bash
+[[ "$*" != */file* ]] || [ -L "{folder}" ] || {{ mv -T "{folder}" "{folder}.away" && ln -s "{elsewhere}" "{folder}"; }}
+shift 3
+for name; do readlink -f "$name" >>"{tmp_path}/changed"; done
+""")
+    (shims / "chown").chmod(0o755)
+    mine = [str(os.getuid()) if word == USER else word for word in find[1:]]  # there is no such user here
+    subprocess.run([*mine[:mine.index("-group") - 1], *mine[mine.index("-group") + 2:]],
+                   env={"PATH": f"{shims}:/usr/bin:/bin"}, cwd="/", timeout=30)
+    changed = (tmp_path / "changed").read_text().splitlines()
+    assert f"{ready.data}/work.away/file" in changed, changed
+    assert not [name for name in changed if str(elsewhere) in name]
 
 
 @pytest.mark.parametrize("values, stays", [
