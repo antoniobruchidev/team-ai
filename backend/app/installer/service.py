@@ -478,9 +478,12 @@ def _request(request: urllib.request.Request, timeout: float) -> Any:
 # --- the teamai command ---
 
 def command_text(paths: Paths) -> str:
+    """When an uninstall was cut off while it deleted the program, this runs what that left to finish it."""
+    rest = paths.root / "finish-uninstall"
     repair = f"TeamAI does not work. To repair it, run: {COMMAND}"
     return f"""\
 #!/bin/sh
+if [ ! -e {paths.app} ] && [ ! -e {paths.journal} ] && [ -f {rest} ]; then exec /bin/sh {rest} "$@"; fi
 cd {paths.app}/backend && .venv/bin/python -c 'import app.installer.cli' ||
   {{ echo '{repair}' >&2; exit 1; }}
 exec .venv/bin/python -m app.installer "$@"

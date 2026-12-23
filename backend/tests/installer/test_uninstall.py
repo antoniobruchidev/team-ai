@@ -552,7 +552,7 @@ def test_a_stop_at_any_point_can_be_finished(ready, tmp_path, moments):  # noqa:
     for name in ("home", "opt", "system", "teamai"):
         (shutil.copytree if (tmp_path / name).is_dir() else shutil.copy)(
             tmp_path / name, kept / name, **({"symlinks": True} if (tmp_path / name).is_dir() else {}))
-    number, by_hand = 0, 0
+    number, by_hand, by_command = 0, 0, 0
     while True:
         for name in ("home", "opt", "system"):
             shutil.rmtree(tmp_path / name, ignore_errors=True)
@@ -572,11 +572,20 @@ def test_a_stop_at_any_point_can_be_finished(ready, tmp_path, moments):  # noqa:
             assert run(again) == 0, again.shown
             assert_removed(ready)
         else:  # everything but the program is gone already
-            by_hand += 1
-            assert f"sudo rm -rf -- {ready.root} {ready.command}" in box.shown
             assert not ready.app.exists()  # so the installer's first stage installs anew
             assert not lib(ready, "harness").exists() and State.load(ready).agents == []
             assert State.load(ready).to_restore == [archive.name for archive in archives(ready)]
+            if ready.command.exists():
+                by_command += 1
+                before = {name: tree(tmp_path / name) for name in ("home", "system")}
+                done, _ = type_command(ready, tmp_path, "uninstall", answer="y\n")
+                assert done.returncode == 0, done.stdout + done.stderr
+                assert {name: tree(tmp_path / name) for name in before} == before
+                assert str(archives(ready)[0].parent) in done.stdout and str(ready.data) in done.stdout
+                assert_removed(ready)
+            elif ready.root.exists():
+                by_hand += 1
+                assert f"sudo rm -rf -- {ready.root} {ready.command}" in box.shown
         merged = {}
         for archive in archives(ready):
             merged |= contents(archive)
@@ -585,7 +594,138 @@ def test_a_stop_at_any_point_can_be_finished(ready, tmp_path, moments):  # noqa:
         assert (ready.data / "settings-archive") in saved
         assert archives(ready, "*.partial") == []
         number += 1
-    assert number > 30 and by_hand
+    assert number > 30 and by_hand and by_command
+
+
+# --- the program is gone in part, and the command `teamai` is still there ---
+
+def type_command(paths, tmp_path, *words, answer="", sudo="exec \"$@\""):
+    """Runs the real command file with a stand-in for sudo, which writes down what it gets."""
+    tools, log = tmp_path / "tools", tmp_path / "sudo.log"
+    write(tools / "sudo", f'#!/bin/sh\necho "$*" >>{log}\n{sudo}\n', 0o755)
+    log.unlink(missing_ok=True)
+    done = subprocess.run(["sh", paths.command, *words], input=answer, capture_output=True, text=True, timeout=30,
+                          cwd=tmp_path, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+    return done, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.fixture
+def half(ready, monkeypatch):
+    """The power went while the program was deleted."""
+    def cut(answers=ALL):
+        real = upgrade.delete
+
+        def delete(path):
+            if path == ready.previous and path.exists():
+                shutil.rmtree(path / "backend")
+                (path / "config").chmod(0o500)
+                raise PowerCut
+            real(path)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(upgrade, "delete", delete)
+            box = Computer(ready, answers)
+            with pytest.raises(PowerCut):
+                run(box)
+        return box
+    yield cut
+    if (closed := ready.previous / "config").exists():  # so that the tests' folder can go
+        closed.chmod(0o700)
+
+
+def test_the_command_finishes_after_a_cut_in_the_program(ready, half, tmp_path):
+    box = half()
+    assert ready.previous.exists() and "finish it with: teamai uninstall" in box.shown
+    done, asked = type_command(ready, tmp_path, "uninstall", answer="y\n")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert_removed(ready)
+    assert asked == [f"rm -f -- {ready.command}", f"rmdir -- {ready.root}"]
+    question = done.stdout.index("[y/N]")
+    assert all(f"sudo {command}\n" in done.stdout[:question] for command in asked)
+    end = done.stdout[question:]
+    assert "TeamAI is removed" in end and str(ready.data) in end and service.COMMAND in end
+    assert "The Operator's files are in the tar files" in end
+    assert (ready.data / "runs.db").exists() and (ready.config / "owner_token").exists()
+
+
+@pytest.mark.parametrize("answer", ["\n", "n\n", ""])
+def test_a_no_to_finishing_changes_nothing(ready, half, tmp_path, answer):
+    half()
+    before = {name: tree(tmp_path / name) for name in ("home", "opt", "system")}
+    done, asked = type_command(ready, tmp_path, "uninstall", answer=answer)
+    assert done.returncode == 1 and asked == [] and "Nothing was changed" in done.stdout
+    assert {name: tree(tmp_path / name) for name in before} == before
+
+
+def test_other_commands_then_say_what_to_do(ready, half, tmp_path):
+    half()
+    done, asked = type_command(ready, tmp_path, "status", answer="y\n")
+    assert done.returncode == 1 and asked == [] and ready.previous.exists()
+    assert "teamai uninstall" in done.stderr and service.COMMAND in done.stderr
+
+
+def test_finishing_after_delete_takes_the_rest_of_the_data(ready, half, tmp_path):
+    half(["y", "delete", "y"])
+    assert ready.config.exists() and not ready.data.exists()
+    done, _ = type_command(ready, tmp_path, "uninstall", answer="y\n")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert_removed(ready)
+    assert not ready.config.exists() and not ready.log.parent.exists()
+    question = done.stdout.index("[y/N]")
+    assert f"{ready.config} {ready.log.parent}" in done.stdout[:question]
+    assert "TeamAI and its data are removed" in done.stdout[question:]
+
+
+def test_finishing_that_fails_can_be_repeated(ready, half, tmp_path):
+    half()
+    done, _ = type_command(ready, tmp_path, "uninstall", answer="y\n", sudo="exit 1")
+    assert done.returncode == 1 and "not completely removed" in done.stdout + done.stderr
+    done, _ = type_command(ready, tmp_path, "uninstall", answer="y\n")
+    assert done.returncode == 0
+    assert_removed(ready)
+
+
+@pytest.mark.parametrize("there", ["app", "upgrade.json"])
+def test_a_teamai_that_is_there_again_is_never_finished_off(ready, half, tmp_path, there):
+    """It was installed again, or that is being replaced, and what the uninstall wrote is still there."""
+    half()
+    (ready.app if there == "app" else ready.journal).mkdir()
+    before = tree(ready.root)
+    done, asked = type_command(ready, tmp_path, "uninstall", answer="y\n")
+    assert done.returncode == 1 and asked == [] and tree(ready.root) == before
+    script = ready.root / uninstall.REST
+    done = subprocess.run(["sh", script, "uninstall"], input="y\n", capture_output=True, text=True)
+    assert done.returncode == 1 and tree(ready.root) == before
+
+
+def test_an_install_forgets_an_uninstall_that_was_cut_off_in_the_program(ready, half):
+    half()
+    upgrade.delete(ready.previous)
+    come_back(ready)
+    assert (ready.root / uninstall.REST).exists()
+    assert run(Computer(ready, ()), "install") == 0
+    assert not (ready.root / uninstall.REST).exists()
+
+
+def test_finishing_leaves_other_things_and_says_a_true_command(ready, half, tmp_path):
+    write(ready.root / "mine/notes", "mine")
+    box = half()
+    [line] = [line for line in box.shown.splitlines() if "sudo rm -rf -- " in line and str(ready.previous) in line]
+    assert f" {ready.root} " not in f"{line} "
+    done, asked = type_command(ready, tmp_path, "uninstall", answer="y\n")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [p.name for p in ready.root.iterdir()] == ["mine"] and not ready.command.exists()
+    assert str(ready.root / "mine") in done.stdout and len(asked) == 1
+
+
+def test_a_removed_user_and_group_are_on_the_disk_before_the_folders_go(ready):
+    """userdel and groupdel do not wait for that, and a cut then leaves half of a user."""
+    box = Computer(ready)
+    assert run(box) == 0
+    calls = [call for call in box.calls if call.startswith(("sudo userdel", "sudo groupdel", "sudo rm -rf", "sync"))]
+    flush = f"sync -f {etc(ready, '')}".rstrip("/")
+    place = calls.index(f"sudo userdel {USER}")
+    assert calls[place:place + 5] == [f"sudo userdel {USER}", flush, f"sudo groupdel {USER}", flush, calls[place + 4]]
+    assert calls[place + 4].startswith("sudo rm -rf")
 
 
 def test_a_name_on_record_is_not_used_again(ready, monkeypatch):

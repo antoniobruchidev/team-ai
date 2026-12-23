@@ -467,7 +467,7 @@ def test_the_command_is_shown_and_installed_with_one_sudo_call(paths):
     assert system.calls == [f"sudo install -D -o root -g root -m 755 {source} {paths.command}"]
     assert service.command_text(paths) in system.output.getvalue()
     assert not source.exists()
-    assert len(service.command_text(paths).splitlines()) == 4
+    assert len(service.command_text(paths).splitlines()) == 5
 
 
 @pytest.mark.parametrize("works", [True, False])

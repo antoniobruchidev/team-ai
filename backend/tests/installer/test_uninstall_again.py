@@ -1,5 +1,6 @@
 """Installing again after an uninstall, above all one that was cut off, and uninstalling after that. Nothing that is
 left of the Operator may be deleted then, whatever the record says. The computer is the one of test_uninstall.py."""
+import io
 import itertools
 import os
 import shutil
@@ -380,7 +381,12 @@ def test_what_the_uninstall_says_in_every_state(ready, row):
     listed, end = box.shown.split("Remove TeamAI from")[0], box.shown.split("TeamAI is removed. ")[1]
     goes, asks = listed.split("\n\n")[0], box.shown.split("Your data stays.")[1].split("type delete. ")[0]
     # `delete` takes the copies along
-    assert ("without a copy" in asks) == (user == "there" or archived == "good" or result == "aside")
+    without = user == "there" or archived == "good" or result == "aside"
+    assert ("without a copy" in asks) == without
+    # Nothing on this computer says whether what the last uninstall copied is anywhere else.
+    only = user == "absent" and to_restore
+    assert ("which may be the only ones" in listed) == only
+    assert ("which may be the only copy" in asks) == (only and not without)
     assert (f"the Operator's user, {USER}, with its group" in goes) == ("are first copied" in goes) == (user == "there")
     assert (f"the Operator's group, {USER}" in goes) == (user == "absent" and group != "none")
     assert ("Removing the Operator's user." in box.shown) == (user == "there")
@@ -390,9 +396,11 @@ def test_what_the_uninstall_says_in_every_state(ready, row):
     assert (" user" in parts) == (user == "there")
     assert ("move its folders aside" in reasons) == (result == "aside")
     current = user == "there" or archived == "good"  # in a tar file that this run made, or could rely on
-    assert ("The Operator's files are in the tar files" in end) == current
+    assert ("The Operator's files are in the tar files" in end) == (user == "there")
+    assert ("This run did not make that copy" in end) == (user == "absent" and archived == "good")
     assert ("The Operator's current files are in" in end) == (result == "aside")
-    assert ("Earlier copies of the Operator's files" in end) == (to_restore and not current and result != "aside")
+    earlier = to_restore and not current and result != "aside"
+    assert ("Earlier copies of the Operator's files" in end) == earlier == ("They may be the only ones" in end)
     if result == "aside":
         asides = [str(folder.parent) for folder in kept(ready)]
         first = end.index("The Operator's current files are in")
@@ -401,6 +409,30 @@ def test_what_the_uninstall_says_in_every_state(ready, row):
         assert "sudo rm" not in end and "teamai uninstall" not in end
         assert ("may not be readable" in end[first:]) == to_restore and "tar files" not in end[:first]
     assert "kept-" not in end or result == "aside"
+
+
+def test_a_second_cut_does_not_make_an_archive_good_enough_to_delete_what_was_moved_aside(ready, setup):
+    """The archive lacks the conversations, and the folder that would show it is gone. Nothing may advise then to
+    delete the folders that have them."""
+    cut_after_the_user(ready)
+    [archive] = archives(ready)
+    talk = lib(ready, f"{USER}.kept-20260101-000000/{USER}/.claude/projects/-opt/one.jsonl")
+    write(talk, "talk")
+    talk.parents[4].chmod(0o700)
+    shutil.rmtree(lib(ready, USER))
+    held = {name: text for name, text in contents(archive).items() if not name.startswith(".c")}
+    with tarfile.open(archive, "w") as tar:
+        for name, text in held.items():
+            entry = tarfile.TarInfo(name)
+            if text is None:
+                entry.type = tarfile.DIRTYPE
+            entry.size = len(text or "")
+            tar.addfile(entry, io.BytesIO((text or "").encode()))
+    box = Computer(ready, allow(ready), running=False)
+    assert run(box) == 0, box.shown
+    end = box.shown.split("TeamAI is removed. ")[1]
+    assert str(talk.parents[4]) in end and "sudo rm" not in end
+    assert "They may be the current ones, so deleting them is final" in end
 
 
 @pytest.mark.parametrize("row", ["cut after userdel, Later", "damaged"], indirect=True)

@@ -10,10 +10,12 @@ only root can enter.
 
 Each part can be repeated, so a run that was cut off is finished by the next. The program deletes its
 own folder: everything is loaded before that, and the folder gets another name first, so that whatever
-is left of it is never taken for an installed TeamAI."""
+is left of it is never taken for an installed TeamAI. A small script that needs nothing of the program is
+written before; the command `teamai` runs that when the program is not there any more."""
 import json
 import os
 import re
+import shlex
 import stat
 import tarfile
 import time
@@ -23,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import phone, service, subscription, upgrade, voice, vpn
-from .state import Paths, State
+from .state import Paths, State, write_private
 from .subscription import USER
 from .system import Declined, StepFailed, System
 from .unpack import entries
@@ -38,6 +40,7 @@ _TALKS = (".claude/projects", ".codex/sessions")  # in the Operator's home
 # Codex keeps its sign-in in one place, Claude Code's may be anywhere in its folder. For tar and find.
 _LOGINS = (".codex/auth.json", ".claude/.credentials.json", ".claude/*/.credentials.json")
 MOUNTS = Path("/proc/self/mountinfo")
+REST = "finish-uninstall"  # in the program's root folder
 _UNPACK = str(Path(__file__).with_name("unpack.py"))
 _THINGS = "Operator's repos, files and conversations"
 
@@ -56,6 +59,66 @@ fi
 if [ -d "$2" ]; then chmod -R u+rX "$2"; chmod -R g+u "$2/operator"; fi 2>/dev/null
 exit 0"""
 
+# What is left to do once the program is not whole any more. `teamai` runs it (service.command_text).
+_FINISH = """\
+#!/bin/sh
+# Written by `teamai uninstall`: finishes it if it is cut off while the program is deleted.
+root=@ROOT@ command=@COMMAND@
+finish() {
+  [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; return 1; }
+  if [ "$1" != uninstall ]; then
+    echo "An uninstall of TeamAI was cut off. To finish it, run: teamai uninstall" >&2
+    echo "To install TeamAI again instead, run: @INSTALL@" >&2
+    return 1
+  fi
+  exec 9<"$HOME" && flock -n 9 || { echo "The installer is already running in another terminal." >&2; return 1; }
+  if [ -e "$root/app" ] || [ -e "$root/upgrade.json" ]; then
+    echo "TeamAI is there again, so nothing was changed. To repair it, run: @INSTALL@" >&2
+    return 1
+  fi
+  others=
+  for path in "$root"/* "$root"/.[!.]*; do
+    case ${path#"$root"/} in
+      app.previous | app.next | download | @NAME@) ;;
+      *) if [ -e "$path" ] || [ -L "$path" ]; then others="$others $path"; fi ;;
+    esac
+  done
+  echo "An uninstall of TeamAI was cut off while it deleted the program. This deletes what is left of it:"
+  echo @DELETES@
+  echo "These commands need administrator rights:"
+  echo "    sudo rm -f -- $command"
+  [ -n "$others" ] || echo "    sudo rmdir -- $root"
+  printf "Finish the uninstall? [y/N] "
+  read -r answer || echo
+  case $answer in
+    [Yy] | [Yy][Ee][Ss]) ;;
+    *) echo "Nothing was changed."; return 1 ;;
+  esac
+  for path in @OWN@; do
+    if [ -d "$path" ] && [ ! -L "$path" ]; then chmod -R u+rwX -- "$path"; fi
+    rm -rf -- "$path" || { unfinished; return 1; }
+  done
+  sudo rm -f -- "$command" || { unfinished; return 1; }
+  sync -f "${command%/*}"
+  rm -f -- "$root/@NAME@"
+  if [ -n "$others" ]; then
+    echo "This is not TeamAI's, so it was left there:$others"
+  elif ! sudo rmdir -- "$root"; then
+    echo "$root could not be removed. To remove it, run: sudo rmdir -- $root"
+    return 1
+  fi
+  printf '%s\\n' @CLOSING@
+}
+unfinished() {
+  echo "TeamAI is not completely removed. To go on, run: teamai uninstall"
+  echo "If that stops here again, run:"
+  echo @BY_HAND@
+}
+answer=
+finish "$@"
+exit
+"""
+
 
 @dataclass
 class _Plan:
@@ -69,6 +132,7 @@ class _Plan:
     # Those that hold something, with no such copy and no user to make one: where each is moved, unless `delete`.
     aside: dict[Path, Path] = field(default_factory=dict)
     kept: list[Path] = field(default_factory=list)  # what was moved aside earlier
+    tars: bool = False  # there are copies from before
     leaving: bool = False  # only the program is left to remove
     serve: bool | None = False  # None: Tailscale does not say
     command: bool = False
@@ -147,7 +211,7 @@ def uninstall(ctx: "Ctx") -> None:
         _remove(ctx, plan)
     except (StepFailed, OSError, KeyboardInterrupt) as error:
         problem = "Stopped." if isinstance(error, KeyboardInterrupt) else error
-        if paths.app.exists() and paths.command.exists():
+        if paths.command.exists() and (paths.app.exists() or plan.command and (paths.root / REST).exists()):
             again = "teamai uninstall"
         elif plan.leaving:
             again = _by_hand(paths, plan)
@@ -173,8 +237,15 @@ def _look(ctx: "Ctx") -> _Plan:
             plan.serve = None
     plan.command = (not paths.command.is_symlink() and paths.command.is_file()
                     and f"{paths.app}/backend" in paths.command.read_text(encoding="utf-8", errors="replace"))
-    plan.data = _data(paths)
+    plan.tars = _has_tars(paths)
+    only = plan.operator and not plan.user or not plan.operator and not _listed("passwd", USER)
+    plan.data = [(path, f"{what}, which may be the only ones" if only and plan.tars and path.name == ARCHIVE else what)
+                 for path, what in _data(paths)]
     return plan
+
+
+def _has_tars(paths: Paths) -> bool:
+    return bool(list((paths.data / ARCHIVE).glob("*.tar*")))
 
 
 def _look_at_folders(plan: _Plan, paths: Paths, state: State) -> None:
@@ -381,6 +452,8 @@ def _ask_to_delete(sys: System, plan: _Plan) -> bool:
     question = "Your data stays. To delete all that was listed as staying too, for good"
     if plan.user or plan.copied or plan.aside:
         question += f", and the {_THINGS} without a copy"
+    elif plan.tars:
+        question += f", with the tar files of the {_THINGS}, which may be the only copy"
     return sys.ask(f"{question}, type delete. To keep it, press Enter:") == "delete"
 
 
@@ -524,6 +597,8 @@ def _run(sys: System, plan: _Plan, name: str, problem: str) -> None:
         done = sys.run_approved(plan.commands[name], timeout=None, cwd=_ANYWHERE)
         if done.code:
             raise StepFailed(f"{problem}: {_why(done)}")
+        if name in ("user", "group"):  # they do not wait for the disk, and a cut would leave a part of the user
+            sys.run(["sync", "-f", str(_system("/etc"))], timeout=None)
 
 
 def _why(done) -> str:
@@ -548,15 +623,19 @@ def _remove(ctx: "Ctx", plan: _Plan) -> None:
     if plan.delete:
         by_hand += _delete_data(ctx, plan)
     by_hand += [f"{place} is a disk of its own. It was emptied and is still there." for place in plan.disks]
-    _remove_program(ctx, plan)
     if plan.delete:
-        _delete_last(ctx, plan, by_hand)
+        closing = ["TeamAI and its data are removed.", *by_hand]
     else:
-        sys.say("\n".join([
+        closing = [
             "TeamAI is removed. Your data is still here, with passwords, keys and tokens in it:",
             *(f"  {path}" for path, _ in _data(paths)), *by_hand, *_where_the_files_are(paths, plan),
             "To use your data again, install TeamAI with the same command as before; it asks you to sign the Operator "
-            f"in again:\n  {service.COMMAND}"]))
+            f"in again:\n  {service.COMMAND}"]
+    _remove_program(ctx, plan, closing)
+    if plan.delete:
+        _delete_last(ctx, closing)
+    else:
+        sys.say("\n".join(closing))
 
 
 def _where_the_files_are(paths: Paths, plan: _Plan) -> list[str]:
@@ -564,20 +643,24 @@ def _where_the_files_are(paths: Paths, plan: _Plan) -> list[str]:
     tars, look = paths.data / ARCHIVE, "To look into one: tar -tf <file>"
     moved = [place.parent for place in plan.aside.values()]
     earlier = [folder for folder in _kept() if folder not in moved]
-    copied = "archive" in plan.commands or plan.copied
+    copied = "archive" in plan.commands  # by this run, which has read the copy to its end
     lines = []
     if moved:
         lines.append(f"The Operator's current files are in {_and(moved)}. Only root can enter there. They may hold its "
                      "sign-ins. This is the only current copy, so deleting them is final. A later install does not put "
                      "them back by itself.")
-        if list(tars.glob("*.tar*")):
+        if _has_tars(paths):
             lines.append(f"The tar files in {tars} are older, or may not be readable. Only what an uninstall that was "
                          f"cut off had deleted before can be there and nowhere else. {look}")
     elif copied:
         lines.append(f"The Operator's files are in the tar files in {tars}. {look}")
-    elif list(tars.glob("*.tar*")):
-        lines.append(f"Earlier copies of the Operator's files are in the tar files in {tars}. They may be old, or not "
-                     f"be readable. {look}")
+    elif plan.copied:
+        lines.append(f"The Operator's files are in {plan.copied}. This run did not make that copy: an uninstall that "
+                     f"was cut off did, and deleted the files. So it may be the only one. Look into it before you "
+                     f"rely on it: tar -tf {plan.copied}")
+    elif _has_tars(paths):
+        lines.append(f"Earlier copies of the Operator's files are in the tar files in {tars}. They may be the only ones "
+                     f"left. They may also be old, or not be readable. {look}")
     if earlier:
         lines.append(f"Folders of the Operator that were moved aside before are still in {_and(earlier)}. Nothing uses "
                      "them, and only root can enter them. They may hold its sign-ins, and files that are nowhere else. "
@@ -843,40 +926,77 @@ def _delete_if_empty(folder: Path) -> None:
         pass  # it is not there, or holds something else
 
 
+def _own(paths: Paths) -> list[Path]:
+    """What the installer keeps beside the program."""
+    return [paths.previous, paths.next, paths.root / "download"]
+
+
+def _others(paths: Paths) -> list[Path]:
+    ours = {paths.app, *_own(paths), paths.root / REST}
+    return sorted({*paths.root.iterdir()} - ours) if paths.root.exists() else []
+
+
 def _by_hand(paths: Paths, plan: _Plan) -> str:
-    more = f"\n  rm -rf -- {paths.config} {paths.log.parent}" if plan.delete else ""
-    return f"sudo rm -rf -- {paths.root} {paths.command}{more}"
+    """True in every state from the moment that only the program is left."""
+    root = [*_own(paths), paths.root / REST] if _others(paths) else [paths.root]
+    places = shlex.join(map(str, [*root, *([paths.command] if plan.command else [])]))
+    return f"sudo rm -rf -- {places}" + (f"\n  rm -rf -- {_last_data(paths)}" if plan.delete else "")
 
 
-def _remove_program(ctx: "Ctx", plan: _Plan) -> None:
+def _last_data(paths: Paths) -> str:
+    return shlex.join(str(folder) for folder in (paths.config, paths.log.parent) if not problem_with(folder))
+
+
+def _finish_text(paths: Paths, plan: _Plan, closing: list[str]) -> str:
+    own = shlex.join(map(str, _own(paths))) + (f" {_last_data(paths)}" if plan.delete else "")
+    values = {"NAME": REST, "INSTALL": service.COMMAND, "OWN": own,
+              **{name: shlex.quote(value) for name, value in {
+                  "ROOT": str(paths.root), "COMMAND": str(paths.command), "DELETES": f"    rm -rf -- {own}",
+                  "BY_HAND": f"  {_by_hand(paths, plan)}", "CLOSING": "\n".join(closing)}.items()}}
+    return re.sub(r"@([A-Z_]+)@", lambda name: values[name[1]], _FINISH)
+
+
+def forget_the_rest(paths: Paths) -> None:
+    """For an install after an uninstall that was cut off: from now on there is a program again."""
+    (paths.root / REST).unlink(missing_ok=True)
+
+
+def _remove_program(ctx: "Ctx", plan: _Plan, closing: list[str]) -> None:
     """Nothing may be imported from here on."""
     sys, paths, plan.leaving = ctx.sys, ctx.paths, True
-    sys.say("Removing the program. If this is cut off and the command `teamai` is gone, finish with:\n"
-            f"  {_by_hand(paths, plan)}")
+    by_hand = f"with:\n  {_by_hand(paths, plan)}"
+    sys.say("Removing the program. If this is cut off, finish it "
+            + (f"with: teamai uninstall\nIf that command is gone, {by_hand}" if plan.command else by_hand))
     phone.delete_left_pages()
     # What it recorded is no longer there, but for the archives.
     ctx.state = State(ctx.state.path, to_restore=ctx.state.to_restore, unknown=ctx.state.unknown)
     ctx.state.save()
     os.chdir("/")
     upgrade.delete(paths.previous)
+    if paths.root.exists():
+        write_private(paths.root / REST, _finish_text(paths, plan, closing))
+        upgrade.sync_folder(paths.root)
     if paths.app.exists():
         os.rename(paths.app, paths.previous)
         upgrade.sync_folder(paths.root)
-    _run(sys, plan, "command", f"{paths.command} could not be removed")
-    for folder in (paths.previous, paths.next, paths.root / "download"):
+    for folder in _own(paths):
         upgrade.delete(folder)
-    if others := sorted(paths.root.iterdir()) if paths.root.exists() else []:
+    _run(sys, plan, "command", f"{paths.command} could not be removed")
+    if "command" in plan.commands:  # while it is there, it needs the script
+        sys.run(["sync", "-f", str(paths.command.parent)], timeout=None)
+    forget_the_rest(paths)
+    if others := _others(paths):
         sys.say("This is not TeamAI's, so it was left there: " + ", ".join(map(str, others)))
     elif paths.root.exists():
         _run(sys, plan, "root", f"{paths.root} could not be removed")
 
 
-def _delete_last(ctx: "Ctx", plan: _Plan, left: list[str]) -> None:
+def _delete_last(ctx: "Ctx", closing: list[str]) -> None:
     sys, paths = ctx.sys, ctx.paths
-    left += _delete(paths.config)
+    left = _delete(paths.config)
     paths.log.unlink(missing_ok=True)
     _delete_if_empty(paths.log.parent)
-    sys.show("\n".join(["TeamAI and its data are removed.", *left]))  # say would begin a new log
+    sys.show("\n".join([*closing, *left]))  # say would begin a new log
 
 
 # --- coming back ---
