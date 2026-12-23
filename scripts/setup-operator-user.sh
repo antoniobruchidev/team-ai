@@ -259,34 +259,40 @@ fi
 
 # 3c. Optional: Codex. The whole platform vendor dir (the native binary finds bwrap and rg beside
 #     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
-#     matches the rule path). The native binary is static: no Node needed. The copy is root's
-#     (the operator only reads and runs it), staged in a root-owned temp dir, never in a dir the
-#     operator can write, and moved into place whole (-T: never into a dir put at its path). Not in
-#     /tmp, which is often in memory: it is about 420 MB. Root enters the operator's lib dir, makes
-#     sure that no link led it elsewhere, and works on names in there only.
+#     matches the rule path). The native binary is static: no Node needed. The copy is root's: the
+#     operator only reads and runs it. The operator owns the lib dir it goes in, so it can rename
+#     anything there, or put a link in its place, at any moment. Root therefore enters the lib dir,
+#     makes a dir there that only root can enter, enters that too, and makes sure that no link led it
+#     elsewhere. From then on it works on names in its own dir only, which the operator cannot
+#     change, whatever it renames around it. Last, the finished copy gets its place with one rename:
+#     that follows no link at its new name, and is in one file system. (Not `mv`, which copies by
+#     name when a rename is not possible.)
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
   folders_of_operator "$OP_HOME/.local/lib"
-  CX_TMP="${SETUP_OPERATOR_TEST_ROOT:-}/var/tmp"
-  find "$CX_TMP" -maxdepth 1 -type d -uid "$(id -u)" -name 'teamai-codex.*' -exec rm -rf -- {} +  # of a run cut off
-  CX_STAGE="$(mktemp -d "$CX_TMP/teamai-codex.XXXXXX")"
-  trap 'rm -rf "$CX_STAGE"' EXIT
-  install -d -o root -g root -m 755 "$CX_STAGE/codex"
-  cp -a "$CX_VENDOR/." "$CX_STAGE/codex/"
-  chown -R root:root "$CX_STAGE/codex"
-  chmod -R go-w "$CX_STAGE/codex"  # cp -a copied the source's modes, the top dir's too
-  printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_STAGE/wrapper"
   (
     cd -P "$OP_HOME/.local/lib"
     [ "$(pwd -P)" = "$(readlink -f "$OP_HOME")/.local/lib" ] ||
       { echo "$OP_HOME/.local/lib leads to $(pwd -P), so Codex is not put there" >&2; exit 1; }
-    rm -rf ./codex
-    mv -T "$CX_STAGE/codex" ./codex
+    find . -maxdepth 1 -type d -uid "$(id -u)" -name '.teamai-codex.*' -exec rm -rf -- {} +  # of a run cut off
+    LIB="$(stat -c %d:%i .)"
+    NEW="$(mktemp -d ./.teamai-codex.XXXXXX)"
+    cd -P "$NEW"
+    # Root's, closed to others, and in the lib dir: the operator can neither make nor move such a dir.
+    case "$(stat -c '%u %a' .) $(stat -c %d:%i ..)" in
+      "$(id -u) "*"00 $LIB") ;;
+      *) echo "$OP_HOME/.local/lib was changed meanwhile, so Codex is not put there. Try again." >&2; exit 1 ;;
+    esac
+    trap 'rm -rf ./codex "../$NEW"' EXIT
+    install -d -o root -g root -m 755 ./codex
+    cp -a "$CX_VENDOR/." ./codex
+    chown -R root:root ./codex
+    chmod -R go-w ./codex  # cp -a copied the source's modes, the top dir's too
+    rm -rf ../codex
+    /usr/bin/python3 -I -c 'import os; os.rename("codex", "../codex")'
   )
-  copy_for_operator "$CX_STAGE/wrapper" "$OP_HOME/.local/bin/codex"
-  rm -rf "$CX_STAGE"
-  trap - EXIT
+  copy_for_operator <(printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex") "$OP_HOME/.local/bin/codex"
 fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.

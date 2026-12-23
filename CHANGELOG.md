@@ -8,7 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
-- Setting up the Operator's user again no longer follows links that the Operator put in its own home. Before, such a link could make the setup, which runs as root, change the permissions of a file elsewhere, or delete a folder named `codex` elsewhere.
+- Setting up the Operator's user again no longer follows links that the Operator put in its own home, nor one that it puts there while the setup runs. Before, such a link could make the setup, which runs as root, change the permissions of a file or folder elsewhere, put files in a folder elsewhere, or delete a folder named `codex` elsewhere.
 
 ### Added
 
