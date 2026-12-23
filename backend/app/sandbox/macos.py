@@ -63,17 +63,20 @@ print("ready", flush=True)
 sys.stdin.readline()
 """
 NETWORK_TEST = r"""
-import errno, os, socket, sys
+import base64, errno, os, socket, sys
 port = int(os.environ["HTTPS_PROXY"].rpartition(":")[2])
-s = socket.create_connection(("127.0.0.1", port), 5)
-s.sendall(b"nonsense\r\n\r\n")
-answer = s.recv(12)
+def ask(more):
+    s = socket.create_connection(("127.0.0.1", port), 5)
+    s.sendall(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\n" + more + b"\r\n")
+    return s.recv(12)
+words = os.environ["HTTPS_PROXY"].partition("//")[2].rpartition("@")[0]
+answer = ask(b"Proxy-Authorization: Basic " + base64.b64encode(words.encode()) + b"\r\n"), ask(b"")
 try:
     socket.create_connection(("192.0.2.1", 443), 3)
     direct = "open"
 except OSError as e:
     direct = "closed" if e.errno == errno.EPERM else "open"
-print("ok" if answer == b"HTTP/1.1 400" and direct == "closed" else "%r, direct %s" % (answer, direct))
+print("ok" if answer == (b"HTTP/1.1 403", b"HTTP/1.1 407") and direct == "closed" else "%r, direct %s" % (answer, direct))
 """
 
 
@@ -265,8 +268,8 @@ class MacSandbox(InterpreterFolders):
         await asyncio.to_thread(self._start_guard)
         name = f"{self.instance}{secrets.token_hex(4)}"
         run = Run(self._mark(name), limits, self.scratch_root / name,
-                  None if timeout_s is None else time.monotonic() + timeout_s + RUNTIME_SLACK_S,
-                  frozenset(inside))
+                  deadline=None if timeout_s is None else time.monotonic() + timeout_s + RUNTIME_SLACK_S,
+                  ports=frozenset(inside))
         closers = []
         ports = set(inside)
         self._ports |= ports
@@ -283,8 +286,7 @@ class MacSandbox(InterpreterFolders):
                 closers.append(proxy.close)
                 port = await proxy.start()
                 connect.append(port)
-                url = f"http://127.0.0.1:{port}"
-                values |= {k: url for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for k in (name, name.lower())}
+                values |= {k: proxy.url for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for k in (name, name.lower())}
                 values |= {"NO_PROXY": DIRECT, "no_proxy": DIRECT, "NODE_USE_ENV_PROXY": "1"}
             for port in inside:
                 hold = macnet.PortHold(port, await macnet.here())
@@ -346,6 +348,7 @@ class MacSpawned:
     """One run: its first process, and the end of everything it started once that one is gone."""
 
     def __init__(self, sandbox: MacSandbox, proc: asyncio.subprocess.Process, run: Run, closers: list, ports: set[int]):
+        run.pid = proc.pid
         self.sandbox = sandbox
         self.proc = proc
         self.run = run

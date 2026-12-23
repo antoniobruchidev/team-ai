@@ -3,6 +3,7 @@ watcher's decisions (with made-up processes), the cleanup, and what the callers 
 from __future__ import annotations
 
 import asyncio
+import base64
 import ipaddress
 import os
 import signal
@@ -48,6 +49,15 @@ def test_profile_writes_only_scratch_and_writable_mounts():
     rule = _rule(text, "(allow file-write* ")
     assert f'(param "{names["/Users/x/store"]}")' in rule and f'(param "{names["/private/tmp/t-1-a"]}")' in rule
     assert f'(param "{names["/Users/x/py"]}")' not in rule and rule.count("(subpath") == 2
+
+
+def test_profile_keeps_the_given_folders_in_their_place():
+    """A folder swapped for a link would be followed by the backend and by later runs."""
+    text, params = _profile(reads=["/r"], writes=["/w"], scratch="/s")
+    rule = _rule(text, "(deny file-write-unlink")
+    names = {v: k for k, v in params.items()}
+    assert all(f'(literal (param "{names[p]}"))' in rule for p in ("/w", "/s")) and "file-write-create" in rule
+    assert text.index(rule) > text.index("(allow file-write* ")
 
 
 def test_profile_never_puts_a_path_in_its_text():
@@ -194,7 +204,12 @@ class Upstream:
         return await asyncio.open_connection("127.0.0.1", self.server.sockets[0].getsockname()[1])
 
 
-async def _ask(names, request, *, lan=False, host_ports=(), here=None):
+def _basic(words: str) -> str:
+    return "Basic " + base64.b64encode(words.encode()).decode()
+
+
+async def _ask(names, request, *, lan=False, host_ports=(), here=None, auth=None):
+    """auth: the Proxy-Authorization lines for a password; as a client given the proxy's address by default."""
     async def resolve(host):
         return names.get(host, [host] if host[0].isdigit() or ":" in host else [])
 
@@ -209,6 +224,8 @@ async def _ask(names, request, *, lan=False, host_ports=(), here=None):
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             head, _, rest = request.partition("|")
+            given = (auth or (lambda p: [f"Proxy-Authorization: {_basic('teamai:' + p)}"]))(proxy.password)
+            head = head.removesuffix("\r\n") + "".join(f"{line}\r\n" for line in given) + "\r\n"
             writer.write(head.encode())
             answer = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
             if rest:
@@ -266,6 +283,37 @@ async def test_a_plain_request_is_judged_too_and_sent_on_for_one_answer():
 async def test_what_is_not_a_proxy_request_is_a_400(request_):
     answer, up = await _ask({}, request_)
     assert answer.startswith("HTTP/1.1 400") and up.to == []
+
+
+@pytest.mark.parametrize("auth", [
+    lambda p: [], lambda p: ["Proxy-Authorization: "], lambda p: [f"Proxy-Authorization: Bearer {p}"],
+    lambda p: [f"Proxy-Authorization: {_basic('teamai:' + p[:-1])}"], lambda p: [f"Proxy-Authorization: {_basic(p)}"],
+    lambda p: [f"Authorization: {_basic('teamai:' + p)}"],
+    lambda p: ["Proxy-Authorization: Basic x", f"Proxy-Authorization: {_basic('teamai:' + p)}"]])
+@pytest.mark.parametrize("request_", ["CONNECT example.com:443 HTTP/1.1\r\n\r\n", "GET http://example.com/ HTTP/1.1\r\n\r\n",
+                                      "CONNECT 127.0.0.1:7440 HTTP/1.1\r\n\r\n"])
+async def test_the_proxy_serves_only_who_knows_its_password(request_, auth):
+    answer, up = await _ask({"example.com": ["1.1.1.1"]}, request_, auth=auth)
+    assert answer.startswith("HTTP/1.1 407") and "Proxy-Authenticate: Basic" in answer and up.to == []
+
+
+async def test_the_password_is_new_each_time_and_goes_nowhere(caplog):
+    caplog.set_level("DEBUG")
+    seen = []
+
+    def auth(password):
+        seen.append(password)
+        return [f"proxy-authorization: basic {_basic('teamai:' + password)[6:]}"]
+
+    for target in ("http://example.com/", "http://127.0.0.1/"):
+        answer, up = await _ask({"example.com": ["1.1.1.1"]}, f"GET {target} HTTP/1.1\r\n\r\n", auth=auth)
+        told = answer + up.got.decode() + caplog.text
+        assert seen[-1] not in told and _basic("teamai:" + seen[-1])[6:] not in told and "authorization" not in told.lower()
+    assert len(set(seen)) == 2 and all(len(s) >= 32 for s in seen)
+    proxy = NetProxy(lan=False, host_ports=[], here=None)
+    port = await proxy.start()
+    assert proxy.url == f"http://teamai:{proxy.password}@127.0.0.1:{port}" and proxy.password not in repr(proxy)
+    await proxy.close()
 
 
 async def test_nothing_passes_when_the_own_addresses_are_unknown():
@@ -407,6 +455,54 @@ def test_strangers_are_asked_about_once(watch):
     asked = procs.asked
     watcher.look([a], 1.1)
     assert procs.asked == asked
+
+
+def test_a_process_number_of_a_removed_run_counts_for_the_run_that_has_it_now(watch):
+    procs, watcher, run = watch
+    a, b = run("a", {10: (0, 1, 0)}), run("b", {20: (0, 1, 0)})
+    watcher.look([a, b], 1.0)
+    procs.table[10] = ("m.b", Usage(250 * MB, 1, 0))
+    watcher.look([b], 1.05)
+    assert b.hit == "out of memory (limit 200 MB)"
+
+
+@pytest.mark.parametrize("name", ["b", "stranger"])
+def test_a_process_number_used_again_between_two_looks_is_asked_about_again(watch, name):
+    procs, watcher, run = watch
+    a, b = run("a", {10: (0, 1, 0, 111)}), run("b", {20: (0, 1, 0)})
+    watcher.look([a, b], 1.0)
+    procs.table[10] = (f"m.{name}", Usage(250 * MB, 1, 0, 222))
+    watcher.look([a, b], 1.05)
+    assert a.hit is None and (b.hit is not None) == (name == "b")
+
+
+def test_strangers_are_asked_about_again_after_a_break(watch):
+    procs, watcher, run = watch
+    a = run("a", {10: (0, 1, 0)})
+    procs.table[30] = ("other", Usage(0, 1, 0))
+    watcher.look([a], 1.0)
+    procs.table[30] = ("m.a", Usage(250 * MB, 1, 0))
+    watcher.look([a], 60.0)
+    assert a.hit == "out of memory (limit 200 MB)"
+
+
+def test_a_run_is_watched_as_soon_as_its_first_process_has_its_profile(watch):
+    """sandbox-exec is an ordinary process for a moment, and a look may fall into it."""
+    procs, watcher, run = watch
+    a, b = run("a", {}, pid=10), run("b", {20: (0, 1, 0)})
+    procs.table[10] = ("", Usage(0, 1, 0))
+    watcher.look([a, b], 1.0)
+    procs.table[10] = ("m.a", Usage(250 * MB, 1, 0))
+    watcher.look([a, b], 1.05)
+    assert a.hit == "out of memory (limit 200 MB)"
+
+
+def test_a_run_that_is_not_added_yet_is_not_taken_for_a_stranger(watch):
+    procs, watcher, run = watch
+    a, b = run("a", {10: (0, 1, 0)}), run("b", {20: (250 * MB, 1, 0)})
+    watcher.look([a], 1.0)
+    watcher.look([a, b], 1.05)
+    assert b.hit == "out of memory (limit 200 MB)"
 
 
 def test_a_failing_watch_stops_the_runs(watch):

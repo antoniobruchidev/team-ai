@@ -4,6 +4,7 @@ On a Mac the sandbox must start: a failing start check fails these tests, it nev
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import json
 import os
@@ -155,6 +156,12 @@ async def test_code_can_ask_whether_a_path_exists_and_no_more(sb, tmp_path):
     assert out == "True False False\n", err
 
 
+async def test_code_can_read_the_computers_name(sb):
+    """Told in the guide too."""
+    _, out, err = await _run(sb, "import socket; print(socket.gethostname())")
+    assert out.strip() == socket.gethostname(), err
+
+
 async def test_the_environment_is_clean(sb, monkeypatch):
     monkeypatch.setenv("SECRET_OF_THE_BACKEND", "s3cret")
     _, out, err = await _run(sb, "import os, json; print(json.dumps(dict(os.environ)))", env={"MINE": "1"})
@@ -215,6 +222,112 @@ async def test_a_writable_mount_is_written_at_the_path_inside(sb, tmp_path):
     spawned, _, err = await _run(sb, f"open({where!r} + '/made', 'w').write('x')", mounts=[mount])
     assert spawned.proc.returncode == 0, err
     assert (tmp_path / "store" / "made").read_text() == "x"
+
+
+async def test_a_given_folder_stays_in_its_place(sb, tmp_path):
+    """Code that swaps its own folder for a link would choose what the next run is given."""
+    store = tmp_path / "store"
+    store.mkdir()
+    got = await _attack(sb, f"""
+        store, home = {str(store)!r}, os.environ["HOME"]
+        libc = ctypes.CDLL(None, use_errno=True)
+        def swap(a, b):
+            if libc.renamex_np(a.encode(), b.encode(), 2): raise OSError(ctypes.get_errno(), "no")
+        os.mkdir("mine"); os.mkdir(store + "/inner")
+        os.rename(store + "/inner", store + "/other"); os.rmdir(store + "/other")  # inside it everything goes
+        for name, root in (("mount", store), ("scratch", home)):
+            tried(name + " swapped", lambda: swap(home + "/mine", root))
+            tried(name + " moved into itself", lambda: os.rename(root, root + "/x"))
+            tried(name + " moved beside", lambda: os.rename(root, root + "2"))
+            tried(name + " removed by rm", lambda: works("/bin/rm", "-rf", root))
+            tried(name + " removed", lambda: os.rmdir(root))
+        tried("mount moved to scratch", lambda: os.rename(store, home + "/moved"))
+        tried("link", lambda: os.symlink("/Users", store))
+        """, mounts=[Mount(store, "/s", writable=True)])
+    assert got == [] and store.is_dir() and not store.is_symlink()
+
+
+SWAP = """
+import os, sys, time
+at, target = sys.argv[1:]
+end = time.time() + 60
+print("swapping", flush=True)
+while time.time() < end:
+    os.rename(at, at + ".real"); os.symlink(target, at); time.sleep(0.004)
+    os.unlink(at); os.rename(at + ".real", at); time.sleep(0.004)
+"""
+PROBE = """
+import collections, json, os, sys, time
+inner, end = sys.argv[1], time.time() + float(sys.argv[2])
+got = collections.Counter()
+def through_folder():
+    fd = os.open(inner, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        f = os.open("what", os.O_RDONLY, dir_fd=fd)
+        try: return os.read(f, 99).decode()
+        finally: os.close(f)
+    finally: os.close(fd)
+def listed():
+    return "outside" if "only-outside" in os.listdir(inner) else "given"
+def written():
+    open(inner + "/written", "w").close(); return "written"
+while time.time() < end:
+    for name, call in (("read", lambda: open(inner + "/what").read()), ("folder", through_folder), ("list", listed),
+                       ("write", written), ("remove", lambda: os.unlink(inner + "/only-outside"))):
+        try: got[name + " " + str(call())] += 1
+        except OSError as e: got[type(e).__name__] += 1
+print(json.dumps(got))
+"""
+
+
+@pytest.mark.parametrize("what", ["the mount", "its parent", "a folder inside"])
+async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
+    """One run swaps a folder on the way for a link to outside, all the time, while runs with the mount start and
+    work. What it may write itself is all it can give them."""
+    top, outside = tmp_path / "top", tmp_path / "outside"
+    for root, text in ((top, "given"), (outside, "outside")):
+        inner = root / "parent" / "store" / "inner"
+        inner.mkdir(parents=True)
+        (inner / "what").write_text(text)
+    (outside / "parent/store/inner/only-outside").write_text("stays")
+    before = sorted(str(p) for p in outside.rglob("*"))
+    way = {"the mount": "parent/store", "its parent": "parent", "a folder inside": "parent/store/inner"}[what]
+    store = Mount(top / "parent" / "store", "/s", writable=True)
+    held = store if what == "a folder inside" else Mount(top, "/top", writable=True)
+
+    async def start(code, *args, mounts):
+        return await sb.spawn([PY, "-I", "-c", code, *map(str, args)], python=PY, limits=Limits(memory_mb=256),
+                              network=False, mounts=mounts, timeout_s=90)
+
+    async def answer(run):
+        out, err = await asyncio.wait_for(run.proc.communicate(), 60)
+        assert run.proc.returncode == 0, err
+        return json.loads(out)
+
+    inner = store.host / "inner"
+    early = [await start(PROBE, inner, 8, mounts=[store]) for _ in range(2)]  # both hold the same mount
+    swapper = await start(SWAP, top / way, outside / way, mounts=[held])
+    answers, refused = [], 0
+    try:
+        assert await asyncio.wait_for(swapper.proc.stdout.readline(), 30) == b"swapping\n"
+        for _ in range(25):
+            try:
+                late = await start(PROBE, inner, 0.2, mounts=[store])
+            except SandboxUnavailable:
+                refused += 1
+                continue
+            answers.append(await answer(late))
+        answers += [await answer(run) for run in early]
+        assert swapper.proc.returncode is None, await swapper.proc.stderr.read()
+    finally:
+        for run in (swapper, *early):
+            await run.kill()
+    leaks = [a for a in answers if any("outside" in k or k.startswith("remove") for k in a)]
+    assert leaks == [], (len(leaks), len(answers), refused)
+    assert sorted(str(p) for p in outside.rglob("*")) == before
+    # the swaps were really met, and the folder was really used
+    assert sum(a.get("PermissionError", 0) for a in answers[-2:]) and all(a.get("read given") for a in answers[-2:]), answers[-2:]
+    assert _left(sb) == ([], [])
 
 
 async def test_mounts_that_cannot_be_given_are_refused(sb, tmp_path):
@@ -453,11 +566,76 @@ async def test_the_proxy_gives_the_internet_and_nothing_near(sb):
             here.tcp.accept()
 
 
-async def test_curl_uses_the_proxy(sb):
-    spawned = await sb.spawn(["/usr/bin/curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "https://pypi.org/simple/six/"],
-                             python=PY, limits=Limits(), network=True, mounts=[], timeout_s=60)
-    out, err = await asyncio.wait_for(spawned.proc.communicate(), 60)
-    assert out == b"200", err
+def _node_folder() -> Path | None:
+    """A Node that knows the proxy variables (24 and later), from the CI Mac's own store."""
+    found = Path(os.environ.get("RUNNER_TOOL_CACHE") or "/none").glob("node/2[4-9].*/*/bin/node")
+    return next((p.parent.parent for p in sorted(found)), None)
+
+
+CLIENTS = {
+    "curl": ["/usr/bin/curl", "-sS", "-f", "-o", "/dev/null", "-w", "%{http_code}", "URL"],
+    "curl, telling all": ["/usr/bin/curl", "-sSv", "-f", "-o", "/dev/null", "-w", "%{http_code}", "URL"],
+    "pip": [PY, "-I", "-m", "pip", "download", "-v", "--no-deps", "--no-cache-dir", "--retries", "0", "--index-url", "URL",
+            "-d", ".", "six"],
+    "urllib": [PY, "-I", "-c", "import sys, urllib.request as u; print(u.urlopen(sys.argv[1], timeout=20).status)", "URL"],
+    "requests": [PY, "-I", "-c", "import sys, requests as r; print(r.get(sys.argv[1], timeout=20).status_code)", "URL"],
+    "httpx": [PY, "-I", "-c", "import sys, httpx as r; print(r.get(sys.argv[1], timeout=20).status_code)", "URL"],
+    "node fetch": ["NODE", "-e", "fetch(process.argv[1]).then(r => console.log(r.status))", "URL"],
+    "node https": ["NODE", "-e", "const u = process.argv[1]; require(u.split(':')[0]).get(u, r => { console.log(r.statusCode);"
+                                 " process.exit() })", "URL"],
+}
+
+
+@pytest.mark.parametrize("client", CLIENTS)
+async def test_programs_give_the_proxy_its_password_and_never_show_it(sb, client):
+    mounts, node = [], "node"
+    if client.startswith("node"):
+        folder = _node_folder()
+        if folder is None:
+            pytest.skip("no Node 24 in the tool cache")
+        mounts, node = [Mount(folder, "/node")], str(folder / "bin/node")
+    say = "import os, sys; print(os.environ['HTTPS_PROXY'], flush=True); os.execv(sys.argv[1], sys.argv[1:])"
+    for url in ("https://pypi.org/simple/", "http://example.com/", "https://10.0.0.1/", "http://10.0.0.1/"):
+        near = "10.0.0.1" in url
+        if client == "pip" and url.startswith("http://example"):
+            continue
+        argv = [{"URL": url, "NODE": node}.get(a, a) for a in CLIENTS[client]]
+        spawned = await sb.spawn([PY, "-I", "-c", say, *argv], python=PY, limits=Limits(memory_mb=1024), network=True,
+                                 mounts=mounts, timeout_s=90)
+        out, err = await asyncio.wait_for(spawned.proc.communicate(), 90)
+        first, _, out = out.decode().partition("\n")
+        told, words = out + err.decode(), first.removeprefix("http://").partition("@")[0]
+        assert len(words) > 32 and words.partition(":")[2] not in told, (url, "the password is shown")
+        if near:
+            assert spawned.proc.returncode != 0 or "403" in out, (url, told[-600:])
+        else:
+            assert spawned.proc.returncode == 0 and (client == "pip" or "200" in out), (url, told[-600:])
+        if client != "curl, telling all":  # it shows every line it sends, as its user asked
+            assert base64.b64encode(words.encode()).decode() not in told, url
+
+
+async def test_no_other_user_and_no_process_list_shows_the_password(sb):
+    spawned = await _spawn(sb, "import os, time; print(os.environ['HTTPS_PROXY'], flush=True); time.sleep(60)", network=True)
+    try:
+        url = (await asyncio.wait_for(spawned.proc.stdout.readline(), 20)).decode().strip()
+        password = url.partition("@")[0].rpartition(":")[2]
+        ways = [["/bin/ps", "-axww", "-o", "pid,args"]]
+        if os.environ.get("CI"):  # the runner may become another user
+            ways.append(["/usr/bin/sudo", "-n", "-u", "nobody", "/bin/ps", "-axwwE", "-o", "pid,command"])
+        for argv in ways:
+            shown = subprocess.run(argv, capture_output=True, text=True, errors="replace").stdout
+            assert str(spawned.proc.pid) in shown and "127.0.0.1" not in password and password not in shown, argv
+        other = await _attack(sb, f"""
+            port = {int(url.rpartition(':')[2])}
+            tried("the proxy of another run", lambda: socket.create_connection(("127.0.0.1", port), 3))
+            """, network=True)
+        assert other == []
+        status = subprocess.run(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "-x",
+                                 f"http://127.0.0.1:{url.rpartition(':')[2]}", "https://pypi.org/"],
+                                capture_output=True, text=True).stdout
+        assert status == "407"
+    finally:
+        await spawned.kill()
 
 
 async def test_host_ports_open_one_port_of_this_machine(sb):

@@ -39,5 +39,5 @@ jobs:
         timeout-minutes: 15
         run: |
           "$PROBE_PYTHON" -m venv backend/.venv
-          backend/.venv/bin/pip install -q './backend[dev]'
+          backend/.venv/bin/pip install -q './backend[dev]' requests
           scripts/test.sh -ra tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py
