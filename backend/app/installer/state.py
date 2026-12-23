@@ -64,6 +64,9 @@ class State:
     restart_needed: bool = False  # .env changed and TeamAI still runs with the old one
     setup_pending: bool = False  # the Operator's user may not have what agents and owner_reads_home say
     claude_copied: str = ""  # which of the person's Claude Code programs the Operator has a copy of
+    # The computer's Python, such as 3.12, when the Operator's user was last set up: its own environment works with
+    # no other. Empty in a record from before this was kept, and without an Operator.
+    operator_python: str = ""
     # The copy that an uninstall made of the Operator's folders, while it has not deleted them all. Only another
     # uninstall reads it, to go on: whatever else changes TeamAI empties it first.
     archived: str = ""

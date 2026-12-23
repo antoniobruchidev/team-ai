@@ -58,6 +58,7 @@ _READABLE = 'for file; do if [ -r "$file" ]; then echo "$file"; fi; done; echo c
 
 # Names in state.skipped.
 SKIPPED, SANDBOX, LOGIN_CHECK = "subscription", "codex-sandbox", "login-check"
+_UNKNOWN = "unknown"  # in state.operator_python
 _ANYWHERE = "/"  # a working folder that the Operator's user can enter; the person's home is not one
 _CHUNK = 1 << 20
 _PROGRESS = 20 << 20
@@ -294,6 +295,7 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     else:
         _run_setup(sys, script)
     state.claude_copied = copies or state.claude_copied
+    state.operator_python = python_version()
     if state.to_restore or (paths.data / "operator-archive").is_dir():  # from an earlier TeamAI here
         uninstall.restore_operator(cli.Ctx(sys, paths, state))
     state.setup_pending = False
@@ -307,6 +309,37 @@ def claude_program() -> str:
         return ""
     with open(claude, "rb") as program:
         return hashlib.file_digest(program, "sha256").hexdigest()
+
+
+def python_version() -> str:
+    """The computer's own Python, which this program's environment and the Operator's are both made with."""
+    return ".".join(platform.python_version_tuple()[:2])
+
+
+def needs_repair(state: State) -> bool:
+    """Whether the computer got another Python since the Operator's user was set up, as an upgrade of the system
+    brings. The Operator would start without its tools. When it is not known, it is set up once more. One that was
+    never set up to its end is not repaired: the step asks which subscription to connect."""
+    if not state.agents or not state.operator_python and state.setup_pending:
+        return False
+    return state.operator_python != python_version()
+
+
+def repair(ctx: "Ctx") -> bool:
+    """Sets the Operator's user up again, as it was, if it needs that. Returns whether it did. A record that
+    stays the old one brings the question back, whatever stops this."""
+    sys, state = ctx.sys, ctx.state
+    if not needs_repair(state):
+        return False
+    known = state.operator_python not in ("", _UNKNOWN)
+    sys.say((f"This computer now has Python {python_version()}. The Operator's user was set up with "
+             f"{state.operator_python}, so the Operator would start without its tools." if known else
+             "It is not known which Python the Operator's user was set up with. If this computer got a new one since, "
+             "the Operator would start without its tools.")
+            + " So that user is set up again, as it was. Its files and sign-ins stay.")
+    state.operator_python = state.operator_python or _UNKNOWN
+    operator_setup(sys, ctx.paths, state)
+    return True
 
 
 def _run_setup(sys: System, script: list[str]) -> None:

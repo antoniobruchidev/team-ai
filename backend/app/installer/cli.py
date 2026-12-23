@@ -102,6 +102,8 @@ def _install(ctx: Ctx) -> int:
             continue
         if step.name == "pairing":  # one restart for what voice and the password changed
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+        if step.name == "subscription" and subscription.repair(ctx):
+            ran.append("repair")
         if step.done(ctx):
             if not was_finished:
                 state = "Left for later" if step.name in ctx.state.skipped else "Already done"
@@ -158,16 +160,18 @@ def _finish_upgrade(ctx: Ctx) -> int:
 
 def _set_up_operator_again(ctx: Ctx, journal: upgrade.Journal) -> None:
     state = ctx.state
-    if not state.agents or subscription.SKIPPED in state.skipped:
+    repair = subscription.needs_repair(state)
+    if not state.agents or subscription.SKIPPED in state.skipped and not repair:
         return
-    if not journal.operator_setup and not state.setup_pending and not _claude_changed(state):
+    if not (journal.operator_setup or state.setup_pending or repair or _claude_changed(state)):
         return
     ctx.sys.say("The new version sets up the Operator's user again.")
     try:
         subscription.operator_setup(ctx.sys, ctx.paths, state)
         upgrade.operator_is_set_up(ctx.paths, journal)
     except (StepFailed, Declined, OSError) as error:
-        state.skipped.append(subscription.SKIPPED)
+        if subscription.SKIPPED not in state.skipped:
+            state.skipped.append(subscription.SKIPPED)
         state.save()
         ctx.sys.say(f"The new version stays, but the Operator's user was not set up for it: {error}\n"
                     "The Operator may not start until that is done. To do it, run: teamai setup")
@@ -195,6 +199,12 @@ def _setup(ctx: Ctx) -> int:
     if not steps:
         ctx.sys.say("There is nothing to set up in this version.")
         return 0
+    if "subscription" in steps:
+        try:
+            subscription.repair(ctx)
+        except (StepFailed, Declined, OSError) as error:
+            ctx.sys.say(f"The Operator's user was not set up again: {error}\nThe Operator may start without its tools "
+                        "until that is done. To do it, run `teamai setup` again.")
     put_off = ctx.state.restart_needed
     while True:
         options = [(name, SETUP[name] + (" (skipped)" if name in ctx.state.skipped else "")) for name in steps]

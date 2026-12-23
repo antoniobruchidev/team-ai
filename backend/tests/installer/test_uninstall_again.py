@@ -24,7 +24,7 @@ from .test_upgrade import PowerCut, moments  # noqa: F401 (a fixture)
 def setup(ready, monkeypatch):
     """Installs with the step of the Operator, as `teamai setup` also runs it. Its script, as the real one,
     cannot make a user whose group is there. Without this fixture the step is left out: the answer was Later."""
-    record(ready, agents=["claude"])
+    record(ready, agents=["claude"], operator_python=subscription.python_version())
 
     def script(sys, argv):
         script.runs += 1

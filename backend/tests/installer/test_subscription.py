@@ -809,3 +809,94 @@ def test_without_a_claude_of_the_persons_the_record_stays(paths):
     state.agents, state.claude_copied = ["claude"], "before"
     subscription.operator_setup(Computer(["y"]), paths, state)
     assert State.load(paths).claude_copied == "before"
+
+
+# --- a system upgrade that brought another Python ---
+
+SCRIPT = "setup-operator-user.sh"
+
+
+@pytest.fixture
+def upgraded(paths, connect, claude, monkeypatch):
+    """A finished install, whose computer then got Python 3.99. Returns the command, run in it."""
+    monkeypatch.setattr(cli, "hold_lock", lambda home: None)
+    monkeypatch.setattr(cli, "STEPS", [step for step in STEPS if step.name == "subscription"])
+    connect(Computer(["claude", "", *["y"] * 4]), finished=True)
+    monkeypatch.setattr(subscription, "python_version", lambda: "3.99")
+
+    def run(command, answers, results=None, **recorded):
+        state = State.load(paths)
+        for key, value in recorded.items():
+            setattr(state, key, value)
+        state.save()
+        system = Computer(answers, results, signed=["claude"])
+        return cli.main([command], system, paths), system
+    return run
+
+
+def test_the_setup_records_the_python(paths, connect, claude):
+    connect(Computer(["claude", "", *["y"] * 4]))
+    major, minor, _ = platform.python_version_tuple()
+    assert State.load(paths).operator_python == f"{major}.{minor}"
+
+
+def test_a_setup_that_was_refused_records_no_python(paths, claude):
+    state = State.load(paths)
+    state.agents = ["claude"]
+    with pytest.raises(Declined):
+        subscription.operator_setup(Computer([""]), paths, state)
+    assert State.load(paths).operator_python == ""
+
+
+@pytest.mark.parametrize("known", ["3.11", ""])  # "": a record from before it was kept
+def test_the_same_command_sets_the_operator_up_again_after_a_system_upgrade(paths, upgraded, known):
+    code, system = upgraded("install", ["y", "y"], operator_python=known)
+    shown = system.output.getvalue()
+    assert code == 0, shown
+    assert SCRIPT in setup_call(system) and "--owner-reads-home" in setup_call(system)  # as it was
+    assert f"    {setup_call(system)}\nRun it? [y/N]" in shown and "Python" in shown
+    assert "Which one do you want" not in shown and not any("auth login" in call for call in system.calls)
+    assert State.load(paths).operator_python == "3.99"
+    code, system = upgraded("install", ["y"])
+    assert code == 0 and not any(SCRIPT in call for call in system.calls)
+    assert "is already installed" in system.output.getvalue()
+
+
+def test_setup_does_that_too_before_its_menu(paths, upgraded):
+    code, system = upgraded("setup", ["y", ""], operator_python="3.11")
+    assert code == 0 and SCRIPT in setup_call(system)
+    assert State.load(paths).operator_python == "3.99"
+    code, system = upgraded("setup", [""])
+    assert code == 0 and system.calls == []
+
+
+@pytest.mark.parametrize("answer, code", [("", 0), ("y", 1)])
+def test_a_repair_that_is_refused_or_fails_is_not_taken_for_done(paths, upgraded, answer, code):
+    fails = {"sudo bash": Result(code, "", "")}
+    done, system = upgraded("install", [answer], fails, operator_python="3.11")
+    assert done == 1 and "already installed" not in system.output.getvalue()
+    assert cli.COMMAND in system.output.getvalue()
+    done, system = upgraded("setup", [answer, ""], fails)  # the rest of the menu can still be used
+    assert done == 0 and "teamai setup" in system.output.getvalue()
+    assert State.load(paths).operator_python == "3.11"
+    done, system = upgraded("install", ["y", "y"])
+    assert done == 0 and State.load(paths).operator_python == "3.99"
+    assert "Which one do you want" not in system.output.getvalue()
+
+
+def test_an_operator_with_one_of_two_sign_ins_is_repaired_too(paths, upgraded):
+    code, system = upgraded("install", ["y"], operator_python="3.11", skipped=["subscription"])
+    assert code == 0 and SCRIPT in setup_call(system)
+    assert State.load(paths).skipped == ["subscription"]
+
+
+@pytest.mark.parametrize("recorded", [{"agents": []}, {"operator_python": "", "setup_pending": True},
+                                      {"operator_python": "3.99"}])
+def test_nothing_is_repaired_that_was_not_there(paths, upgraded, recorded):
+    """An Operator that was never set up, or not to its end, gets the question which one to connect."""
+    state = State.load(paths)
+    for key, value in recorded.items():
+        setattr(state, key, value)
+    system = Computer([])
+    subscription.repair(Ctx(system, paths, state))
+    assert system.calls == [] and system.output.getvalue() == ""

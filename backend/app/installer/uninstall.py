@@ -709,7 +709,7 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
         if "own" in plan.commands and sys.run_approved(plan.commands["own"], timeout=None, cwd=_ANYWHERE).code:
             sys.say("Not every file in your folders could be checked. Some may still belong to "
                     f"{USER}, which goes now.")
-    state.setup_pending = True  # whoever goes on with this Operator has to set it up again
+    state.setup_pending, state.operator_python = True, ""  # whoever goes on with this Operator has to set it up again
     state.save()
     sys.say("Removing the Operator's user." if plan.user else "Removing what is left of the Operator's setup.")
     _run(sys, plan, "rule", "The Operator's sudo rule could not be removed")

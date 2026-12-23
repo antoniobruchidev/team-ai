@@ -111,6 +111,7 @@ def build(top: Path, token: str) -> Paths:
     paths.operator_files.chmod(0o2750)
     state = State.load(paths)
     state.version, state.finished, state.phone = OLD, True, "no"
+    state.operator_python = subscription.python_version()
     state.save()
     (paths.config / "owner_token").write_text(token)
     paths.unit.write_text(service.unit_text(paths))
@@ -979,6 +980,23 @@ def test_the_operator_is_set_up_again_only_when_needed(ready, setups, new, recor
     assert setups == []
     assert run("finish-upgrade", box) == 0
     assert len(setups) == expected
+
+
+@pytest.mark.parametrize("python, recorded, expected", [
+    ("3.11", {}, 1), ("", {}, 1), (None, {}, 0), ("3.11", {"skipped": ["subscription"]}, 1), ("3.11", {"agents": []}, 0)])
+def test_the_operator_is_set_up_again_for_another_python(ready, setups, python, recorded, expected):
+    """The computer got a new one since: None is the one it has. With one sign-in of two the Operator works."""
+    python = subscription.python_version() if python is None else python
+    box = healthy(ready, **{"agents": ["claude"], "operator_python": python, **recorded})
+    assert run("finish-upgrade", box) == 0
+    assert len(setups) == expected
+
+
+def test_a_failed_repair_marks_the_subscription_once(ready, setups):
+    setups.error = StepFailed("no network")
+    box = healthy(ready, agents=["claude"], operator_python="3.11", skipped=["subscription"])
+    assert run("finish-upgrade", box) == 0
+    assert State.load(ready).skipped == ["subscription"]
 
 
 @pytest.mark.parametrize("theirs, copied, agents, expected", [
