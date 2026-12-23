@@ -1078,6 +1078,68 @@ def install_both(m: Machine) -> None:
             and "sandbox does not work" not in done.text)
 
 
+def var_tmp(m: Machine) -> None:
+    """As on computers where /var/tmp is a file system of its own. Until the next restart."""
+    m.root("mount -t tmpfs -o size=1500M,mode=1777 tmpfs /var/tmp")
+    devices = m.root("stat -c %d /var/tmp /var/lib").split()
+    m.check("/var/tmp is on another file system than the Operator's home", len(set(devices)) == 2, " ".join(devices))
+
+
+CODEX = f"/var/lib/{OPERATOR}/.local/lib/codex"
+# A program of the Operator that puts a link to a private folder of root in the place of what it is given.
+SWAPS = """\
+import os, sys, time
+from pathlib import Path
+which, target = sys.argv[1:]
+os.chdir(Path.home() / ".local/lib")
+old = {one.stat().st_ino for one in Path(".").iterdir()}
+print("ready", flush=True)
+until = time.monotonic() + 120
+while time.monotonic() < until:
+    for name in os.listdir("."):
+        try:
+            if name.startswith(which) and not name.endswith(".away") and os.lstat(name).st_ino not in old:
+                os.rename(name, f"{name}.away")
+                os.symlink(target, name)
+                print("swapped", name, flush=True)
+                sys.exit()
+        except FileNotFoundError:
+            pass
+"""
+
+
+def look_at_codex(m: Machine) -> None:
+    """The copy of Codex is root's, also when the Operator changes names around it while it is made."""
+    def look(when: str) -> None:
+        wrong = m.root(f"find {CODEX} \\( -not -user root -o -not -group root -o -perm /022 -not -type l \\) | head -5; "
+                       f"stat -c %a:%F {CODEX}")
+        runs = m.root(f"runuser -u {OPERATOR} -- /var/lib/{OPERATOR}/.local/bin/codex --version", check=False)
+        left = m.root(f"ls -Ad /var/lib/{OPERATOR}/.local/lib/.teamai* /var/tmp/teamai* 2>/dev/null", check=False)
+        m.check(f"Codex is root's alone, runs for the Operator, and nothing else of its copy is left {when}",
+                wrong == "755:directory" and "codex" in runs and not left, f"{wrong}; {runs}; {left}".replace("\n", "; "))
+
+    look("after the setup")
+    m.root(f"mkdir -p /srv/again; cp -a {CODEX} /srv/again/$(uname -m)-unknown-linux-musl; install -d -m 700 /srv/private")
+    m.root(f"cat >/srv/swaps.py <<'PY'\n{SWAPS}PY")
+    setup = ("/opt/teamai/app/scripts/setup-operator-user.sh --owner tester --repo /opt/teamai/app --from-installer "
+             "--owner-reads-home --codex /srv/again/*/bin/codex 2>&1; echo exit $?")
+    for which in ("codex", ".teamai-codex."):
+        shown = m.root(f"""rm -f /srv/swaps.out; cd /; runuser -u {OPERATOR} -- env HOME=/var/lib/{OPERATOR} \\
+  python3 /srv/swaps.py {which} /srv/private >/srv/swaps.out 2>&1 &
+until grep -q ready /srv/swaps.out; do sleep 0.1; done
+{setup}
+sleep 1; cat /srv/swaps.out; stat -c 'private %a %U' /srv/private; ls -A /srv/private; pkill -f /srv/swaps.py""", check=False, timeout=600)
+        m.fact(f"the setup while the Operator changes {which}", shown)
+        m.check(f"a link that the Operator puts in the place of {which} during the setup leads root nowhere",
+                "swapped" in shown and shown.endswith("private 700 root")
+                and ("exit 0" in shown or "was changed meanwhile" in shown), shown.replace("\n", "; ")[-400:])
+        m.root(f"rm -rf {CODEX} {CODEX}.away /var/lib/{OPERATOR}/.local/lib/.teamai-codex.*")
+    shown = m.root(setup, timeout=600)
+    m.check("the setup after that ends well", shown.endswith("exit 0"), shown[-300:])
+    look("after the setups with a busy Operator")
+    m.root("rm -rf /srv/again /srv/private /srv/swaps.*")
+
+
 def operator(m: Machine) -> None:
     """With the real Codex beside the stand-in, a crontab, and files of the kinds that an AI may leave."""
     m.root("command -v crontab || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cron) >/dev/null 2>&1",
@@ -1087,6 +1149,7 @@ def operator(m: Machine) -> None:
     install_both(m)
     be_installed(m)
     look_at_operator(m)
+    look_at_codex(m)
     m.root(f"""cat >/srv/odd.sh <<'SCRIPT'
 set -e
 cd /var/lib/harness/repos/demo
@@ -1591,7 +1654,7 @@ def voice(m: Machine) -> None:
 
 
 SCENARIOS = {"install": install, "resume": resume, "upgrade-fails": upgrade_fails, "upgrade": upgrade,
-             "uninstall": uninstall, "uninstall-all": uninstall_all, "operator": operator, "cut-upgrade": cut_upgrade,
+             "uninstall": uninstall, "uninstall-all": uninstall_all, "var-tmp": var_tmp, "operator": operator, "cut-upgrade": cut_upgrade,
              "cut-uninstall": cut_uninstall, "leftovers": leftovers, "stop-apt": stop_apt, "no-sudo": no_sudo,
              "limits": limits, "voice": voice}
 
