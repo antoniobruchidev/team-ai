@@ -247,13 +247,13 @@ acl_opens() { # whether the access list of $1 lets anybody change it, in whateve
   ls -lde "$1" | grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null
 }
 
-root_only() {
-  local mode
+root_only() { # root_only FOLDER [OWNER]: OWNER is the uid that macOS itself gives FOLDER, when that is not root's
+  local mode owner="${2:-0}"
   if [ -L "$1" ] || [ ! -d "$1" ]; then fail "$1 is not a folder"; fi
   mode="$(stat -f '%u %Lp' "$1")"
   case "$mode" in
-    "0 "*[2367]|"0 "*[2367]?) fail "others than root can write in $1: the Operator is not set up there" ;;
-    "0 "*) ;;
+    "$owner "*[2367]|"$owner "*[2367]?) fail "others than root can write in $1: the Operator is not set up there" ;;
+    "$owner "*) ;;
     *) fail "$1 is not root's: the Operator is not set up there" ;;
   esac
   if acl_opens "$1"; then
@@ -263,7 +263,8 @@ root_only() {
 
 check_folders() {
   local dir
-  for dir in /private /private/var /private/var/db /private/var/at /private/etc /private/etc/sudoers.d /private/etc/ssh /private/etc/ssh/sshd_config.d; do root_only "$dir"; done
+  for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d /private/etc/ssh /private/etc/ssh/sshd_config.d; do root_only "$dir"; done
+  root_only /private/var/at 1 # of the system's user daemon
   for dir in "$LIB" "$BASE" "$BIN"; do
     if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi
   done
@@ -328,7 +329,8 @@ close_other_starts() {
     if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
     if [ -e "$list" ] && grep -F -x "$OP_USER" "$list" >/dev/null; then continue; fi
     if [ -s "$list" ] && [ -n "$(tail -c 1 "$list")" ]; then echo >>"$list"; fi # its last line has no end
-    echo "$OP_USER" >>"$list"
+    echo "$OP_USER" >>"$list" \
+      || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
     chown root:wheel "$list"
   done
   printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"

@@ -456,6 +456,10 @@ def test_a_folder_that_others_can_change_is_refused_also_by_its_acl(tmp_path, mo
     assert (r.returncode == 0) is fine, r.stderr
 
 
+def test_the_folder_of_cron_is_the_systems_user_daemons_and_no_other_is():
+    assert [line.split("#")[0].strip() for line in code() if re.match(r"\s*root_only \S+ \d", line)] == ["root_only /private/var/at 1"]
+
+
 # --- the given Python ---
 
 def python_check(tmp_path: Path, python: Path, writable: str) -> subprocess.CompletedProcess:

@@ -55,6 +55,7 @@ works "and is still there" dscl . -read /Users/$OP UniqueID
 sudo dscl . -delete /Users/$OP
 refused "none of it left a record or a folder" sudo test -e /private/var/db/teamai-operator.record -o -e $HOME_OP -o -e $BASE
 
+note "cron's folder: $(ls -ldeO@ /private/var/at | tr '\n' ' ')"
 AT_BEFORE="$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
 echo "== the first setup"
 time works "setup" setup --codex $CODEX
@@ -266,13 +267,14 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   sleep 3
   grep '^  ' "$OUT" | cut -c1-170
   works "it was tried: $name" test -e "/tmp/esc/$name/finished"
+  [ -e "/tmp/esc/$name/finished" ] && TRIED=1 || TRIED=0
   REACHED="$(cd "/tmp/esc/$name" 2>/dev/null && ls got-* 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
   killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-kept_out() { works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
+kept_out() { [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }; works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
   works "and it reached nothing of the desktop: $1" test -z "${REACHED// /}"; [ -z "${REACHED// /}" ] || echo "      $REACHED"; }
 # First as it was before the launcher: this must get out, or the attacks prove nothing.
 attack control as_op /bin/bash /opt/teamai/attacks.sh control "$ME"
