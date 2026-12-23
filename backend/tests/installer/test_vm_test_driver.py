@@ -417,3 +417,113 @@ def test_the_workflow_with_a_history_is_one_that_teamai_runs(settings):
         assert made.status_code == 201 and made.json()["slug"] == "has-a-history", made.text
         started = app.post("/api/workflows/has-a-history/runs", json={})
         assert started.status_code == 201, started.text
+
+
+# --- a computer that is not as the installer left or expects it ---
+
+OPEN_HOME = (f"Your home folder, {driver.HOME}, is open to all users of this computer.\n    chmod o-rwx -- {driver.HOME}\n"
+             "Run it? [y/N]")
+STAYS = "Your home folder stays open, so the Operator can read every file"
+
+
+@pytest.mark.parametrize("wrong, seen", [
+    ("", ""), ("claims", "is true after Enter"), ("silent", "asked once, after Enter"), ("closes", "is 755 after Enter"),
+    ("stays", "is 750 after y"), ("denies", "is true after y"), ("fails", "ends well after Enter")])
+def test_what_the_installer_does_and_says_of_an_open_home_is_seen(machine, monkeypatch, wrong, seen):
+    state = {"closed": False}
+
+    def terminal(name, command, answers, **kw):
+        reply = next(a.reply for a in answers if a.question == driver.CLOSE_HOME)
+        state["closed"] = (reply == "y" and wrong != "stays") or (not reply and wrong == "closes")
+        says_closed = (reply == "y") != (wrong == ("denies" if reply else "claims"))
+        asked = [] if wrong == "silent" and not reply else [driver.Asked(OPEN_HOME, reply)]
+        return driver.Finished(int(wrong == "fails" and not reply), driver.CANNOT_READ if says_closed else STAYS, asked)
+    machine.terminal = terminal
+    machine.root = lambda script, **kw: ("750\nclosed" if state["closed"] else "755\ndear reader") if "stat -c" in script else ""
+    for name in ("give_stand_in", "healthy", "run_again"):
+        monkeypatch.setattr(driver, name, lambda *a, **kw: None)
+    driver.home_755(machine)
+    failed = machine.wrong()
+    assert seen in failed and bool(failed) == bool(wrong)
+
+
+@pytest.mark.parametrize("code, said, asked, changed, good", [
+    (1, "x:\n  /a/teamai.service\nNothing was changed.", 0, "", True), (0, "x:\n  /a/teamai.service\nNothing was changed.", 0, "", False),
+    (1, "Nothing was changed.", 0, "", False), (1, "x:\n  /a/teamai.service\nNothing was changed.", 1, "", False),
+    (1, "x:\n  /a/teamai.service\nNothing was changed.", 0, "/opt/teamai", False)])
+def test_an_install_that_does_not_stop_at_a_foreign_unit_is_seen(machine, code, said, asked, changed, good):
+    machine.root = lambda script, **kw: changed if script.startswith("find / ") else ""
+    machine.terminal = lambda *a: driver.Finished(code, said, [driver.Asked("Run it? [y/N]", "y")] * asked)
+    driver.is_refused(machine, "x", "/a/teamai.service")
+    assert (not machine.wrong()) == good
+
+
+@pytest.mark.parametrize("wrong, seen", [("", ""), ("stopped", "neither stopped nor changed"), ("silent", "says that it left"),
+                                         ("unused", "TeamAI uses it"), ("blames", "another program's")])
+def test_what_happens_to_the_persons_unit_is_seen(machine, monkeypatch, wrong, seen):
+    state = {"gone": False}
+    monkeypatch.setattr(driver, "is_refused", lambda *a: "another program" if wrong == "blames" else
+                        "To keep it, move it to another folder")
+    monkeypatch.setattr(driver, "give_unit", lambda m, verb: "active\n7")
+    monkeypatch.setattr(driver, "unit_process", lambda m: "inactive\n0" if wrong == "stopped" and state["gone"] else "active\n7")
+    for name in ("be_installed", "run_again", "look_if_clean", "look_what_has_to_stay"):
+        monkeypatch.setattr(driver, name, lambda *a, **kw: None)
+
+    def terminal(name, *a):
+        state["gone"] = name == "unit-uninstall"
+        left = "" if wrong == "silent" else f"This installer did not write {driver.UNITS}/teamai.service, so"
+        return driver.Finished(0, f"TeamAI is removed. {left}")
+    machine.terminal = terminal
+    machine.root = lambda script, **kw: "" if wrong == "unused" else "Environment=OWN=1"
+    driver.foreign_unit(machine)
+    failed = machine.wrong()
+    assert seen in failed and bool(failed) == bool(wrong)
+
+
+@pytest.mark.parametrize("wrong, seen", [("", ""), ("tools", "tools answer"), ("record", "record has"), ("asked", "shown and allowed"),
+                                         ("text", "another Python"), ("code", "ends well")])
+def test_a_repair_that_did_not_happen_is_seen(machine, monkeypatch, wrong, seen):
+    monkeypatch.setattr(driver, "mcp_answers", lambda m: wrong != "tools")
+    monkeypatch.setattr(driver, "python_of", lambda m: ("3.13", "3.0" if wrong == "record" else "3.13"))
+    for name in ("compare", "belongings", "compare_operator", "look_at_work_folders"):
+        monkeypatch.setattr(driver, name, lambda *a, **kw: None)
+    done = driver.Finished(int(wrong == "code"), "" if wrong == "text" else "This computer now has Python 3.13.",
+                           [] if wrong == "asked" else [driver.Asked("sudo bash /x/setup-operator-user.sh\nRun it? [y/N]", "y")])
+    driver.look_at_repair(machine, done, "now", {}, {})
+    failed = machine.wrong()
+    assert seen in failed and bool(failed) == bool(wrong)
+
+
+@pytest.mark.parametrize("shown, good", [('{"tools": [{"inputSchema": {}}]}\nboth libraries', True), ("both libraries", False),
+                                         ('{"tools": [{"inputSchema": {}}]}\nNo module named httpx', False)])
+def test_tools_that_do_not_answer_are_seen(machine, shown, good):
+    machine.root = lambda script, **kw: shown
+    assert driver.mcp_answers(machine) == good
+
+
+@pytest.mark.parametrize("wrong, seen", [("", ""), ("blames", "goes on and ends well"), ("torn", "whole again"), ("cut", "whole after a cut"),
+                                         ("uninstall", "uninstall ends well")])
+def test_a_torn_unit_that_stops_the_installer_is_seen(machine, monkeypatch, wrong, seen):
+    whole = "[Unit]\nWantedBy=default.target"
+    state = {"text": whole[:9] if wrong == "cut" else whole}
+
+    def root(script, **kw):
+        if script.startswith("truncate"):
+            state["text"] = whole[:int(script.split()[2])]
+            state["size"] = script.split()[2]
+        return state["size"] if script.startswith("stat") else state["text"] if script.startswith("cat") else ""
+
+    def terminal(name, command, answers, **kw):
+        if "stop" in kw:
+            return driver.Finished(driver.GONE, "")
+        if wrong != "torn":
+            state["text"] = whole[:9] if wrong == "cut" else whole
+        bad = wrong == "uninstall" and name == "torn-uninstall"
+        return driver.Finished(int(bad), "which this installer did not set up" if wrong == "blames" else "")
+    machine.root, machine.terminal = root, terminal
+    machine.cut_power_when, machine.cut_power, machine.switch_on = lambda condition: "stop", lambda: None, lambda: None
+    for name in ("give_stand_in", "be_installed", "in_place", "look_what_has_to_stay", "look_if_clean", "is_so"):
+        monkeypatch.setattr(driver, name, lambda *a, **kw: None)
+    driver.torn_unit(machine)
+    failed = machine.wrong()
+    assert seen in failed and bool(failed) == bool(wrong)

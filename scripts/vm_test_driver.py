@@ -1577,10 +1577,7 @@ install -o guest -g guest -m 600 {HOME}/.ssh/authorized_keys /home/guest/.ssh/; 
         m.fact(name, done.text)
         m.check(f"the install stops and shows what to do ({name})", done.code == 1 and wanted in done.text,
                 done.text.strip()[-400:])
-        # -cnewer also sees a file whose date was set back, or that only changed its owner or mode.
-        changed = m.root("find / -xdev \\( -newer /root/mark -o -cnewer /root/mark \\) -not -path '/var/log/*' -not -path '/proc/*' -not -path '/run*' "
-                         "-not -path '/sys/*' -not -path '/var/lib/systemd/*' -not -path '/var/cache/*' "
-                         "-not -path /tmp -not -path '/tmp/systemd-private*' 2>/dev/null", check=False)
+        changed = changed_since_mark(m)
         m.check(f"nothing was changed ({name})", not changed, changed.replace("\n", "; "))
 
     ubuntu = m.image.startswith("ubuntu")  # where root has no password
@@ -1705,10 +1702,265 @@ def voice(m: Machine) -> None:
     m.check("the voice service answers after a restart, with nobody logged in", '"ok"' in booted, booted[-200:])
 
 
+# --- a computer that is not as the installer left or expects it ---
+
+CLOSE_HOME = r"chmod o-rwx -- \S+\nRun it\? \[y/N\] ?$"
+CANNOT_READ = "so that it cannot read the files in your home folder"
+
+
+def home_755(m: Machine) -> None:
+    """A home folder as an older system made it, open to all users: first with Enter, then with a yes."""
+    give_stand_in(m)
+    m.root(f"chmod 755 {HOME}; echo 'dear reader' >{HOME}/letter; chown tester: {HOME}/letter; chmod 644 {HOME}/letter")
+
+    def look(name: str, command: str, answers: list[Answer], reply: str, mode: str, reads: str) -> None:
+        when = f"after {reply or 'Enter'}"
+        done = m.terminal(name, command, [Answer(CLOSE_HOME, reply, limit=1), *answers])
+        m.fact(name, done.text)
+        m.check(f"it ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:] if done.code else ''}")
+        asked = [one.text for one in done.asked if re.search(CLOSE_HOME, one.text)]
+        m.check(f"it said that the home folder is open to the Operator, and asked once, {when}", len(asked) == 1
+                and f"Your home folder, {HOME}, is open to all users" in asked[0], f"asked {len(asked)} times")
+        shown = m.root(f"stat -c %a {HOME}; runuser -u {OPERATOR} -- cat {HOME}/letter 2>/dev/null || echo closed", check=False)
+        m.check(f"the home folder is {mode} {when}, and the Operator finds it {'open' if reads != 'closed' else 'closed'}",
+                shown == f"{mode}\n{reads}", shown.replace("\n", ", "))
+        claims, stays = CANNOT_READ in done.text, "Your home folder stays open, so the Operator can read" in done.text
+        m.check(f"what it says of the home folder is true {when}", (claims, stays) == (reads == "closed", reads != "closed"),
+                f"says that it cannot read: {claims}, that it can: {stays}")
+        healthy(m, when)
+
+    look("home-enter", m.command, WITH_CLAUDE, "", "755", "dear reader")
+    look("home-yes", "teamai setup", [*SETUP, MENU_END], "y", "750", "closed")
+    run_again(m, "home-again", operator=True)
+
+
+UNITS = f"{HOME}/.config/systemd/user"
+THEIRS = """\
+[Service]
+ExecStart=/usr/bin/sleep infinity
+[Install]
+WantedBy=default.target
+"""
+
+
+def give_unit(m: Machine, verb: str) -> str:
+    """A service of the person's own, also named teamai. Returns its process."""
+    m.root(f"""install -d -o tester -g tester {HOME}/.config {HOME}/.config/systemd {UNITS}
+cat >{UNITS}/teamai.service <<'UNIT'
+{THEIRS}UNIT
+chown tester: {UNITS}/teamai.service
+systemctl --user -M tester@ daemon-reload; systemctl --user -M tester@ {verb} teamai""")
+    return unit_process(m)
+
+
+def unit_process(m: Machine) -> str:
+    return m.root("systemctl --user -M tester@ show teamai -p ActiveState,MainPID --value; "
+                  f"sha256sum {UNITS}/teamai.service 2>&1", check=False)
+
+
+def changed_since_mark(m: Machine) -> str:
+    """-cnewer also sees a file whose date was set back, or that only changed its owner or mode."""
+    return m.root("find / -xdev \\( -newer /root/mark -o -cnewer /root/mark \\) -not -path '/var/log/*' -not -path '/proc/*' "
+                  "-not -path '/run*' -not -path '/sys/*' -not -path '/var/lib/systemd/*' -not -path '/var/cache/*' "
+                  "-not -path /tmp -not -path '/tmp/systemd-private*' 2>/dev/null", check=False)
+
+
+def is_refused(m: Machine, name: str, place: str) -> str:
+    m.root("touch /root/mark; sleep 1.1")
+    done = m.terminal(name, m.command, [])
+    m.fact(name, done.text)
+    m.check(f"the install stops, asks nothing and names the file ({name})", done.code == 1 and not done.asked
+            and f"\n  {place}\n" in done.text and "Nothing was changed" in done.text, f"exit {done.code}: {done.text.strip()[-500:]}")
+    changed = changed_since_mark(m)
+    m.check(f"nothing was changed ({name})", not changed, changed.replace("\n", "; "))
+    return done.text
+
+
+def foreign_unit(m: Machine) -> None:
+    m.terminal("first-login", "true", [])  # what a login leaves is not the installer's
+    before = give_unit(m, "start")
+    is_refused(m, "unit-at-home", f"{UNITS}/teamai.service")
+    m.check("the person's service runs on", before.startswith("active") and unit_process(m) == before, unit_process(m))
+    m.root(f"systemctl --user -M tester@ stop teamai; mv {UNITS}/teamai.service /etc/systemd/user/; systemctl --user -M tester@ daemon-reload")
+    is_refused(m, "unit-for-all", "/etc/systemd/user/teamai.service")
+    m.root(f"""rm /etc/systemd/user/teamai.service
+runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Service]\\nEnvironment=OWN=1\\n" >{UNITS}/teamai.service.d/own.conf'""")
+    said = is_refused(m, "drop-in", f"{UNITS}/teamai.service.d/own.conf")
+    m.check("the drop-in is not called another program's, and it says how to keep it",
+            "another program" not in said and "To keep it, move it to another folder" in said, said.strip()[-500:])
+
+    # As it says: away, install, back.
+    m.root(f"mv {UNITS}/teamai.service.d /root/away")
+    be_installed(m)
+    m.root(f"mv /root/away {UNITS}/teamai.service.d; systemctl --user -M tester@ daemon-reload; systemctl --user -M tester@ restart teamai; "
+           f"for i in $(seq 60); do curl -fs -m 3 {SIGN_IN}healthz && break; sleep 2; done")
+    used = m.root("systemctl --user -M tester@ show teamai -p Environment", check=False)
+    m.check("with the drop-in back in its place, TeamAI uses it", "OWN=1" in used, used)
+    run_again(m, "drop-in-back", operator=True)
+
+    # Then the person's service in the place of ours.
+    look_what_has_to_stay(m)
+    before = give_unit(m, "restart")
+    is_refused(m, "unit-in-place-of-ours", f"{UNITS}/teamai.service")
+    done = m.terminal("unit-uninstall", "teamai uninstall", KEEP)
+    m.fact("the uninstall beside the person's service", done.text)
+    end = done.text[done.text.rfind("TeamAI is removed."):]
+    m.check("the uninstall finishes, and says that it left the person's file", done.code == 0
+            and f"did not write {UNITS}/teamai.service" in end, f"exit {done.code}: {done.text.strip()[-500:]}")
+    m.check("the person's service was neither stopped nor changed", before.startswith("active") and unit_process(m) == before,
+            unit_process(m))
+    m.root(f"systemctl --user -M tester@ disable --now teamai; rm -r {UNITS}/teamai.service {UNITS}/teamai.service.d; "
+           "systemctl --user -M tester@ daemon-reload")
+    look_if_clean(m, "after that uninstall", KEPT)
+
+
+RECORD = f"{HOME}/.config/harness/.teamai-installer.json"
+MCP = f"/var/lib/{OPERATOR}/mcp-venv"
+
+
+def mcp_answers(m: Machine) -> bool:
+    """The Operator's tools, started as its agent does, by the Operator's user: whether they are listed."""
+    shown = m.root(f"""cat >/tmp/ask.sh <<'SH'
+cd /
+{{ echo '{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"x","version":"1"}}}}}}'
+  echo '{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}'; sleep 5; }} |
+  HARNESS_API=http://127.0.0.1:7440 HARNESS_OPERATOR_TOKEN=x HARNESS_SLUG=example-loop PYTHONPATH=/opt/teamai/app/backend \\
+  timeout 20 {MCP}/bin/python -P -m app.operator.mcp_server 2>&1 | cut -c1-3000
+{MCP}/bin/python -c 'import httpx, websockets; print("both libraries")' 2>&1
+SH
+runuser -u {OPERATOR} -- env HOME=/var/lib/{OPERATOR} bash /tmp/ask.sh""", check=False)
+    m.fact("the Operator's tools", shown)
+    return '"tools"' in shown and '"inputSchema"' in shown and "both libraries" in shown
+
+
+def python_of(m: Machine) -> tuple[str, str]:
+    """The computer's, and the one on record for the Operator."""
+    return (m.root("/usr/bin/python3 -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'"),
+            m.root(f"python3 -c 'import json; print(json.load(open(\"{RECORD}\")).get(\"operator_python\"))'", check=False))
+
+
+def make_old(m: Machine, *environments: str) -> None:
+    """As after a system upgrade: the libraries are in the folder of a Python that is not there any more."""
+    m.root("".join(f"mv {one}/lib/python3.* {one}/lib/python3.0\n" for one in environments)
+           + f"sed -i 's/\"operator_python\": \"[^\"]*\"/\"operator_python\": \"3.0\"/' {RECORD}")
+
+
+def look_at_repair(m: Machine, done: Finished, when: str, before: dict[str, str], files: dict[str, str]) -> None:
+    m.fact(f"the repair {when}", done.text)
+    now, recorded = python_of(m)
+    m.check(f"it says that the computer has another Python, {when}", f"This computer now has Python {now}" in done.text, now)
+    setups = [one.reply for one in done.asked if "setup-operator-user.sh" in one.text]
+    m.check(f"the Operator's setup was shown and allowed, {when}", setups[-1:] == ["y"], str(setups))
+    m.check(f"it ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
+    m.check(f"the Operator's tools answer {when}", mcp_answers(m))
+    m.check(f"the record has the Python of now {when}", now == recorded, f"{now}, on record {recorded}")
+    compare(m, f"data, tokens and settings are the same {when}", before, belongings(m))
+    compare_operator(m, when, files)
+    look_at_work_folders(m, OPERATOR)
+
+
+def old_python(m: Machine) -> None:
+    """Made by hand, on every system: the Operator's environment, and then TeamAI's own too, no longer find their libraries."""
+    be_installed(m)
+    m.check("the Operator's tools answer after the install", mcp_answers(m))
+    before, files = belongings(m), operator_files(m)
+
+    make_old(m, MCP)
+    m.check("with another Python the Operator's tools are gone", not mcp_answers(m))
+    refuse = [Answer(r"setup-operator-user\.sh[^\n]*\nRun it\? \[y/N\] ?$", "", limit=1), MENU_END]
+    done = m.terminal("old-python-no", "teamai setup", refuse)
+    m.check("after a no, `teamai setup` says what is left to do and goes on to its menu", done.code == 0
+            and "The Operator may start without its tools" in done.text and "What do you want to set up?" in done.text
+            and not mcp_answers(m), f"exit {done.code}: {done.text.strip()[-300:]}")
+    done = m.terminal("old-python-setup", "teamai setup", [*YES_TO_SUDO, ALLOW, MENU_END])
+    look_at_repair(m, done, "from `teamai setup`", before, files)
+
+    make_old(m, MCP, "/opt/teamai/app/backend/.venv")
+    done = m.terminal("old-python-install", m.command, [*YES_TO_SUDO, ALLOW])
+    look_at_repair(m, done, "from the install command", before, files)
+    m.check("TeamAI's own environment was made again too", "its Python environment no longer works" in done.text)
+    sandbox_works(m, "after the repair")
+    run_again(m, "old-python-again", operator=True)
+
+
+def system_upgrade(m: Machine) -> None:
+    """Debian 12 really becomes 13, with TeamAI on it."""
+    if m.image != "debian-12":
+        raise RuntimeError("this scenario upgrades Debian 12")
+    be_installed(m)
+    before, files, was = belongings(m), operator_files(m), python_of(m)
+    m.root("""cd /etc/apt && grep -rl bookworm . | xargs sed -i 's/bookworm/trixie/g'
+apt-get update >/root/upgrade.txt 2>&1 || exit 1
+DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confdef \
+  -o Dpkg::Options::=--force-confold full-upgrade >>/root/upgrade.txt 2>&1 || { tail -30 /root/upgrade.txt; exit 1; }""", timeout=5400)
+    (m.run / "system-upgrade.txt").write_text(m.root("cat /root/upgrade.txt"))
+    m.root("systemd-run -q --on-active=1 systemctl reboot")
+    time.sleep(20)
+    m.wait_until_up()
+    now = m.root("cat /etc/debian_version; uname -r")
+    m.check("the computer is a Debian 13 with another Python", now.startswith("13") and python_of(m)[0] != was[0],
+            f"{now}, Python {was[0]} before, {python_of(m)[0]} now".replace("\n", ", "))
+    m.check("the Operator's tools are gone with it", not mcp_answers(m))
+    m.fact("TeamAI after the system upgrade, before the command", m.root(
+        f"curl -sS -m 5 {SIGN_IN}healthz 2>&1; systemctl --user -M tester@ status teamai --no-pager 2>&1 | tail -15", check=False))
+    done = m.terminal("system-upgrade", m.command, [*YES_TO_SUDO, ALLOW])
+    m.fact("the same command after the system upgrade", done.text)
+    healthy(m, "after the same command")
+    look_at_repair(m, done, "after the system upgrade", before, files)
+    in_place(m, OLD, "after the system upgrade")
+    sandbox_works(m, "after the system upgrade")
+    look_at_restart(m, m.reboot(BOOT_PROBE))
+    run_again(m, "system-upgrade-again", operator=True)
+
+
+def tear(m: Machine, size: int) -> None:
+    m.root(f"truncate -s {size} {UNITS}/teamai.service; systemctl --user -M tester@ daemon-reload; sync")
+    left = m.root(f"stat -c %s {UNITS}/teamai.service")
+    m.check(f"our unit is torn to {size} bytes", left == str(size), left)
+
+
+def torn_unit(m: Machine) -> None:
+    """A real cut when the unit has just been written. This release writes it in one step, so what an earlier build could
+    leave is made by hand."""
+    give_stand_in(m)
+    unit = f"{UNITS}/teamai.service"
+    there = f"Path('{unit}').exists()"
+    cut = m.terminal("torn-cut", m.command, WITH_CLAUDE, stop=m.cut_power_when(there))
+    m.check("the power goes when the unit is there", cut.code == GONE, f"exit {cut.code}")
+    m.switch_on()
+    is_so(m, there, "after the cut")
+    text = m.root(f"cat {unit}", check=False)
+    m.check("the unit is whole after a cut", text.startswith("[Unit]") and text.endswith("WantedBy=default.target"), text[-200:])
+
+    def goes_on(name: str, answers: list[Answer], when: str) -> None:
+        done = m.terminal(name, m.command, answers)
+        m.fact(f"the same command {when}", done.text)
+        m.check(f"the same command goes on and ends well {when}", done.code == 0 and "did not set up" not in done.text,
+                f"exit {done.code}: {done.text.strip()[-400:]}")
+        m.check(f"the unit is whole again {when}", m.root(f"cat {unit}") == text)
+        in_place(m, OLD, when)
+
+    tear(m, 0)
+    goes_on("torn-empty", WITH_CLAUDE, "with an empty unit, in the first install")
+    m.publish(OLD)
+    be_installed(m)
+    tear(m, 150)
+    goes_on("torn-half", [ALLOW], "with half a unit, while TeamAI runs")
+    tear(m, 0)
+    m.cut_power()
+    m.switch_on()
+    look_what_has_to_stay(m)
+    done = m.terminal("torn-uninstall", "teamai uninstall", KEEP)
+    m.fact("the uninstall with an empty unit", done.text)
+    m.check("the uninstall ends well with an empty unit", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
+    look_if_clean(m, "after that uninstall", KEPT)
+
+
 SCENARIOS = {"install": install, "resume": resume, "upgrade-fails": upgrade_fails, "upgrade": upgrade,
              "uninstall": uninstall, "uninstall-all": uninstall_all, "var-tmp": var_tmp, "operator": operator, "cut-upgrade": cut_upgrade,
              "cut-uninstall": cut_uninstall, "leftovers": leftovers, "stop-apt": stop_apt, "no-sudo": no_sudo,
-             "limits": limits, "voice": voice}
+             "limits": limits, "voice": voice, "home-755": home_755, "foreign-unit": foreign_unit, "old-python": old_python,
+             "system-upgrade": system_upgrade, "torn-unit": torn_unit}
 
 
 def main() -> int:
