@@ -173,6 +173,12 @@ def assert_old(paths, before):
     assert service.installed_version(paths) == OLD
     assert stored(paths) == before
     assert not paths.journal.exists() and not paths.previous.exists()
+    # The journal's end; without one the upgrade had not begun, and nothing was changed.
+    assert not paths.next.exists() or not any("systemctl" in line for line in log(paths))
+
+
+def log(paths) -> list[str]:
+    return paths.log.read_text().splitlines() if paths.log.exists() else []
 
 
 # --- it works ---
@@ -366,6 +372,24 @@ def test_not_healthy(ready, execs):
     assert "it broke" in box.output.getvalue() and ready.unit.read_text() == unit
     assert leftovers(ready) == [] and len(backups(ready)) == 1
     assert box.output.getvalue().count("Allow these commands?") == 1
+
+
+def test_what_a_version_that_does_not_run_leads_to(ready, monkeypatch):
+    """Not to the same command again, which would download and try the same version."""
+    monkeypatch.setattr(cli, "PROGRAM", ready.next)
+    box = Box(ready, broken=(NEW,))
+    assert run("install", box) == 1
+    end = box.output.getvalue().split("Going back to")[1]
+    assert f"TeamAI {OLD} runs again" in end and str(ready.log) in end and "newer release" in end
+    assert service.PROBLEMS in end and cli.COMMAND not in end
+
+
+def test_a_failed_backup_can_be_tried_again(ready, monkeypatch):
+    monkeypatch.setattr(cli, "PROGRAM", ready.next)
+    box = Box(ready, results={"cp -a --reflink": Result(1, "", "disk error")})
+    assert run("install", box) == 1
+    end = box.output.getvalue().split("Going back to")[1]
+    assert cli.COMMAND in end and service.PROBLEMS not in end
 
 
 def test_ctrl_c_goes_back(ready):
@@ -598,8 +622,8 @@ def boot(paths):
 def settle(paths):
     """What the first stage does next time: `recover`, which may hand over to `finish-upgrade`."""
     box = boot(paths) if paths.root.parent.name.endswith("boot") else Box(paths, running=False)
-    phase = upgrade.read_journal(paths).phase
     assert run("recover", box) == 0, box.output.getvalue()
+    phase = journal.phase if (journal := upgrade.read_journal(paths)) else ""
     if phase == upgrade.HEALTHY:
         assert run("finish-upgrade", box) == 0, box.output.getvalue()
     assert box.active == "active"
@@ -620,12 +644,17 @@ def test_recover_from_every_phase(tmp_path, teamai, moments, restarted):
             break
         if not paths.journal.exists():
             assert_old(paths, before)
-        elif (phase := settle(paths)) == upgrade.HEALTHY:
-            phases.append(phase)
+            shutil.rmtree(top)
+            number += 1
+            continue
+        phases.append(upgrade.read_journal(paths).phase)
+        came_up = restarted and (paths.app / "backend").exists() and service.installed_version(paths) == NEW
+        if settle(paths) == upgrade.HEALTHY:
+            assert came_up or phases[-1] == upgrade.HEALTHY
             assert service.installed_version(paths) == NEW and (paths.data / "made-by-new").exists()
             assert not paths.journal.exists()
         else:
-            phases.append(phase)
+            assert not came_up
             assert_old(paths, before)
         shutil.rmtree(top)
         number += 1
@@ -695,22 +724,80 @@ def test_a_data_folder_that_a_start_made_meanwhile_is_moved_aside_too(ready):
     assert f"kept in {work}." in box.output.getvalue()  # the folder that holds both
 
 
+def cut_and_booted(paths, phase, **how):
+    """The new version came up with the computer."""
+    run_cut_at_start(paths)
+    if phase == "SWITCH":
+        upgrade._write(paths, upgrade.read_journal(paths), upgrade.SWITCH)
+    assert boot(paths).versions == [NEW]
+    return Box(paths, **how)
+
+
+@pytest.mark.parametrize("phase", ["START", "SWITCH"])
+def test_a_new_version_that_works_after_a_power_cut_stays(ready, phase, execs):
+    box = cut_and_booted(ready, phase, answers=())
+    (ready.data / "flows/made-since.json").write_text("{}")
+    (ready.operator_files / "flow/since.md").write_text("note")
+    (ready.app / ".env").write_text("SINCE=1\n")
+    before = stored(ready)
+    assert run("recover", box) == 0, box.output.getvalue()
+    [name] = backups(ready)
+    assert str(ready.backups / name) in box.output.getvalue()
+    assert execs[-1][1][-1] == "finish-upgrade" and upgrade.read_journal(ready).phase == upgrade.HEALTHY
+    assert not any(call.startswith(("sudo", "systemctl --user stop")) for call in box.calls)
+    assert run("finish-upgrade", box) == 0, box.output.getvalue()
+    assert service.installed_version(ready) == State.load(ready).version == NEW
+    assert {**stored(ready), "config": 0} == {**before, "config": 0} and (ready.config / "owner_token").exists()
+    assert (ready.app / ".env").read_text() == "SINCE=1\n"
+    assert backups(ready) == [name] and leftovers(ready) == []
+    assert not ready.journal.exists() and not ready.previous.exists()
+
+
+@pytest.mark.parametrize("unit, live, answer", [("same", True, None), ("older", True, "n"), ("older", True, "y"),
+                                                ("older", False, None)])
+def test_finishing_after_a_power_cut_asks_before_it_stops_live_work(ready, teamai, unit, live, answer):
+    box = cut_and_booted(ready, "START", answers=[answer] if answer else [])
+    if unit == "older":
+        ready.unit.write_text("older unit")
+    if live:
+        teamai.answers["/api/workflows"] = LIVE
+    assert run("recover", box) == (answer == "n")
+    assert ("Leaflets" in box.output.getvalue()) == bool(answer)
+    assert upgrade.read_journal(ready).phase == (upgrade.START if answer == "n" else upgrade.HEALTHY)
+
+
+def test_going_back_says_first_what_goes_where_and_enter_means_no(ready):
+    run_cut_at_start(ready)
+    before = stored(ready)
+    box = Box(ready, answers=[""], running=False)
+    assert run("recover", box) == 1
+    shown = box.output.getvalue()
+    asked = shown[:shown.index(f"Go back to TeamAI {OLD}? [y/N]")]
+    assert "It is not running" in asked and "Nothing was changed" in shown
+    assert not any(call.startswith(("sudo", "systemctl --user st")) for call in box.calls)
+    assert stored(ready) == before and upgrade.read_journal(ready).phase == upgrade.START
+    box = Box(ready, running=False)
+    assert run("recover", box) == 0
+    places = {str(place) for name in PLACES for place in getattr(ready, name).parent.glob(".*.teamai-*/replaced")}
+    assert len(places) == 4 and all(place in asked for place in places)
+    [settings] = ready.backups.glob("*.settings")
+    assert str(settings) in asked
+
+
 @pytest.mark.parametrize("phase", ["START", "SWITCH"])
 @pytest.mark.parametrize("running", [True, False])
-def test_work_done_since_a_power_cut_is_kept(ready, running, phase):
-    """The new version came up with the computer. Whether it answers now says nothing about its use."""
-    run_cut_at_start(ready)
-    if phase == "SWITCH":
-        upgrade._write(ready, upgrade.read_journal(ready), upgrade.SWITCH)
-    before = boot(ready).versions
+def test_work_done_since_a_power_cut_is_kept(ready, teamai, running, phase):
+    """Whether the new version answers now says nothing about its use."""
+    box = cut_and_booted(ready, phase, running=running)
+    if running:
+        teamai.sandbox = None
     (ready.data / "flows/made-since.json").write_text("{}")
     (ready.operator_files / "flow/since.md").write_text("note")
     (ready.app / ".env").write_text("SINCE=1\n")
     (ready.app / "config/models.yaml").write_text("models: [{id: since}]\n")
     (ready.app / ".claude/agents/teamai").mkdir(parents=True)
     (ready.app / ".claude/agents/teamai/since.md").write_text("agent")
-    box = Box(ready, running=running)
-    assert before == [NEW] and run("recover", box) == 0, box.output.getvalue()
+    assert run("recover", box) == 0, box.output.getvalue()
     shown = box.output.getvalue()
     assert service.installed_version(ready) == OLD and not (ready.data / "flows/made-since.json").exists()
     [data] = ready.data.parent.glob(".data.teamai-*/replaced")
@@ -718,7 +805,7 @@ def test_work_done_since_a_power_cut_is_kept(ready, running, phase):
     assert (data / "flows/made-since.json").exists() and str(data) in shown
     assert (notes / "flow/since.md").exists() and str(notes) in shown
 
-    shutil.rmtree(ready.next)  # as the first stage does before the next download
+    assert not ready.next.exists()
     [settings] = ready.backups.glob("*.settings")
     assert str(settings) in shown and stat.S_IMODE(settings.stat().st_mode) == 0o700
     assert (settings / ".env").read_text() == "SINCE=1\n"
@@ -780,13 +867,12 @@ def run_cut_at_start(paths):
 
 def test_recover_asks_before_it_stops_live_work(ready, teamai):
     run_cut_at_start(ready)
+    upgrade._write(ready, upgrade.read_journal(ready), upgrade.BACK)
     teamai.answers["/api/workflows"] = LIVE
-    box = boot(ready)
-    box.stdin.readlines()  # no answers are left but Enter
-    box.stdin.write("\n")
-    box.stdin.seek(box.stdin.tell() - 1)
+    box = Box(ready, answers=["y", ""])
     assert run("recover", box) == 1
-    assert "Leaflets" in box.output.getvalue() and box.calls == [] and service.installed_version(ready) == NEW
+    assert "Leaflets" in box.output.getvalue() and service.installed_version(ready) == NEW
+    assert not any(call.startswith(("sudo", "systemctl --user st")) for call in box.calls)
 
 
 def test_a_no_in_recover_changes_nothing(ready):

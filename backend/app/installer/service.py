@@ -24,6 +24,7 @@ from .state import Paths, State, write_private
 from .system import Result, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
+PROBLEMS = "https://github.com/antoniobruchidev/team-ai/issues"
 PORT = 7440
 SANDBOX = "sandbox"  # in state.skipped: the person went on without a sandbox that fully works
 # The tests point these elsewhere.
@@ -263,6 +264,22 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     owner_api(paths, "GET", "/api/sandbox")
 
 
+def why_not_working(sys: System, paths: Paths) -> str:
+    """Of the service as systemd has it, which this neither starts nor stops. Nothing when it works."""
+    try:
+        if _service(sys).active != "active":
+            return "It is not running."
+        _wait_for_service(sys, paths)
+        owner_api(paths, "GET", "/api/sandbox")
+    except StepFailed as error:
+        return str(error)
+    return ""
+
+
+def unit_is_current(paths: Paths) -> bool:
+    return _read(paths.unit) == unit_text(paths)
+
+
 def _wait_for_service(sys: System, paths: Paths) -> None:
     """Until our service answers. TeamAI opens the port at the end of its start."""
     began = noted = time.monotonic()
@@ -386,7 +403,7 @@ def wait_healthy(timeout_s: float = 90) -> bool:
 def is_current(sys: System, paths: Paths, state: State) -> bool:
     """Whether the installed version runs, from this unit and with the current .env, and with a sandbox
     that works or that the person chose to go on without."""
-    if state.restart_needed or state.version != installed_version(paths) or _read(paths.unit) != unit_text(paths):
+    if state.restart_needed or state.version != installed_version(paths) or not unit_is_current(paths):
         return False
     try:
         return is_running(sys) and (SANDBOX in state.skipped or not sandbox_problem(paths))

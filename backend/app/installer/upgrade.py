@@ -6,10 +6,10 @@ which needs PyYAML, is loaded and done with before the first rename. What follow
 is the new program's work: `finish-upgrade`, in cli.py.
 
 upgrade.json holds what the upgrade is about to do, written before it does it, so that `recover` can
-put things right after a power cut at any point. Up to START it goes back to the old version; from
-HEALTHY on it goes on with the new one, because the backup is older than what was made since.
-After a power cut nobody can tell whether the person has used the version that came up with the
-computer, so `recover` deletes nothing that it replaces."""
+put things right after a power cut at any point. When the new version is in its place and works, or did
+(HEALTHY), it goes on with that, because the backup is older than what was made since. Otherwise it goes
+back to the old one. Nobody can tell whether the person has used the version that came up with the
+computer, so it then deletes nothing that it replaces, and says before where that goes."""
 import json
 import os
 import re
@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from . import service
 from .state import Paths, State, write_private
-from .system import Declined, StepFailed, System
+from .system import Declined, SaysWhatNext, StepFailed, System
 
 if TYPE_CHECKING:
     from .cli import Ctx
@@ -146,9 +146,14 @@ def upgrade(ctx: "Ctx", to: str) -> None:
         _drop_unneeded_backup(sys, paths, journal)
         problem = "It was stopped." if isinstance(error, KeyboardInterrupt) else error
         sys.say(f"The upgrade to TeamAI {to} did not work. {problem}\nGoing back to TeamAI {old}.")
-        still_broken = _go_back(ctx, journal)
-        raise StepFailed(still_broken or f"TeamAI {old} runs again, with everything as it was before the "
-                         "upgrade.") from error
+        did_not_run = journal.phase == START and not isinstance(error, KeyboardInterrupt)
+        text = _go_back(ctx, journal) or f"TeamAI {old} runs again, with everything as it was before the upgrade."
+        if did_not_run:
+            raise SaysWhatNext(
+                f"{text}\nWhat went wrong is above, and in {paths.log}. Another try with TeamAI {to} would most "
+                f"likely end the same way. So wait for a newer release, which the same command will offer you, or "
+                f"report this one: {service.PROBLEMS}") from error
+        raise StepFailed(text) from error
     hand_over(paths, "finish-upgrade")
 
 
@@ -419,14 +424,48 @@ def recover(ctx: "Ctx") -> None:
         sys.say(f"TeamAI {journal.new} is in place.")
     else:
         _drop_unneeded_backup(sys, paths, journal)
-        sys.say(f"The upgrade to TeamAI {journal.new} was interrupted. Going back to TeamAI {journal.old}.")
+        sys.say(f"The upgrade to TeamAI {journal.new} was interrupted.")
+        if _new_is_in_place(paths, journal):
+            sys.say(f"Looking whether TeamAI {journal.new} works.")
+            if not (problem := service.why_not_working(sys, paths)):
+                _go_forward(sys, paths, journal)
+                return
+            sys.say(f"TeamAI {journal.new} does not work: {problem}")
         if _changed(paths, journal):
             if journal.phase != RESTORED:
-                _read_backup(Path(journal.backup))
-                _ask(sys, paths)
+                _agree_to_go_back(sys, paths, journal)
             journal.keep = True
+        sys.say(f"Going back to TeamAI {journal.old}.")
         # With the files in order the installer can go on, also to a release that repairs what is wrong.
         sys.say(_go_back(ctx, journal) or f"TeamAI {journal.old} runs again.")
+
+
+def _new_is_in_place(paths: Paths, journal: Journal) -> bool:
+    """And nothing was put back yet."""
+    return (journal.phase in (SWITCH, START) and paths.previous.exists() and paths.app.exists()
+            and service.installed_version(paths) == journal.new)
+
+
+def _go_forward(sys: System, paths: Paths, journal: Journal) -> None:
+    if journal.operator_setup or not service.unit_is_current(paths):  # finishing then restarts TeamAI
+        _ask(sys, paths)
+    _write(paths, journal, HEALTHY)
+    sys.say(f"TeamAI {journal.new} works, so the upgrade is finished now, and everything made since stays. The backup "
+            f"from before the upgrade is in {journal.backup}.")
+    hand_over(paths, "finish-upgrade")
+
+
+def _agree_to_go_back(sys: System, paths: Paths, journal: Journal) -> None:
+    backup = Path(journal.backup)
+    moves = [f"  {folder.path} goes to {folder.work if folder.replaced.exists() else folder.replaced}"
+             for folder in _read_backup(backup) if os.path.lexists(folder.path)]
+    if paths.previous.exists() and paths.app.exists():
+        moves.append(f"  the settings in {paths.app} go to {_settings_since(backup)}")
+    sys.say(f"Going back to TeamAI {journal.old} puts back the backup from before the upgrade, {backup}. What was made "
+            "or changed since is not in it. So what is there now is set aside, not deleted:\n" + "\n".join(moves))
+    if not sys.yes(f"Go back to TeamAI {journal.old}?", default=False):
+        raise StepFailed("Nothing was changed. The upgrade still has to be put right.")
+    _ask(sys, paths)
 
 
 def _changed(paths: Paths, journal: Journal) -> bool:
@@ -468,6 +507,8 @@ def _go_back(ctx: "Ctx", journal: Journal) -> str:
     elif changed:
         _mark_as_kept(sys, backup)
     _forget(paths)
+    os.chdir("/")  # this program may run from there
+    delete_or_say(sys, paths.next)  # the next try downloads it anew
     return problem
 
 

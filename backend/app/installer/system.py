@@ -28,6 +28,10 @@ class StepFailed(Exception):
     """str() is the sentence shown to the person."""
 
 
+class SaysWhatNext(StepFailed):
+    """Its sentence also says what to do now, which is not the same command again."""
+
+
 @dataclass(frozen=True)
 class Result:
     code: int

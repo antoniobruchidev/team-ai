@@ -9,7 +9,7 @@ from pathlib import Path
 from . import phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
 from .state import Paths, State, env_get
-from .system import Declined, StepFailed, System, hold_lock
+from .system import Declined, SaysWhatNext, StepFailed, System, hold_lock
 
 PROGRAM = Path(__file__).resolve().parents[3]  # the folder this program runs from
 
@@ -281,7 +281,7 @@ def main(argv: list[str], sys: System | None = None, paths: Paths | None = None)
     except Declined as declined:
         _tell(sys, f"Stopped, because this was not allowed to run: {declined}{_how_to_go_on(argv[0])}")
     except (StepFailed, OSError) as error:
-        _tell(sys, f"{error}{_how_to_go_on(argv[0])}")
+        _tell(sys, f"{error}{'' if isinstance(error, SaysWhatNext) else _how_to_go_on(argv[0])}")
     return 1
 
 

@@ -133,15 +133,17 @@ Run the same install command again. If there is a newer version, it asks whether
 2. If a run or an Operator is at work, it asks before it stops them.
 3. It stops TeamAI and makes a backup of your data, settings, tokens, tickets and the Operator's files. The Operator's repos and conversations are not in it, because an upgrade does not touch them.
 4. It starts the new version and checks it.
-5. If the new version needs it, or your Claude Code has changed, it sets up the Operator's user again, with `sudo`.
+5. If the new version needs it, or your Claude Code has changed, it sets up the Operator's user again, with `sudo`. If that fails, the new version stays and is not undone. The Operator may not start until you run `teamai setup` and choose the subscription.
 
 Your changes to the settings are kept, and new models and prices are added.
 
 Backups are in `~/.local/share/teamai-backups`, one folder per upgrade, named after the date and the old version. The latest two are kept. A backup is also kept beyond those two when the old version did not start after the installer went back to it. Backups hold your keys and tokens.
 
-**If the upgrade fails**, the installer puts the old version and your files back, starts it, and says what went wrong. If the computer stopped in the middle, run the install command again: it puts things back in order first.
+**If the upgrade fails**, the installer puts the old version and your files back, starts it, and says what went wrong. Do not try the same version again: wait for a newer one, or [report the problem](https://github.com/antoniobruchidev/team-ai/issues) with what the log says.
 
-Sometimes it keeps what it replaced, and tells you where. This happens after an interruption, or when the old version does not start either. Look for:
+**If the computer stopped in the middle**, run the install command again: it puts things in order first. If the new version is already in place and works, the upgrade is finished, and everything you made since stays. Otherwise it goes back to the old version. It first lists what it sets aside and where, and asks.
+
+Sometimes it keeps what it replaced, and tells you where. This happens when it goes back after an interruption, or when the old version does not start either. Look for:
 
 - folders named `.<name>.teamai-<backup>` beside your data, tokens, tickets or Operator folder;
 - a folder `<backup>.settings` beside the backup.
@@ -163,6 +165,8 @@ After your yes, it asks whether to type `delete`, which removes all that it woul
 If the Operator's user was gone before the uninstall, there may be no copy of its folders. Unless you type `delete`, they are then moved to `/var/lib/harness-operator.kept-<time>` and `/var/lib/harness.kept-<time>`, which only root can enter.
 
 If you install again later with the same command, the data and settings that you kept come back. The Operator's files come back only when you connect Claude or Codex again and allow the commands that restore them. If you choose "later", they stay in `operator-archive`, and `teamai setup` offers them when you choose the subscription. The installer never puts back folders that were moved to `*.kept-<time>`.
+
+If the computer stops during an uninstall, run `teamai uninstall` again. It finishes also when the program is already half deleted.
 
 ## No sudo?
 
