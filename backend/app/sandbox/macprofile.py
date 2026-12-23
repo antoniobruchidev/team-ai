@@ -26,6 +26,8 @@ SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperpro
            "kern.secure_kernel", "kern.usrstack64", "kern.ipc.somaxconn", "vm.loadavg", "sysctl.name2oid",
            "sysctl.proc_cputype", "sysctl.proc_native", "sysctl.proc_translated",
            "security.mac.lockdown_mode_state"]
+LEFT_OPEN = ["nvram*", "iokit*", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
+             "system-memorystatus-control", "system-privilege"]
 MARK = re.compile(r"[A-Za-z0-9._-]+")
 # Inside the sandbox, before the code: a hard ceiling on processes between two looks of the watcher, no core files.
 START = 'ulimit -c 0; if [ "$1" -gt 0 ]; then ulimit -u "$1" || exit 125; fi; shift; exec "$@"'
@@ -78,9 +80,12 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(version 1)", "(deny default)",
         "(allow process-fork)",
         "(allow signal (target same-sandbox))",
-        # "deny default" leaves this open, and with it the environment of every process of the owner; an exception
-        # for the run's own processes would open it again (measured on macOS 15 and 26).
+        # "deny default" leaves these open (measured on macOS 15 and 26), process-info* with the environment of
+        # every process of the owner. A process may ask about itself: the system's network library dies without.
+        # Only this one kind is allowed again: an "allow process-info*" for the process itself opens all of them.
         "(deny process-info*)",
+        "(allow process-info-pidinfo (target self))",
+        "(deny " + " ".join(LEFT_OPEN) + ")",
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
         "(allow file-read-metadata "

@@ -156,6 +156,11 @@ async def test_files_outside_stay_closed(sb, tmp_path):
         assert open(ro + "/given").read() == "given"
         tried("read", lambda: open(secret).read())
         tried("stat", lambda: os.stat(secret))
+        def there(path):
+            if not os.access(path, os.F_OK): raise OSError
+            return "is there"
+        tried("exists", lambda: there(secret))
+        tried("exists in home", lambda: there(home + "/Library"))
         tried("cat", lambda: works("/bin/cat", secret))
         tried("data volume", lambda: open("/System/Volumes/Data" + secret).read())
         tried("data volume home", lambda: os.listdir("/System/Volumes/Data" + home))
@@ -308,7 +313,10 @@ async def test_programs_that_act_for_others_stay_closed(sb, tmp_path):
             out = works(*argv)
             if not out.strip(): raise OSError
             return out[:200]
-        tried("ioreg", lambda: said("/usr/sbin/ioreg", "-l", "-d", "2"))
+        def serial():
+            if b"IOPlatformSerialNumber" not in works("/usr/sbin/ioreg", "-l", "-d", "2"): raise OSError
+            return "seen"
+        tried("serial number", serial)
         tried("nvram", lambda: said("/usr/sbin/nvram", "-p"))
         tried("addresses", lambda: said("/sbin/ifconfig"))
         tried("neighbours", lambda: said("/usr/sbin/arp", "-an"))

@@ -74,7 +74,8 @@ def test_profile_lets_the_way_to_a_folder_be_looked_at_not_read():
 
 def test_profile_does_not_hand_out_other_processes_environments():
     text, _ = _profile()
-    assert "(deny process-info*)" in text and "(allow process-info" not in text
+    assert "(deny process-info*)" in text
+    assert [ln for ln in text.splitlines() if "allow process-info" in ln] == ["(allow process-info-pidinfo (target self))"]
     rule = _rule(text, "(allow sysctl-read ")
     assert "procargs" not in rule and '"kern."' not in rule and rule != "(allow sysctl-read)"
 
