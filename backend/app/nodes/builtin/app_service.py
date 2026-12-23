@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
+import re
 import sys
 import threading
 import time
@@ -23,17 +23,26 @@ from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, cap_text, tree_size
 from app.operator.agents.server_proc import free_port
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
-from app.sandbox.paths import _hidden_under, _inside, refused_reason
+from app.sandbox.paths import _hidden_under, _inside, canonical, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
 from app.serving.proxy import Exposure
 
 SHADOWED = ("/tmp", "/proc", "/dev")  # the sandbox's own; a mount on or above one would hide it
 # Every sandbox already shows these read-only, so a program installed there may run.
-SYSTEM_PROGRAM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
+SYSTEM_PROGRAM_DIRS = (("/usr/bin", "/usr/sbin", "/usr/libexec", "/bin", "/sbin") if sys.platform == "darwin"
+                       else ("/usr", "/bin", "/sbin", "/lib", "/lib64"))
 
 
 def _real(path: str) -> Path:
-    return Path(os.path.realpath(path))
+    return canonical(path)
+
+
+def with_storage_paths(text: str, paths: dict[str, str]) -> str:
+    """An argument or variable with each /storage/<name> as the path where the sandbox shows that folder."""
+    for inside, seen in paths.items():
+        if seen != inside:
+            text = re.sub(r"(?<![\w.-])" + re.escape(inside) + r"(?![\w.-])", lambda _m, seen=seen: seen, text)
+    return text
 
 
 def mount_problem(path: str, settings) -> str | None:
@@ -144,9 +153,10 @@ class AppService(NodeType):
     title = "App"
     description = ("Serves an installed program (such as a packaged Streamlit app) from the sandbox for as long "
                    "as the run lives. The program must listen on 0.0.0.0:<port> inside the sandbox (only this "
-                   "machine's loopback is forwarded in); `address` is where this machine reaches it, and `expose` "
+                   "machine's loopback is forwarded in), on a Mac on 127.0.0.1:<port>; `address` is where this machine reaches it, and `expose` "
                    "opens it further, as far as approved. A stdout line `TEAMAI-EVENT <json>` sends that value "
-                   "out of `events`. Storage folders are at /storage/<name>.")
+                   "out of `events`. Storage folders are at /storage/<name>; on a Mac that works in `args` and "
+                   "`env`, where it becomes the folder's own path.")
     Config = AppConfig
     ui = {"color": "#4cc38a"}
 
@@ -201,6 +211,9 @@ class AppService(NodeType):
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
         mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host, s.inside, s.writable) for s in storage]
+        paths = {m.inside: get_sandbox().path_inside(m) for m in mounts[len(real):]}
+        args = [with_storage_paths(a, paths) for a in config.args]
+        env = {k: with_storage_paths(v, paths) for k, v in config.env.items()}
         # A folder counts only what the app adds to it; a managed one counts everything in it.
         watched = []
         for sm in storage:
@@ -212,8 +225,8 @@ class AppService(NodeType):
             """The app spawned and listening on `loopback`; a restart launches it again the same way."""
             try:
                 spawned = await get_sandbox().spawn(
-                    [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
-                    network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),
+                    [config.program, *args], python=sys.executable, limits=Limits.parse(config.limits),
+                    network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=env,
                     inbound_ports=[(loopback, config.port)])
             except SandboxUnavailable as e:
                 raise NodeError(f"sandbox unavailable: {e}") from None
@@ -251,7 +264,8 @@ class AppService(NodeType):
                 return
             if time.monotonic() >= deadline:
                 tail = app.output.tail_text()
+                listen = getattr(get_sandbox(), "listen_host", "0.0.0.0")
                 raise NodeError(f"the app did not listen on port {config.port} within {config.start_timeout_s} s "
-                                f"(the app must listen on 0.0.0.0:{config.port} inside the sandbox)"
+                                f"(the app must listen on {listen}:{config.port} inside the sandbox)"
                                 + (f"; its output:\n{tail}" if tail else ""))
             await asyncio.sleep(POLL_S)

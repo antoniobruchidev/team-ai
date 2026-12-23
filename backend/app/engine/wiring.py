@@ -14,7 +14,7 @@ from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.registry import Registry
-from app.sandbox.paths import managed_dir, refused_reason
+from app.sandbox.paths import canonical, managed_dir, refused_reason
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -149,7 +149,7 @@ def package_folder_refusal(real: str, settings: Settings) -> str | None:
         for name in {folder, os.path.realpath(folder)}:
             if _within(real, name) or _within(name, real):
                 return "a system folder"
-    own = [os.path.realpath(p) for p in (settings.data_dir, settings.tokens_dir)]
+    own = [str(canonical(p)) for p in (settings.data_dir, settings.tokens_dir)]
     if any(_within(real, o) or _within(o, real) for o in own):
         return "it holds this package's secrets"
     for home in _homes():
@@ -165,7 +165,7 @@ def _package_folder_mount(w: StorageWire, folders: dict[str, str], settings: Set
     path = folders.get(w.folder)
     if path is None:
         raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
-    real = os.path.realpath(path)  # resolved once: this is the string judged and the one mounted
+    real = str(canonical(path))  # resolved once: this is the string judged and the one mounted
     why = package_folder_refusal(real, settings)
     if why:
         raise NodeError(f"storage {w.port}: folder {w.folder} may not be mounted: {why}")

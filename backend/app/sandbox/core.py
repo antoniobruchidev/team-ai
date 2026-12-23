@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Protocol
@@ -18,7 +19,9 @@ def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     folder = venv / "bin"
     if folder.is_symlink() or not folder.is_dir():
         return "environment has no interpreter"
-    found = sorted(p for p in folder.iterdir() if INTERPRETER.fullmatch(p.name))
+    # A Mac's disk does not tell Python from python: a file of either name is the one that would run.
+    known = (lambda name: name.lower()) if sys.platform == "darwin" else (lambda name: name)
+    found = sorted(p for p in folder.iterdir() if INTERPRETER.fullmatch(known(p.name)))
     if not found:
         return "environment has no interpreter"
     for p in found:
@@ -108,9 +111,16 @@ class Sandbox(Protocol):
         them and reaches nothing outbound. A plain port is the same number on both sides; a (host port,
         port inside) pair maps one to the other."""
 
-    def path_inside(self, mount: Mount) -> str: ...
+    def path_inside(self, mount: Mount) -> str:
+        """Where code finds the mount. Not always mount.inside: a Mac shows it at the host's own path."""
 
     async def sweep(self) -> int: ...
+
+
+def shares_loopback(sandbox: object) -> bool:
+    """The sandbox has no loopback of its own (a Mac): the caller's relays for a run listen on this machine's,
+    and spawn takes their ports as relay_ports, the only ones the run can reach."""
+    return bool(getattr(sandbox, "shares_loopback", False))
 
 
 class UnavailableSandbox:
