@@ -7,10 +7,11 @@ import os
 import pwd
 import signal
 import socket
+import sys
 from pathlib import Path
 
 from app.config import Settings
-from app.operator import files
+from app.operator import files, macproc
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ def free_port() -> int:
 
 
 def children(pid: int) -> list[int]:
+    if sys.platform == "darwin":
+        return macproc.children(pid)
     try:
         return [int(p) for p in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
     except (OSError, ValueError):
@@ -61,6 +64,9 @@ def children(pid: int) -> list[int]:
 
 def _pid_uid(pid: int) -> int | None:
     """The real uid of `pid`, from the `Uid:` line of /proc/<pid>/status."""
+    if sys.platform == "darwin":
+        proc = macproc.info(pid)
+        return None if proc is None else proc.ruid
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("Uid:"):
@@ -83,6 +89,10 @@ def _parse_uids(status: str) -> tuple[int, int] | None:
 
 
 def _pid_uids(pid: int) -> tuple[int, int] | None:
+    """(real, effective)."""
+    if sys.platform == "darwin":
+        proc = macproc.info(pid)
+        return None if proc is None else (proc.ruid, proc.euid)
     try:
         return _parse_uids(Path(f"/proc/{pid}/status").read_text())
     except OSError:
@@ -119,7 +129,11 @@ def user_pids(pid: int, os_user: str) -> list[int]:
 
 def start_time(pid: int) -> int | None:
     """Field 22 of /proc/<pid>/stat (its start, in clock ticks since boot); None when the pid is
-    gone or a zombie. With the pid it names one process: a reused pid has another start."""
+    gone or a zombie. With the pid it names one process: a reused pid has another start.
+    On macOS: microseconds since 1970."""
+    if sys.platform == "darwin":
+        proc = macproc.info(pid)
+        return None if proc is None or proc.zombie else proc.start
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
         return None if fields[0] == "Z" else int(fields[19])
@@ -128,6 +142,9 @@ def start_time(pid: int) -> int | None:
 
 
 def _comm(pid: int) -> str | None:
+    if sys.platform == "darwin":
+        proc = macproc.info(pid)
+        return None if proc is None else proc.name
     try:
         return Path(f"/proc/{pid}/comm").read_text().strip()
     except OSError:

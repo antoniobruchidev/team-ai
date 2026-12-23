@@ -8,16 +8,10 @@ import sys
 from pathlib import Path
 
 from app.config import Settings
+from procs import cmdline as _cmdline
 
 OPERATOR_USER = "harness-operator"
 FAKE_SUDO = Path(__file__).resolve().parent / "fake_sudo.py"
-
-
-def _cmdline(pid: int) -> str:
-    try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-    except OSError:
-        return ""
 
 
 def _write_wrapper(path: Path, body: str) -> Path:

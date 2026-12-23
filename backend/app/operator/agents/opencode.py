@@ -102,13 +102,13 @@ class OpenCodeAgent:
         """`opencode` as the operator's OS user. sudo resets the environment, so the variables
         the process needs are named for it to keep."""
         if not os_user:  # Start refuses first; never the owner's own opencode
-            raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
+            raise RuntimeError(f"operator_os_user is not set: run {files.SETUP_SCRIPT}")
         opencode = self.settings.operator_opencode
         if opencode is None:
             try:
                 home = pwd.getpwnam(os_user).pw_dir
             except KeyError:
-                raise RuntimeError(f"OS user {os_user} does not exist: run scripts/setup-operator-user.sh") from None
+                raise RuntimeError(f"OS user {os_user} does not exist: run {files.SETUP_SCRIPT}") from None
             opencode = Path(home) / ".local" / "bin" / "opencode"
         return [*self.settings.operator_sudo, f"--preserve-env={','.join(preserve)}", "-u", os_user, "--",
                 str(opencode)]

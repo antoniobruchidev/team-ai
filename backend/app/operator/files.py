@@ -15,6 +15,10 @@ from app.config import Settings
 log = logging.getLogger(__name__)
 
 BACKEND = Path(__file__).resolve().parents[2]
+# What the messages name: the script that makes the Operator's user, and the home it gives it.
+_MAC = sys.platform == "darwin"
+SETUP_SCRIPT = "scripts/setup-operator-user-macos.sh" if _MAC else "scripts/setup-operator-user.sh"
+OPERATOR_HOME = "/private/var/lib/harness-operator" if _MAC else "/var/lib/harness-operator"
 SERVER_NAME = "harness"  # the MCP server's name in mcp.json, its tools' prefix and its channel
 
 # Claude Code 2.1.310 reports Write(...) and NotebookEdit(...) deny rules as never matching:
@@ -90,13 +94,13 @@ def command(settings: Settings) -> list[str]:
     """`claude` as the operator's OS user, through the sudo rule."""
     user = settings.operator_os_user
     if not user:  # Start refuses first; never the owner's own claude
-        raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
+        raise RuntimeError(f"operator_os_user is not set: run {SETUP_SCRIPT}")
     claude = settings.operator_claude
     if claude is None:
         try:
             home = pwd.getpwnam(user).pw_dir
         except KeyError:
-            raise RuntimeError(f"OS user {user} does not exist: run scripts/setup-operator-user.sh") from None
+            raise RuntimeError(f"OS user {user} does not exist: run {SETUP_SCRIPT}") from None
         claude = Path(home) / ".local" / "bin" / "claude"
     return [*settings.operator_sudo, "-u", user, "--", str(claude)]
 

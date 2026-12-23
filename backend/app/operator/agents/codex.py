@@ -31,9 +31,9 @@ from app.transcript.codex import Conversation
 log = logging.getLogger(__name__)
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-NOT_FOUND = "codex not found: run sudo scripts/setup-operator-user.sh --codex $(command -v codex)"
+NOT_FOUND = f"codex not found: run sudo {files.SETUP_SCRIPT} --codex $(command -v codex)"
 SIGN_IN = ("Codex isn't signed in: run sudo -iu harness-operator "
-           "/var/lib/harness-operator/.local/bin/codex login --device-auth")
+           f"{files.OPERATOR_HOME}/.local/bin/codex login --device-auth")
 SKILL = REPO / ".claude" / "skills" / "operator" / "SKILL.md"
 PANE_TOKEN_ENV = "HARNESS_CODEX_WS_TOKEN"
 # What the harness MCP server reads; Codex copies them from its own environment (env_vars).
@@ -42,7 +42,7 @@ _SERVER_ENV = ["HARNESS_API", "HARNESS_OPERATOR_TOKEN", "HARNESS_SLUG", "HARNESS
 
 def unsupported(found: str) -> str:
     return (f"Codex {found} is not supported: install @openai/codex@{SUPPORTED_MINOR} "
-            "(sudo scripts/setup-operator-user.sh --codex PATH).")
+            f"(sudo {files.SETUP_SCRIPT} --codex PATH).")
 
 
 def _describe(exc: BaseException) -> str:
@@ -123,13 +123,13 @@ class CodexAgent:
         """`codex` as the operator's OS user. sudo resets the environment, so the variables the
         process needs are named for it to keep."""
         if not os_user:  # Start refuses first; never the owner's own codex
-            raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
+            raise RuntimeError(f"operator_os_user is not set: run {files.SETUP_SCRIPT}")
         codex = self.settings.operator_codex
         if codex is None:
             try:
                 home = pwd.getpwnam(os_user).pw_dir
             except KeyError:
-                raise RuntimeError(f"OS user {os_user} does not exist: run scripts/setup-operator-user.sh") from None
+                raise RuntimeError(f"OS user {os_user} does not exist: run {files.SETUP_SCRIPT}") from None
             codex = Path(home) / ".local" / "bin" / "codex"
         return [*self.settings.operator_sudo, f"--preserve-env={','.join(preserve)}", "-u", os_user, "--",
                 str(codex)]

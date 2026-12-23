@@ -4,6 +4,8 @@ import time
 
 from app.operator.launcher import Launcher, SpawnSpec
 
+import procs
+
 ECHO = "import sys\nfor line in sys.stdin: sys.stdout.write('echo:' + line); sys.stdout.flush()"
 
 
@@ -81,11 +83,7 @@ async def test_write_after_exit_is_dropped(tmp_path):
 
 
 def _gone(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
-        return True
+    return not procs.alive(pid)
 
 
 async def test_eof_arrives_when_a_grandchild_keeps_the_pty(tmp_path):

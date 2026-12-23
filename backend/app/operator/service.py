@@ -34,7 +34,7 @@ _SERVER_NAMES = {"opencode": "OpenCode", "codex": "Codex"}  # an agent's backgro
 # Start's refusal without setup 2b: the Operator never runs as the owner.
 RESERVED_SLUG = ("The name 'super' is reserved for the super-operator, so this workflow's Operator cannot "
                  "start: rename the workflow, then start it.")
-NO_2B = ("The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the "
+NO_2B = (f"The Operator runs as its own OS user: run sudo {files.SETUP_SCRIPT}, then set the "
          "variables it prints in .env (see docs/guide/operator.md).")
 
 

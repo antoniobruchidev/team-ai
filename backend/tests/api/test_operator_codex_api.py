@@ -19,6 +19,7 @@ from app.main import create_app
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.transcript.codex import Conversation
+import procs
 from op_user import as_operator_user
 
 HERE = Path(__file__).resolve().parent
@@ -103,26 +104,12 @@ def _entries(log: Path) -> list[dict]:
 
 
 def pid_alive(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state != "Z"
+    return procs.alive(pid)
 
 
 def started_by_this_test(log: Path) -> list[int]:
     """Live processes whose env carries this test's fake log: its fake servers, panes and sudos."""
-    mark = f"FAKE_CODEX_LOG={log}".encode()
-    found = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit() or int(d.name) == os.getpid():
-            continue
-        try:
-            if mark in (d / "environ").read_bytes().split(b"\0") and pid_alive(int(d.name)):
-                found.append(int(d.name))
-        except OSError:
-            continue
-    return found
+    return [pid for pid in procs.with_env(f"FAKE_CODEX_LOG={log}") if pid != os.getpid()]
 
 
 def _with_server(c) -> list[dict]:
@@ -296,8 +283,8 @@ def codex_pids(c):
     # The pane's sudo forks its child a moment after the spawn.
     real = _wait(lambda: len(pids := s.agent.kill_pids(s.launched, None)) == 2 and pids)
     for pid in real:  # codex itself, never a sudo process or its monitor
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-        assert b"codex" in cmd and b"fake_sudo" not in cmd
+        cmd = procs.cmdline(pid)
+        assert "codex" in cmd and "fake_sudo" not in cmd
     sudo = [s.launched.proc.pid, s.launched.state.server.pid]
     c.seen_pids.extend(real + sudo)
     return real, sudo

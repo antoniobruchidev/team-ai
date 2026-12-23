@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 import httpx
 
+from app.operator import macproc
 from app.transcript.claude import Follower
 
 log = logging.getLogger(__name__)
@@ -1402,6 +1403,9 @@ _OUTPUT_RELAYS: list[threading.Thread] = []  # joined before exit so no output i
 
 def proc_parent(pid: int) -> int | None:
     """The parent of `pid`: field 4 of /proc/<pid>/stat, which follows the parenthesised name."""
+    if sys.platform == "darwin":
+        proc = macproc.info(pid)
+        return None if proc is None else proc.ppid
     try:
         return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
     except (OSError, ValueError, IndexError):

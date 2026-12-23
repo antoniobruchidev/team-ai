@@ -20,6 +20,8 @@ import pytest
 from app.superop import reviewer
 from app.superop.packet import Packet
 
+import procs
+
 APPROVE = {"verdict": "approve", "reasons": ["it fetches the page the goal names and nothing else"], "flags": []}
 GOOD = "the fetch goes to the site the workflow's goal names, nothing else"
 
@@ -79,11 +81,7 @@ def _gone(pid: int, wait: float = 5.0) -> bool:
     """True once `pid` is no longer a running process (gone, or a zombie waiting for its reaper)."""
     end = time.monotonic() + wait
     while time.monotonic() < end:
-        try:
-            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except (OSError, IndexError):
-            return True
-        if state in ("Z", "X"):
+        if not procs.alive(pid):
             return True
         time.sleep(0.05)
     return False
