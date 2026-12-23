@@ -707,11 +707,11 @@ def test_a_teamai_that_is_there_again_is_never_finished_off(ready, half, tmp_pat
 
 def test_an_install_forgets_an_uninstall_that_was_cut_off_in_the_program(ready, half):
     half()
-    upgrade.delete(ready.previous)
     come_back(ready)
-    assert (ready.root / uninstall.REST).exists()
+    assert (ready.root / uninstall.REST).exists() and ready.previous.exists()
     assert run(Computer(ready, ()), "install") == 0
-    assert not (ready.root / uninstall.REST).exists()
+    assert not (ready.root / uninstall.REST).exists() and ready.app.exists()
+    assert not ready.previous.exists()  # half deleted, and nothing else would delete it before the next upgrade
 
 
 def test_finishing_leaves_other_things_and_says_a_true_command(ready, half, tmp_path):

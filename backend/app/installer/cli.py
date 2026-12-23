@@ -87,7 +87,7 @@ def _install(ctx: Ctx) -> int:
             raise StepFailed(f"There is no TeamAI in {ctx.paths.app} to upgrade.")
         upgrade.upgrade(ctx, service.installed_version(ctx.paths, ctx.paths.next))
         return 0
-    uninstall.forget_the_rest(ctx.paths)
+    uninstall.forget_the_rest(ctx.sys, ctx.paths)
     version, was_finished, ran = service.installed_version(ctx.paths), ctx.state.finished, []
     ctx.state.save()  # from here on, a stopped install is known as the installer's own
     left_out = False

@@ -956,9 +956,11 @@ def _finish_text(paths: Paths, plan: _Plan, closing: list[str]) -> str:
     return re.sub(r"@([A-Z_]+)@", lambda name: values[name[1]], _FINISH)
 
 
-def forget_the_rest(paths: Paths) -> None:
+def forget_the_rest(sys: System, paths: Paths) -> None:
     """For an install after an uninstall that was cut off: from now on there is a program again."""
-    (paths.root / REST).unlink(missing_ok=True)
+    if (paths.root / REST).exists():
+        upgrade.delete_or_say(sys, paths.previous)  # half deleted
+        (paths.root / REST).unlink()
 
 
 def _remove_program(ctx: "Ctx", plan: _Plan, closing: list[str]) -> None:
@@ -984,7 +986,7 @@ def _remove_program(ctx: "Ctx", plan: _Plan, closing: list[str]) -> None:
     _run(sys, plan, "command", f"{paths.command} could not be removed")
     if "command" in plan.commands:  # while it is there, it needs the script
         sys.run(["sync", "-f", str(paths.command.parent)], timeout=None)
-    forget_the_rest(paths)
+    forget_the_rest(sys, paths)
     if others := _others(paths):
         sys.say("This is not TeamAI's, so it was left there: " + ", ".join(map(str, others)))
     elif paths.root.exists():
