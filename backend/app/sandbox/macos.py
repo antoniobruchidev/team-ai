@@ -25,7 +25,7 @@ from .core import Limits, Mount, SandboxUnavailable, mb_text
 from .interpreter import InterpreterFolders, last_line
 from .localrelay import LocalRelay
 from .macprocs import scratch_folders, wipe
-from .macprofile import PATH, SANDBOX_EXEC, command, profile
+from .macprofile import PATH, SANDBOX_EXEC, command, links, profile
 from .macwatch import Run, Watcher
 from .netproxy import NetProxy
 from .paths import canonical
@@ -142,6 +142,9 @@ class MacSandbox(InterpreterFolders):
         await sb._check_network()
         return sb
 
+    def _test_limits(self) -> Limits:
+        return Limits(memory_mb=min(Limits().memory_mb, self.memory_max_mb))
+
     async def _self_test(self) -> None:
         """One run, which must find closed what must be closed, and be seen by the watcher's calls."""
         try:
@@ -155,7 +158,7 @@ class MacSandbox(InterpreterFolders):
             spawned = await self.spawn(
                 [self.base_python, "-I", "-S", "-c", SELF_TEST, str(canary),
                  str(listener.sockets[0].getsockname()[1]), str(os.getpid())],
-                python=self.base_python, limits=Limits(), network=False, mounts=[], timeout_s=60)
+                python=self.base_python, limits=self._test_limits(), network=False, mounts=[], timeout_s=60)
             try:
                 lines = []
                 while line := await asyncio.wait_for(spawned.proc.stdout.readline(), 30):
@@ -183,7 +186,7 @@ class MacSandbox(InterpreterFolders):
         self.network = True
         try:
             spawned = await self.spawn([self.base_python, "-I", "-S", "-c", NETWORK_TEST], python=self.base_python,
-                                       limits=Limits(), network=True, mounts=[], timeout_s=60)
+                                       limits=self._test_limits(), network=True, mounts=[], timeout_s=60)
             try:
                 out, err = await asyncio.wait_for(spawned.proc.communicate(), 30)
             finally:
@@ -283,7 +286,7 @@ class MacSandbox(InterpreterFolders):
                 await relay.listen([h for h, _ in pairs])
             text, params = profile(marks=[self._mark(self.prefix), self._mark(self.instance), run.mark],
                                    reads=[*(str(canonical(p)) for p in paths), *reads], writes=writes,
-                                   scratch=str(run.scratch), seen=[python, *(str(p) for p in paths)],
+                                   scratch=str(run.scratch), seen=sorted({k for p in (python, *paths) for k in links(str(p))}),
                                    connect=sorted(set(connect)), listen=inside)
             proc = await asyncio.create_subprocess_exec(
                 *command(argv, text, params, self._process_ceiling(limits)), stdin=asyncio.subprocess.PIPE,

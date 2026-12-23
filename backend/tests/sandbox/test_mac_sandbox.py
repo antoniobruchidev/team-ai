@@ -69,7 +69,7 @@ async def sb(make_sandbox):
     return await make_sandbox()
 
 
-async def _spawn(sb, code, *, limits=Limits(), network=False, mounts=(), timeout=60, **kw):
+async def _spawn(sb, code, *, limits=Limits(memory_mb=256), network=False, mounts=(), timeout=60, **kw):
     return await sb.spawn([PY, "-I", "-c", code], python=PY, limits=limits, network=network, mounts=list(mounts),
                           timeout_s=timeout, **kw)
 
@@ -374,7 +374,7 @@ async def test_unix_sockets_outside_stay_closed(sb):
             """)
     finally:
         server.close()
-        os.unlink(path)
+        Path(path).unlink(missing_ok=True)
     assert got == []
 
 

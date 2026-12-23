@@ -5,6 +5,7 @@ rules name real paths: macOS judges a file by its real path, whatever link led t
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -35,11 +36,26 @@ def ancestors(paths: list[str]) -> list[str]:
     return sorted({str(p) for path in paths for p in Path(path).parents})
 
 
+def links(path: str) -> list[str]:
+    """Every link on the way from path to the real file (an environment's python leads through several)."""
+    found, todo = [], [p for p in Path(path).parts[1:]]
+    at = "/"
+    while todo and len(found) < 40:
+        step = os.path.join(at, todo.pop(0))
+        if os.path.islink(step):
+            found.append(step)
+            target = os.path.normpath(os.path.join(at, os.readlink(step)))
+            at, todo = "/", [*Path(target).parts[1:], *todo]
+        else:
+            at = step
+    return found
+
+
 def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: str, seen: list[str] = [],
             connect: list[int] = [], listen: list[int] = []) -> tuple[str, dict[str, str]]:
     """The profile and its parameters (paths are parameters, never part of the text).
 
-    reads and writes: folders. seen: more paths whose folders above may be looked at (a path through a link).
+    reads and writes: folders. seen: links, which may be looked at too, as the folders above them.
     connect and listen: ports of this Mac's loopback, the only network there is."""
     params: dict[str, str] = {}
 
@@ -65,7 +81,7 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
         "(allow file-read-metadata "
-        + each("literal", sorted({*LINKS, *ancestors([*folders, *SYSTEM_FILES, *seen])})) + ")",
+        + each("literal", sorted({*LINKS, *seen, *ancestors([*folders, *SYSTEM_FILES, *seen])})) + ")",
         "(allow file-read* " + each("literal", SYSTEM_FILES) + " " + each("subpath", folders)
         + ' (subpath "/dev/fd"))',
         "(allow process-exec " + each("subpath", folders) + ")",

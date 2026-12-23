@@ -14,7 +14,7 @@ import pytest
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, set_sandbox
 from app.sandbox import core, macprocs, paths
 from app.sandbox.macnet import Here, parse_ifconfig
-from app.sandbox.macprofile import SANDBOX_EXEC, ancestors, command, profile
+from app.sandbox.macprofile import SANDBOX_EXEC, ancestors, command, links, profile
 from app.sandbox.macprocs import Usage, folder_bytes, scratch_folders, wipe
 from app.sandbox.macwatch import MB, Run, Watcher
 from app.sandbox.netproxy import NetProxy, plain_request, reachable
@@ -88,6 +88,18 @@ def test_profile_ports_are_loopback_only():
 def test_profile_refuses_a_mark_that_is_not_a_plain_name():
     with pytest.raises(ValueError):
         _profile(marks=['a") (allow default) ("'])
+
+
+def test_every_link_on_the_way_is_found(tmp_path):
+    real = Path(os.path.realpath(tmp_path))
+    (real / "py-3.13.1" / "bin").mkdir(parents=True)
+    (real / "py-3.13.1" / "bin" / "python3.13").touch()
+    (real / "py-3.13").symlink_to("py-3.13.1")
+    (real / "env").mkdir()
+    (real / "env" / "python3").symlink_to(real / "py-3.13" / "bin" / "python3.13")
+    (real / "env" / "python").symlink_to("python3")
+    assert links(str(real / "env" / "python")) == [str(real / p) for p in ("env/python", "env/python3", "py-3.13")]
+    assert links(str(real / "env")) == []
 
 
 def test_command_runs_the_code_only_through_sandbox_exec():
@@ -440,6 +452,7 @@ def test_the_owners_library_is_refused_on_a_mac(monkeypatch, settings, tmp_path)
     (home / "Library" / "LaunchAgents").mkdir(parents=True)
     (home / "stuff").mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(paths, "REPO", tmp_path / "repo")  # the tests' folder may be in the real one
     monkeypatch.setattr(paths, "canonical", lambda p: Path(os.path.realpath(p)))
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "apps" in paths.refused_reason(home / "Library" / "LaunchAgents", settings)
