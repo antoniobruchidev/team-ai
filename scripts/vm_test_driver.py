@@ -1365,7 +1365,7 @@ def leftovers(m: Machine) -> None:
         if way == "setup":
             done = m.terminal("row-12-setup", "teamai setup", [*SETUP, MENU_END])
             m.check(f"the setup ends well {when}", done.code == 0, f"exit {done.code}: {done.text.strip()[-300:]}")
-            compare_operator(m, when, files)
+            compare_operator(m, when, files, archived=True)
         else:
             uninstall_aside(m, "row-12-uninstall", when)
         look_at_kept(m, number, when)
