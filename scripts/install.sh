@@ -5,7 +5,8 @@
 #
 # It checks the computer, installs missing system packages, downloads the release into /opt/teamai and
 # makes its Python environment. Then it hands over to `python -m app.installer`, which sets up the rest.
-# Run it as your normal user. Every command that needs sudo is shown first and waits for your yes.
+# Run it as your normal user. It first checks that you may use sudo (`sudo -n true`, `sudo -v`). After that,
+# every command that needs sudo is shown first and waits for your yes.
 #
 # Everything is in functions, called on the last line: a download cut short runs nothing.
 # Questions use the terminal, because the pipe takes standard input.

@@ -10,7 +10,7 @@ On Ubuntu 24.04 or newer, or Debian 12 or newer, run this as your normal user:
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
 ```
 
-It installs TeamAI and runs it in the background. It also connects Claude or Codex for the Operator and, if you want them, phone access, voice and the terminal password. It shows each `sudo` command and waits for your yes. What it does, other systems, upgrade and uninstall are in [docs/guide/install.md](docs/guide/install.md).
+It installs TeamAI and runs it in the background. It also connects Claude or Codex for the Operator and, if you want them, phone access, voice and the terminal password. First it says that it checks whether you may use `sudo`, and runs `sudo -n true` and, if that is not enough, `sudo -v`, which may ask for your password. After that, it shows every `sudo` command before it runs, and waits for your yes. What it does, other systems, upgrade and uninstall are in [docs/guide/install.md](docs/guide/install.md).
 
 ## Install by hand
 

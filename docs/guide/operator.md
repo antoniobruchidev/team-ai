@@ -108,9 +108,11 @@ HARNESS_OPERATOR_REPOS=/var/lib/harness/repos
 
 With Codex alone, also add `HARNESS_DEFAULT_OPERATOR_AGENT=codex`, so that new workflows do not get a Claude Code Operator that cannot start. The super-operator is not available then: it needs Claude Code.
 
-The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
+The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary. Re-run it also after a system upgrade that brings a new Python: without that, the Operator starts without its tools.
 
 Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default Operator directory sits under your own token directory, which the Operator's user cannot read.
+
+The Operator can read files of yours that are open to other users of the computer. The script checks your token, your tickets and `workflows`, not the rest. If your home folder is open to others, you can close it with `chmod o-rwx ~`, but not when TeamAI's own folder is in there: the Operator has to read that.
 
 ### The Operator's own repos
 

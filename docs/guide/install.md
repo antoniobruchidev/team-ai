@@ -4,7 +4,7 @@
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
 ```
 
-Run it in a terminal, as your normal user, not as root. It asks questions and says what each step does. First it checks that you may use `sudo`, which may ask for your password. After that, it shows every `sudo` command before it runs, and waits for your yes. Where a question has a `[y/N]`, Enter means no.
+Run it in a terminal, as your normal user, not as root. It asks questions and says what each step does. First it says that it checks whether you may use `sudo`, and runs `sudo -n true` and, if that is not enough, `sudo -v`, which may ask for your password. After that, it shows every `sudo` command before it runs, and waits for your yes. Where a question has a `[y/N]`, Enter means no.
 
 To set up a copy you can change as a developer, follow [Setup and run](setup-and-run.md) instead.
 
@@ -19,7 +19,7 @@ To set up a copy you can change as a developer, follow [Setup and run](setup-and
 
 The processor must be 64-bit: x86_64 or arm64 (`aarch64`). arm64 is not tested yet. The disk that holds `/opt` needs 2 GB free. The downloads for Codex and for voice need more.
 
-The installer does not touch a TeamAI that was set up by hand. If it finds one, or finds port 7440 taken, it says so and changes nothing.
+The installer does not touch a TeamAI that was set up another way. If it finds one, or a systemd user service named `teamai` that it did not make, or finds port 7440 taken, it says so and changes nothing.
 
 ## Read the script first
 
@@ -71,6 +71,10 @@ Commands that only look something up are listed together and asked once. Upgrade
 
 You can stop at any time with Ctrl-C. Run the same command again and it goes on from what is left. What is done already is not done again.
 
+Once all is installed, the same command only checks. It may ask to look at the Operator's sign-in: Enter means no, and nothing is changed. If the check finds that TeamAI has to restart, it asks before it stops a run or an Operator at work.
+
+**After you upgrade your system** to a release with a new Python (Debian 12 to 13, for example), run the install command again. It makes TeamAI's Python environment again, and then the Operator's, with the same `sudo` command as the first time.
+
 The installer keeps a log in `~/.local/state/teamai/install.log`. Only you can read it, and tokens, passwords and pairing links are left out of it.
 
 ## Your subscription
@@ -79,6 +83,8 @@ It asks which one the Operator uses: Claude, ChatGPT (with Codex), both, or late
 
 - **Claude** needs Claude Code at `~/.local/bin/claude`. If it is not there, the installer offers to run Anthropic's own installer, `https://claude.ai/install.sh`. It also asks whether the [super-operator](operator.md) may read the Operators' conversations. Enter means yes. The Operator's sign-ins stay closed to it.
 - **Codex** is downloaded for the Operator's user only (about 420 MB). A Codex of your own is not used or changed. The installer then tests Codex's sandbox. If it does not work on your computer, it says so: a Codex Operator is not safe to run there yet. See [Operator](operator.md).
+
+The Operator runs as another user of the computer, so it can read what is open to all users. New systems close your home folder to others, but one made by an older system may still be open. The installer looks. If yours is open, it says so and offers to close it with `chmod o-rwx`, without `sudo`. Enter means no.
 
 Then you sign in, in the same terminal, for the Operator's user. With Codex alone the Operator works, but the super-operator does not, because it needs Claude Code.
 
