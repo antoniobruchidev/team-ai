@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Tries the installer on a clean, throwaway virtual machine:
 #
-#   scripts/vm-test.sh [--keep] [--with PACKAGE]... IMAGE SCENARIO...
+#   scripts/vm-test.sh [--keep] [--downloads] [--with PACKAGE]... IMAGE SCENARIO...
 #
 #   IMAGE      ubuntu-24.04, ubuntu-26.04, debian-12 or debian-13 (amd64)
 #   SCENARIO   one or more scenarios of scripts/vm_test_driver.py, such as install; they follow each other on
 #              the same machine
 #   --keep     leaves the machine running at the end, and says how to enter and stop it
+#   --downloads  gives tester the Python packages that pip downloaded in an earlier run with this option and image,
+#              for a slow line. pip still compares them with their checksums. Such a machine is not clean
 #   --with     first installs a system package that this image lacks and other computers may have
 #
 # The machine is made from the distribution's official cloud image, compared with its published
@@ -318,6 +320,26 @@ chown tester: /home/tester/.gitconfig
 EOF
 }
 
+# pip's own cache of what it downloaded, by image, because the Python versions differ.
+give_downloads() {
+  local cache="$STORE/downloads/$1.tar"
+  echo "NOT A CLEAN MACHINE: pip has the downloads of an earlier run" >>"$RUN/checks.txt"
+  if [ ! -f "$cache" ]; then say "No downloads of an earlier run yet"; return 0; fi
+  as_root 'install -d -o tester -g tester -m 700 /home/tester/.cache && tar -C /home/tester/.cache -x --no-same-owner &&
+    chown -R tester: /home/tester/.cache/pip' <"$cache"
+}
+
+take_downloads() {
+  local cache="$STORE/downloads/$1.tar"
+  if [ -f "$cache" ]; then return 0; fi
+  mkdir -p "$STORE/downloads"
+  if as_root '[ -d /home/tester/.cache/pip ] && tar -C /home/tester/.cache -c pip' >"$cache.$$"; then
+    mv -- "$cache.$$" "$cache"
+  else
+    rm -f -- "$cache.$$"
+  fi
+}
+
 clean_up() {
   local status=$?
   trap - EXIT
@@ -341,10 +363,11 @@ clean_up() {
 
 main() {
   KEEP=no
-  local extra=()
+  local extra=() downloads=no status=0
   while :; do
     case "${1:-}" in
       --keep) KEEP=yes; shift ;;
+      --downloads) downloads=yes; shift ;;
       --with) [ $# -ge 2 ] || die "--with needs a package"; extra+=("$2"); shift 2 ;;
       *) break ;;
     esac
@@ -378,10 +401,13 @@ main() {
       die "the extra packages could not be installed: $RUN/with.txt"
     echo "NOT A CLEAN MACHINE: installed first: ${extra[*]}" >>"$RUN/checks.txt"
   fi
+  if [ "$downloads" = yes ]; then give_downloads "$image"; fi
   give_release
   ssh_options >"$RUN/ssh_options"
   python3 "$HERE/vm_test_driver.py" "$@" --image "$image" --run "$RUN" --port "$PORT" \
-    --url "https://$RELEASE_HOST:8443/teamai.sh"
+    --url "https://$RELEASE_HOST:8443/teamai.sh" || status=$?
+  if [ "$downloads" = yes ]; then take_downloads "$image"; fi
+  return "$status"
 }
 
 main "$@"
