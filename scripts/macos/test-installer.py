@@ -139,10 +139,13 @@ def site_has(version: str) -> None:
 def clean_mac() -> None:
     print(out("sw_vers; uname -m; echo; xcode-select -p; ls -d /Library/Developer/CommandLineTools /usr/local /opt/* 2>&1; "
               "ls -ld /etc/sudoers.d ~ ~/Library ~/Library/LaunchAgents 2>&1"))
-    for place in ("/opt/homebrew", "/usr/local", "/Library/Frameworks/Python.framework"):
+    for place in ("/opt/homebrew", "/Library/Frameworks/Python.framework"):
         if Path(place).exists():
             out(f"sudo mv {place} {Path(place).parent}/away-{Path(place).name}")
-    out("sudo mkdir -m 755 /usr/local")  # macOS brings it, empty
+    # macOS brings /usr/local, empty, and lets nobody move the folder itself.
+    out("sudo mkdir -p /opt/away-local; sudo find /usr/local -mindepth 1 -maxdepth 1 -exec mv {} /opt/away-local/ ';'")
+    left = out("ls -A /usr/local; ls /opt/homebrew/bin/git /usr/local/bin/git 2>/dev/null")
+    check("Homebrew and all in /usr/local is out of the way", not left, left)
     for name in (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"):
         (HOME / name).unlink(missing_ok=True)
     out("rm -rf ~/.local/bin ~/.cargo ~/.pyenv; hash -r")
