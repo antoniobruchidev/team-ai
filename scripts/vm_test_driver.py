@@ -1735,6 +1735,8 @@ def home_755(m: Machine) -> None:
 
 
 UNITS = f"{HOME}/.config/systemd/user"
+# Works also before D-Bus is installed, which Debian 12 does not have.
+USER_SYSTEMCTL = "runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user"
 THEIRS = """\
 [Service]
 ExecStart=/usr/bin/sleep infinity
@@ -1749,12 +1751,12 @@ def give_unit(m: Machine, verb: str) -> str:
 cat >{UNITS}/teamai.service <<'UNIT'
 {THEIRS}UNIT
 chown tester: {UNITS}/teamai.service
-systemctl --user -M tester@ daemon-reload; systemctl --user -M tester@ {verb} teamai""")
+{USER_SYSTEMCTL} daemon-reload; {USER_SYSTEMCTL} {verb} teamai""")
     return unit_process(m)
 
 
 def unit_process(m: Machine) -> str:
-    return m.root("systemctl --user -M tester@ show teamai -p ActiveState,MainPID --value; "
+    return m.root(f"{USER_SYSTEMCTL} show teamai -p ActiveState,MainPID --value; "
                   f"sha256sum {UNITS}/teamai.service 2>&1", check=False)
 
 
@@ -1778,10 +1780,11 @@ def is_refused(m: Machine, name: str, place: str) -> str:
 
 def foreign_unit(m: Machine) -> None:
     m.terminal("first-login", "true", [])  # what a login leaves is not the installer's
+    m.root("loginctl enable-linger tester; sleep 3")  # the person's service runs without a login
     before = give_unit(m, "start")
     is_refused(m, "unit-at-home", f"{UNITS}/teamai.service")
     m.check("the person's service runs on", before.startswith("active") and unit_process(m) == before, unit_process(m))
-    m.root(f"systemctl --user -M tester@ stop teamai; mv {UNITS}/teamai.service /etc/systemd/user/; systemctl --user -M tester@ daemon-reload")
+    m.root(f"{USER_SYSTEMCTL} stop teamai; mv {UNITS}/teamai.service /etc/systemd/user/; {USER_SYSTEMCTL} daemon-reload")
     is_refused(m, "unit-for-all", "/etc/systemd/user/teamai.service")
     m.root(f"""rm /etc/systemd/user/teamai.service
 runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Service]\\nEnvironment=OWN=1\\n" >{UNITS}/teamai.service.d/own.conf'""")
@@ -1792,9 +1795,9 @@ runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Servic
     # As it says: away, install, back.
     m.root(f"mv {UNITS}/teamai.service.d /root/away")
     be_installed(m)
-    m.root(f"mv /root/away {UNITS}/teamai.service.d; systemctl --user -M tester@ daemon-reload; systemctl --user -M tester@ restart teamai; "
+    m.root(f"mv /root/away {UNITS}/teamai.service.d; {USER_SYSTEMCTL} daemon-reload; {USER_SYSTEMCTL} restart teamai; "
            f"for i in $(seq 60); do curl -fs -m 3 {SIGN_IN}healthz && break; sleep 2; done")
-    used = m.root("systemctl --user -M tester@ show teamai -p Environment", check=False)
+    used = m.root(f"{USER_SYSTEMCTL} show teamai -p Environment", check=False)
     m.check("with the drop-in back in its place, TeamAI uses it", "OWN=1" in used, used)
     run_again(m, "drop-in-back", operator=True)
 
@@ -1809,8 +1812,8 @@ runuser -u tester -- sh -c 'mkdir -p {UNITS}/teamai.service.d && printf "[Servic
             and f"did not write {UNITS}/teamai.service" in end, f"exit {done.code}: {done.text.strip()[-500:]}")
     m.check("the person's service was neither stopped nor changed", before.startswith("active") and unit_process(m) == before,
             unit_process(m))
-    m.root(f"systemctl --user -M tester@ disable --now teamai; rm -r {UNITS}/teamai.service {UNITS}/teamai.service.d; "
-           "systemctl --user -M tester@ daemon-reload")
+    m.root(f"{USER_SYSTEMCTL} disable --now teamai; rm -r {UNITS}/teamai.service {UNITS}/teamai.service.d; "
+           f"{USER_SYSTEMCTL} daemon-reload")
     look_if_clean(m, "after that uninstall", KEPT)
 
 
@@ -1875,6 +1878,7 @@ def old_python(m: Machine) -> None:
     done = m.terminal("old-python-setup", "teamai setup", [*YES_TO_SUDO, ALLOW, MENU_END])
     look_at_repair(m, done, "from `teamai setup`", before, files)
 
+    files = operator_files(m)  # the look at the work folders has added a line to the notes
     make_old(m, MCP, "/opt/teamai/app/backend/.venv")
     done = m.terminal("old-python-install", m.command, [*YES_TO_SUDO, ALLOW])
     look_at_repair(m, done, "from the install command", before, files)
@@ -1902,7 +1906,7 @@ DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none 
             f"{now}, Python {was[0]} before, {python_of(m)[0]} now".replace("\n", ", "))
     m.check("the Operator's tools are gone with it", not mcp_answers(m))
     m.fact("TeamAI after the system upgrade, before the command", m.root(
-        f"curl -sS -m 5 {SIGN_IN}healthz 2>&1; systemctl --user -M tester@ status teamai --no-pager 2>&1 | tail -15", check=False))
+        f"curl -sS -m 5 {SIGN_IN}healthz 2>&1; {USER_SYSTEMCTL} status teamai --no-pager 2>&1 | tail -15", check=False))
     done = m.terminal("system-upgrade", m.command, [*YES_TO_SUDO, ALLOW])
     m.fact("the same command after the system upgrade", done.text)
     healthy(m, "after the same command")
@@ -1914,7 +1918,7 @@ DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none 
 
 
 def tear(m: Machine, size: int) -> None:
-    m.root(f"truncate -s {size} {UNITS}/teamai.service; systemctl --user -M tester@ daemon-reload; sync")
+    m.root(f"truncate -s {size} {UNITS}/teamai.service; {USER_SYSTEMCTL} daemon-reload; sync")
     left = m.root(f"stat -c %s {UNITS}/teamai.service")
     m.check(f"our unit is torn to {size} bytes", left == str(size), left)
 

@@ -7,8 +7,8 @@
 #   SCENARIO   one or more scenarios of scripts/vm_test_driver.py, such as install; they follow each other on
 #              the same machine
 #   --keep     leaves the machine running at the end, and says how to enter and stop it
-#   --downloads  gives tester the Python packages that pip downloaded in an earlier run with this option and image,
-#              for a slow line. pip still compares them with their checksums. Such a machine is not clean
+#   --downloads  gives the machine what pip and apt downloaded in an earlier run with this option and image, for a
+#              slow line. Both still compare it with their checksums. Such a machine is not clean
 #   --with     first installs a system package that this image lacks and other computers may have
 #
 # The machine is made from the distribution's official cloud image, compared with its published
@@ -321,24 +321,29 @@ chown tester: /home/tester/.gitconfig
 EOF
 }
 
-# pip's own cache of what it downloaded, by image, because the Python versions differ.
+# pip's own cache of what it downloaded, and apt's, by image, because the versions differ.
 give_downloads() {
-  local cache="$STORE/downloads/$1.tar"
-  echo "NOT A CLEAN MACHINE: pip has the downloads of an earlier run" >>"$RUN/checks.txt"
-  if [ ! -f "$cache" ]; then say "No downloads of an earlier run yet"; return 0; fi
-  as_root 'install -d -o tester -g tester -m 700 /home/tester/.cache && tar -C /home/tester/.cache -x --no-same-owner &&
-    chown -R tester: /home/tester/.cache/pip' <"$cache"
+  local cache="$STORE/downloads/$1.tar" packages="$STORE/downloads/$1-apt.tar"
+  echo "NOT A CLEAN MACHINE: pip and apt have the downloads of an earlier run" >>"$RUN/checks.txt"
+  if [ -f "$cache" ]; then
+    as_root 'install -d -o tester -g tester -m 700 /home/tester/.cache && tar -C /home/tester/.cache -x --no-same-owner &&
+      chown -R tester: /home/tester/.cache/pip' <"$cache"
+  else say "No downloads of pip from an earlier run yet"; fi
+  if [ -f "$packages" ]; then as_root 'tar -C /var/cache/apt/archives -x --no-same-owner' <"$packages"
+  else say "No downloads of apt from an earlier run yet"; fi
+}
+
+keep_download() { # keep_download FILE COMMAND: what the command in the machine prints, unless it was kept before
+  if [ -f "$1" ]; then return 0; fi
+  mkdir -p "$STORE/downloads"
+  if as_root "$2" >"$1.$$"; then mv -- "$1.$$" "$1"; else rm -f -- "$1.$$"; fi
 }
 
 take_downloads() {
-  local cache="$STORE/downloads/$1.tar"
-  if [ -f "$cache" ]; then return 0; fi
-  mkdir -p "$STORE/downloads"
-  if as_root '[ -d /home/tester/.cache/pip ] && tar -C /home/tester/.cache -c pip' >"$cache.$$"; then
-    mv -- "$cache.$$" "$cache"
-  else
-    rm -f -- "$cache.$$"
-  fi
+  keep_download "$STORE/downloads/$1.tar" '[ -d /home/tester/.cache/pip ] && tar -C /home/tester/.cache -c pip'
+  # Not those of a system upgrade, which are hundreds of megabytes.
+  keep_download "$STORE/downloads/$1-apt.tar" 'cd /var/cache/apt/archives && ls *.deb >/dev/null &&
+    [ "$(du -sm . | cut -f1)" -lt 200 ] && tar -c *.deb'
 }
 
 clean_up() {
