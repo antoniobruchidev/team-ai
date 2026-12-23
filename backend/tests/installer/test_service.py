@@ -311,6 +311,20 @@ def test_remove_ends_our_own_teamai_that_still_runs_under_a_unit_of_the_person(p
     assert "systemctl --user stop teamai" in system.calls and paths.unit.read_text() == BY_HAND
 
 
+@pytest.mark.parametrize("ours", [True, False])
+def test_its_live_work_is_asked_about_first(paths, teamai, system_root, ours):
+    with_token(paths, teamai)
+    recorded(paths)
+    put_in_place_of_ours(paths)
+    process = system_root / f"proc/{ServiceSystem.PID}"
+    process.mkdir(parents=True)
+    (process / "cwd").symlink_to(paths.app / "backend" if ours else "/home/someone/team-ai/backend")
+    teamai.answers["/api/workflows"] = WORK
+    system = ServiceSystem([""], running=True)
+    assert service.agree_to_stop(system, paths) is not ours
+    assert ("Leaflets" in system.output.getvalue()) is ours
+
+
 def test_start_writes_the_unit_and_restarts(paths, teamai):
     recorded(paths)
     with_token(paths, teamai)

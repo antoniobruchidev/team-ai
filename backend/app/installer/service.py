@@ -401,7 +401,7 @@ def restart_if_needed(sys: System, paths: Paths, state: State) -> bool:
 
 def agree_to_stop(sys: System, paths: Paths) -> bool:
     """Whether TeamAI may be stopped. Asks only when that would end a run or an Operator."""
-    if is_anothers(paths) or not is_running(sys):
+    if is_anothers(paths) and not _runs_our_program(sys, paths) or not is_running(sys):
         return True  # there is nothing that this would stop
     agreed = _ask_to_stop(sys, paths)
     sys.put_off = not agreed
