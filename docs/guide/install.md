@@ -15,11 +15,27 @@ To set up a copy you can change as a developer, follow [Setup and run](setup-and
 | Ubuntu 24.04 or newer, Debian 12 or newer | It installs everything it needs. |
 | Other Linux with systemd and Python 3.11 or newer at `/usr/bin/python3` | It lists the missing packages, waits while you install them, then goes on. |
 | Linux without a systemd user session (containers, WSL without systemd), or an older Python | It says why and stops. |
-| macOS, Windows | Not supported yet. |
+| A Mac with macOS 15 or newer, with an Apple or an Intel chip | It installs everything it needs. See [On a Mac](#on-a-mac). |
+| An older macOS, Windows | Not supported. It says so and changes nothing. |
 
 The processor must be 64-bit: x86_64 or arm64 (`aarch64`). arm64 is not tested yet. The disk that holds `/opt` needs 2 GB free. The downloads for Codex and for voice need more.
 
 The installer does not touch a TeamAI that was set up another way. If it finds one, or a systemd user service named `teamai` that it did not make, or finds port 7440 taken, it says so and changes nothing.
+
+## On a Mac
+
+Run the same command in the Terminal app, logged in at the Mac's own screen, with an administrator account. What differs from Linux:
+
+- **git.** A new Mac has none. The installer opens Apple's own window that installs the "command line tools", waits until they are there, and goes on by itself. The download can take from a few minutes to an hour.
+- **Python.** TeamAI brings its own, into `/opt/teamai/python`. A Python that you have is not used or changed. You do not need Homebrew.
+- **When it runs.** TeamAI starts when you log in to the Mac, not before, and rests while the Mac sleeps. After a restart, log in once. macOS may tell you that a program can run in the background: that is TeamAI. If you switch it off in System Settings (General, Login Items & Extensions), it does not start any more.
+- **The service** is a LaunchAgent, `~/Library/LaunchAgents/dev.antoniobruchi.teamai.plist`. Its log is `~/Library/Logs/TeamAI/teamai.log`, never more than about 10 MB with the older part.
+- **Tailscale.** If it is missing, the installer shows [its download page](https://tailscale.com/download/mac) and waits while you install the app and sign in. The app works only while you are logged in.
+- **Voice.** The installer does not set up transcribe on a Mac, because it has not been tried there. You can use one on another computer, or the phone's own speech recognition.
+- **Removing the Operator's user.** macOS may refuse this to the Terminal app. The uninstaller then says so: allow the app in System Settings, under Privacy & Security, Full Disk Access, and run `teamai uninstall` again.
+- **sudo.** There are no commands for system packages, the sandbox or the start with the computer. The Operator's script is `setup-operator-user-macos.sh`, and its folders are in `/private/var/lib`.
+
+The steps, upgrade and uninstall below are otherwise the same. The sandbox and the Operator have some weaker limits on a Mac: see [Security](security.md) and [Operator](operator.md).
 
 ## Read the script first
 

@@ -4,7 +4,8 @@
 #   curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
 #
 # On Linux and on a Mac. It checks the computer, installs missing system packages, downloads the release into
-# /opt/teamai (on a Mac with a Python of its own) and makes its Python environment. Then it hands over to `python -m app.installer`, which sets up the rest.
+# /opt/teamai (on a Mac with a Python of its own) and makes its Python environment. Then it hands over to
+# `python -m app.installer`, which sets up the rest.
 # Run it as your normal user. It first checks that you may use sudo (`sudo -n true`, `sudo -v`). After that,
 # every command that needs sudo is shown first and waits for your yes.
 #

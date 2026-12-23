@@ -4,7 +4,7 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 ## Install
 
-On Ubuntu 24.04 or newer, or Debian 12 or newer, run this as your normal user:
+On Ubuntu 24.04 or newer, Debian 12 or newer, or a Mac with macOS 15 or newer, run this in a terminal as your normal user:
 
 ```bash
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
@@ -18,7 +18,7 @@ For development, or to set each part up yourself. These steps take a fresh machi
 
 ### 1. Requirements
 
-- **Linux with systemd.** Code nodes run in a sandbox built on bubblewrap and a systemd user session, and there is no unsandboxed fallback. macOS and Windows are untested, and code nodes cannot run there.
+- **Linux with systemd, or macOS 15 or newer.** On Linux, code nodes run in a sandbox built on bubblewrap and a systemd user session. On a Mac they run in macOS's own sandbox, with some [weaker limits](docs/guide/security.md). There is no unsandboxed fallback. Windows is untested, and code nodes cannot run there. On a Mac, the command above is the easy way: it brings a Python that the sandbox accepts, which Homebrew's is not.
 - **Python 3.11 or newer** (developed on 3.13) and **Node 24** (for example through [nvm](https://github.com/nvm-sh/nvm)).
 - **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2 dbus-user-session`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
 - Docker is not needed to run TeamAI.
