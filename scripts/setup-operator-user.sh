@@ -3,7 +3,7 @@
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #
-#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--no-claude]
+#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--no-claude] [--from-installer]
 #   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH] [--no-claude]   (no root, no changes)
 #
 # The Operator needs Claude Code or Codex. Claude Code is copied from the owner's ~/.local/bin/claude.
@@ -23,6 +23,7 @@
 # scripts/teamai-podman at /usr/local/libexec/teamai-podman, and the owner's sudo rule to run it as
 # that user); refused without /usr/bin/podman. A re-run without it keeps the rule while the wrapper
 # is installed.
+# --from-installer leaves out the steps printed at the end, which TeamAI's installer does itself.
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
 # to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
@@ -42,10 +43,11 @@ NO_CLAUDE=0
 PRINT_SUDOERS=0
 WITH_PODMAN=0
 OWNER_READS_HOME=0
+FROM_INSTALLER=0
 PODMAN_WRAPPER=/usr/local/libexec/teamai-podman
 
 usage() {
-  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--owner-reads-home] [--no-claude] | --print-sudoers" >&2; exit 2
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--owner-reads-home] [--no-claude] [--from-installer] | --print-sudoers" >&2; exit 2
 }
 
 while [ $# -gt 0 ]; do
@@ -60,6 +62,7 @@ while [ $# -gt 0 ]; do
     --podman) WITH_PODMAN=1; shift ;;
     --no-claude) NO_CLAUDE=1; shift ;;
     --owner-reads-home) OWNER_READS_HOME=1; shift ;;
+    --from-installer) FROM_INSTALLER=1; shift ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
     *) usage ;;
   esac
@@ -165,6 +168,16 @@ if [ "$PRINT_SUDOERS" -eq 1 ]; then
   exit 0
 fi
 
+# The operator can put a link anywhere in its home, and its own programs may run meanwhile. So what
+# is done in there is done as that user: a link then leads to nothing that it could not change itself.
+as_operator() { sudo -u "$OP_USER" -H "$@"; }
+
+folders_of_operator() { as_operator sh -c 'umask 022; mkdir -p -- "$@" && chmod 755 -- "$@"' sh "$@"; }
+
+copy_for_operator() { # copy_for_operator PROGRAM TARGET: root only opens PROGRAM, in the owner's home
+  as_operator sh -c 'umask 077; rm -f -- "$1.new" && cat >"$1.new" && chmod 755 -- "$1.new" && mv -Tf -- "$1.new" "$1"' sh "$2" <"$1"
+}
+
 # 1. Root only, and an owner to grant the rule to.
 if [ "$(id -u)" -ne 0 ]; then
   echo "run this with sudo" >&2; exit 1
@@ -201,31 +214,30 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then OP_HOME_MODE=750; fi
 install -d -o "$OP_USER" -g "$OP_USER" -m "$OP_HOME_MODE" "$OP_HOME"
 chmod "$OP_HOME_MODE" "$OP_HOME"
 if [ "$OWNER_READS_HOME" -eq 1 ] && [ -d "$OP_HOME/.claude/projects" ]; then
-  chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
-  chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
+  as_operator chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
+  as_operator chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
 fi
 if [ "$OWNER_READS_HOME" -eq 1 ]; then
-  chmod g-rwx "$OP_HOME/.codex/auth.json" 2>/dev/null || true
+  as_operator chmod g-rwx "$OP_HOME/.codex/auth.json" 2>/dev/null || true
 fi
 
 # 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it). The
 #    folder it goes in is made either way: OpenCode and Codex are copied there too.
-install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local" "$OP_HOME/.local/bin"
+folders_of_operator "$OP_HOME/.local" "$OP_HOME/.local/bin"
 if [ "$NO_CLAUDE" -eq 0 ]; then
   SRC="$(readlink -f "$OWNER_HOME/.local/bin/claude")"
   [ -x "$SRC" ] || { echo "no Claude Code at $OWNER_HOME/.local/bin/claude" >&2; exit 1; }
   VERSIONS="$OP_HOME/.local/share/claude/versions"
-  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/share" "$OP_HOME/.local/share/claude" "$VERSIONS"
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$SRC" "$VERSIONS/$(basename "$SRC")"
-  ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
-  chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
+  folders_of_operator "$OP_HOME/.local/share" "$OP_HOME/.local/share/claude" "$VERSIONS"
+  copy_for_operator "$SRC" "$VERSIONS/$(basename "$SRC")"
+  as_operator ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
 fi
 
 # 3b. Optional: a copy of OpenCode, next to the Claude Code one.
 if [ -n "$OPENCODE_SRC" ]; then
   OC_SRC="$(readlink -f "$OPENCODE_SRC")"
   [ -x "$OC_SRC" ] || { echo "no OpenCode at $OPENCODE_SRC" >&2; exit 1; }
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
+  copy_for_operator "$OC_SRC" "$OP_HOME/.local/bin/opencode"
 fi
 
 # 3d. Optional: rootless Podman for service nodes, as its own user (never the operator's). A subuid/subgid
@@ -249,21 +261,30 @@ fi
 #     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
 #     matches the rule path). The native binary is static: no Node needed. The copy is root's
 #     (the operator only reads and runs it), staged in a root-owned temp dir, never in a dir the
-#     operator can write, and moved into place whole (-T: never into a dir put at its path).
+#     operator can write, and moved into place whole (-T: never into a dir put at its path). Not in
+#     /tmp, which is often in memory: it is about 420 MB. Root enters the operator's lib dir, makes
+#     sure that no link led it elsewhere, and works on names in there only.
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
-  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/lib"
-  CX_STAGE="$(mktemp -d)"
+  folders_of_operator "$OP_HOME/.local/lib"
+  CX_TMP="${SETUP_OPERATOR_TEST_ROOT:-}/var/tmp"
+  find "$CX_TMP" -maxdepth 1 -type d -uid "$(id -u)" -name 'teamai-codex.*' -exec rm -rf -- {} +  # of a run cut off
+  CX_STAGE="$(mktemp -d "$CX_TMP/teamai-codex.XXXXXX")"
   trap 'rm -rf "$CX_STAGE"' EXIT
   install -d -o root -g root -m 755 "$CX_STAGE/codex"
   cp -a "$CX_VENDOR/." "$CX_STAGE/codex/"
   chown -R root:root "$CX_STAGE/codex"
   chmod -R go-w "$CX_STAGE/codex"  # cp -a copied the source's modes, the top dir's too
   printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_STAGE/wrapper"
-  rm -rf "$CX_LIB"
-  mv -T "$CX_STAGE/codex" "$CX_LIB"
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_STAGE/wrapper" "$OP_HOME/.local/bin/codex"
+  (
+    cd -P "$OP_HOME/.local/lib"
+    [ "$(pwd -P)" = "$(readlink -f "$OP_HOME")/.local/lib" ] ||
+      { echo "$OP_HOME/.local/lib leads to $(pwd -P), so Codex is not put there" >&2; exit 1; }
+    rm -rf ./codex
+    mv -T "$CX_STAGE/codex" ./codex
+  )
+  copy_for_operator "$CX_STAGE/wrapper" "$OP_HOME/.local/bin/codex"
   rm -rf "$CX_STAGE"
   trap - EXIT
 fi
@@ -380,6 +401,7 @@ fi
 if [ "$WITH_PODMAN" -eq 1 ]; then
   echo "Containers left under $OP_USER from before can be removed with: sudo -u $OP_USER podman rm -f --filter label=teamai.install"
 fi
+if [ "$FROM_INSTALLER" -eq 1 ]; then exit 0; fi
 cat <<DONE
 Done. Add to $REPO/.env:
 
@@ -400,7 +422,7 @@ DONE
 fi
 if with_codex; then
   cat <<DONE
-To use Codex (if installed with --codex), sign the operator in once, by device code:
+To use Codex, sign the operator in once, by device code:
 
 sudo -iu $OP_USER $OP_HOME/.local/bin/codex login --device-auth
 

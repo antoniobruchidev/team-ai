@@ -326,7 +326,7 @@ def test_codex_alone(paths, connect, codex):
     state = connect(system)
     call = setup_call(system)
     assert call.startswith(f"sudo bash {paths.app}/scripts/setup-operator-user.sh --owner {ME} --repo {paths.app} "
-                           "--no-claude --codex /")
+                           "--from-installer --no-claude --codex /")
     assert "--owner-reads-home" not in call
     assert system.program_was_there and not (paths.root / "download").exists()
     settings = paths.app / ".env"
@@ -609,6 +609,14 @@ def test_a_sign_in_that_stays_readable_stops_the_step(paths, connect, claude):
     assert not subscription.done(Ctx(system, paths, State.load(paths)))
 
 
+def test_a_stopped_check_is_asked_for_again_also_when_a_sign_in_is_missing(paths, connect, claude, codex):
+    system = Computer(["both", "", "y", "y", "y", "n", "continue", *["y"] * 3], open_logins=[CLAUDE_LOGIN], closes=False)
+    with pytest.raises(StepFailed, match="could not be closed"):
+        connect(system)
+    state = State.load(paths)
+    assert state.skipped == ["login-check"] and not subscription.done(Ctx(system, paths, state))
+
+
 def test_a_check_that_did_not_run_is_not_taken_for_closed(paths, connect, claude):
     system = Computer(["claude", "", *["y"] * 4], {READABLE: Result(1, "", "sudo: no")})
     with pytest.raises(StepFailed, match="could not be checked"):
@@ -691,7 +699,7 @@ def test_a_yes_for_claude_does_not_open_the_home_for_codex_alone(paths, connect,
     assert state.agents == ["codex"] and not state.owner_reads_home
     program = f"{paths.root}/download/codex/package/vendor/{platform.machine()}-unknown-linux-musl/bin/codex"
     assert setup_call(system) == (f"sudo bash {paths.app}/scripts/setup-operator-user.sh --owner {ME} "
-                                  f"--repo {paths.app} --no-claude --codex {program}")
+                                  f"--repo {paths.app} --from-installer --no-claude --codex {program}")
 
 
 @pytest.mark.parametrize("answer, code, error", [("n", 0, Declined), ("y", 1, StepFailed)])
@@ -774,6 +782,10 @@ def test_ctrl_c_at_the_sign_in_leaves_the_restart_and_the_check_for_the_next_run
     assert state.restart_needed and "login-check" in state.skipped
     system.signed.add("claude")  # it was, just before
     assert not subscription.done(Ctx(system, paths, state))
+    later = Computer(["later"])
+    state = connect(later, **{"skipped": state.skipped})
+    assert subscription.done(Ctx(later, paths, state))  # an answer is not asked for again
+    assert "login-check" in state.skipped  # and what is open stays known
 
 
 @pytest.mark.parametrize("answer, agents, kept", [

@@ -143,17 +143,28 @@ def _block(start: str, end: str) -> str:
     return text[i:text.index(end, i)]
 
 
+HELPERS = _block("as_operator() {", "# 1. Root only")
+# Drops `-u USER -H`: a test cannot become another user. What runs behind it knows that it did.
+SUDO_SHIM = """#!/bin/bash
+[ "$1 $3" = "-u -H" ] || { echo "unexpected: sudo $*" >&2; exit 9; }
+shift 3
+AS_OPERATOR=1 exec "$@"
+"""
+
+
 def run_codex_step(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, list[list[str]], Path]:
     """Step 3c alone, not as root: shims log each install/chown/cp/mv and drop the ownership
     (-o/-g, chown) a non-root run cannot set. Returns the run, the logged calls and $OP_HOME."""
-    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "t"
+    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "root/var/tmp"
     for d in (shims, home / ".local" / "bin", tmp):
         d.mkdir(parents=True, exist_ok=True)
+    (shims / "sudo").write_text(SUDO_SHIM)
+    (shims / "sudo").chmod(0o755)
     for name in ("install", "chown", "cp", "mv"):
         real = shutil.which(name, path="/usr/bin:/bin")
         shim = shims / name
         shim.write_text(f"""#!/bin/bash
-printf '%s\\0' {name} "$@" >> "$SHIM_LOG"; printf '\\n' >> "$SHIM_LOG"
+if [ -z "${{AS_OPERATOR:-}}" ]; then printf '%s\\0' {name} "$@" >> "$SHIM_LOG"; printf '\\n' >> "$SHIM_LOG"; fi
 [ "{name}" = cp ] && [ -n "${{SHIM_FAIL_CP:-}}" ] && exit 1
 [ "{name}" = chown ] && exit 0
 args=(); skip=0
@@ -169,11 +180,11 @@ exec {real} "${{args[@]}}"
     if not src.is_symlink():
         src = fake_codex_npm(tmp_path)
     script = tmp_path / "step3c.sh"
-    script.write_text("set -euo pipefail\n" + _block("resolve_codex_vendor() {", "\n# The sudo rules")
+    script.write_text("set -euo pipefail\n" + HELPERS + _block("resolve_codex_vendor() {", "\n# The sudo rules")
                       + "\n" + _block("# 3c.", "# 4."))
     run = subprocess.run(
         ["bash", str(script)], capture_output=True, text=True, timeout=30,
-        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "TMPDIR": str(tmp),
+        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "SETUP_OPERATOR_TEST_ROOT": str(tmp_path / "root"),
              "OP_HOME": str(home), "OP_USER": "harness-operator",
              "CODEX_SRC": str(src), **env})
     calls = [line.split("\0")[:-1] for line in log.read_text().splitlines()] if log.exists() else []
@@ -193,10 +204,11 @@ def test_codex_copy_is_root_owned_and_staged_outside_the_operators_home(tmp_path
     assert any(c[0] == "chown" and c[1:3] == ["-R", "root:root"] for c in calls)
     # The source's own modes may be group-writable (umask 002); the copy is not.
     assert all(p.stat().st_mode & 0o022 == 0 for p in [lib, *lib.rglob("*")])
-    assert any(c[0] == "mv" and c[-1] == str(lib) for c in calls)
+    assert any(c[0] == "mv" and c[-1] == "./codex" for c in calls)
+    assert not any(str(home) in arg for call in calls for arg in call[1:])  # root names nothing in there
     assert (lib / "bin" / "codex").is_file() and lib.stat().st_mode & 0o777 == 0o755
     assert f"exec {lib}/bin/codex" in (home / ".local" / "bin" / "codex").read_text()
-    assert list((tmp_path / "t").iterdir()) == []  # the staging dir is gone
+    assert list((tmp_path / "root/var/tmp").iterdir()) == []  # the staging dir is gone
     run, _, _ = run_codex_step(tmp_path)  # a re-run replaces the copy
     assert run.returncode == 0, run.stderr
     assert (lib / "bin" / "codex").is_file() and not (lib / "codex").exists()
@@ -205,8 +217,33 @@ def test_codex_copy_is_root_owned_and_staged_outside_the_operators_home(tmp_path
 def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
     run, _, home = run_codex_step(tmp_path, SHIM_FAIL_CP="1")
     assert run.returncode != 0
-    assert list((tmp_path / "t").iterdir()) == []
+    assert list((tmp_path / "root/var/tmp").iterdir()) == []
     assert not (home / ".local" / "lib" / "codex").exists()
+
+
+def test_a_staging_dir_that_a_cut_left_goes_with_the_next_run(tmp_path):
+    left = tmp_path / "root/var/tmp/teamai-codex.AbCdEf/codex/bin"
+    left.mkdir(parents=True)
+    (tmp_path / "root/var/tmp/other").mkdir()
+    run, _, _ = run_codex_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert [p.name for p in (tmp_path / "root/var/tmp").iterdir()] == ["other"]
+
+
+@pytest.mark.parametrize("link", [".local/lib", ".local"])
+def test_codex_is_not_put_where_a_link_of_the_operator_leads(tmp_path, link):
+    """Root would delete a folder named codex there, and put a program in its place."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "lib/codex").mkdir(parents=True)
+    (elsewhere / "codex").mkdir()
+    (tmp_path / "home/.local").mkdir(parents=True)
+    if link == ".local":
+        (tmp_path / "home/.local").rmdir()
+    (tmp_path / "home" / link).symlink_to(elsewhere)
+    before = sorted(elsewhere.rglob("*"))
+    run, _, _ = run_codex_step(tmp_path)
+    assert run.returncode != 0 and "leads to" in run.stderr
+    assert sorted(p for p in elsewhere.rglob("*") if p.name != "bin") == before
 
 
 def test_print_sudoers_with_podman_grants_the_wrapper_as_the_containers_user_only(tmp_path):
@@ -442,14 +479,60 @@ def test_the_tools_are_checked_before_anything_is_changed():
     assert text.index("# 1b.") < text.index('useradd --system --home-dir "$OP_HOME"')
 
 
+def test_root_changes_nothing_inside_the_operators_home_itself(tmp_path):
+    """Steps 2 to 3b with a link of the Operator in every place that they touch. Behind the stand-in for
+    sudo everything is refused, as it is to the Operator's user; what root does itself would go through."""
+    home, target, shims = tmp_path / "home", tmp_path / "of-the-person", tmp_path / "shims"
+    for folder in (home / ".claude/projects", home / ".codex", home / ".local/share", target / "bin", shims,
+                   tmp_path / "owner/.local/bin"):
+        folder.mkdir(parents=True)
+    for name in ("file", "bin/tool"):
+        (target / name).write_text("secret")
+        (target / name).chmod(0o640)
+    for link in (".claude/.credentials.json", ".codex/auth.json"):
+        (home / link).symlink_to(target / "file")
+    (home / ".local/bin").symlink_to(target / "bin")
+    program = tmp_path / "owner/.local/bin/claude"
+    program.write_text("claude")
+    program.chmod(0o755)
+    (shims / "sudo").write_text('#!/bin/bash\necho "$*" >>"$LOG"\n')
+    (shims / "install").write_text('#!/bin/bash\n[ "${!#}" = "$OP_HOME" ] || { echo "install $*" >&2; exit 9; }\n')
+    (shims / "id").write_text("#!/bin/bash\n")
+    for shim in shims.iterdir():
+        shim.chmod(0o755)
+    before = {p: (p.stat().st_mode, p.read_text() if p.is_file() else "") for p in target.rglob("*")}
+    script = tmp_path / "steps.sh"
+    script.write_text("set -euo pipefail\n" + HELPERS + _block("# 2. The system user", "# 3d."))
+    run = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
+        "PATH": f"{shims}:/usr/bin:/bin", "OP_HOME": str(home), "OP_USER": "harness-operator", "NO_CLAUDE": "0",
+        "OWNER_HOME": str(tmp_path / "owner"), "OWNER_READS_HOME": "1", "OPENCODE_SRC": str(program),
+        "LOG": str(tmp_path / "log")})
+    assert run.returncode == 0, run.stderr
+    assert {p: (p.stat().st_mode, p.read_text() if p.is_file() else "") for p in target.rglob("*")} == before
+    asked = (tmp_path / "log").read_text().splitlines()
+    assert len(asked) >= 7 and all(line.startswith("-u harness-operator -H ") for line in asked)
+
+
+def test_a_program_for_the_operator_takes_the_place_of_the_old_one_whole(tmp_path):
+    (tmp_path / "new").write_text("new")
+    (tmp_path / "there").write_text("old")
+    (tmp_path / "there.new").symlink_to(tmp_path / "new")
+    script = tmp_path / "copy.sh"
+    script.write_text(f'set -euo pipefail\n{HELPERS}sudo() {{ shift 3; "$@"; }}\n'
+                      f'copy_for_operator {tmp_path}/new {tmp_path}/there\n')
+    run = subprocess.run(["bash", str(script)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "OP_USER": "x"})
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "there").read_text() == (tmp_path / "new").read_text() == "new"
+    assert (tmp_path / "there").stat().st_mode & 0o777 == 0o755 and not (tmp_path / "there.new").exists()
+
+
 @pytest.mark.parametrize("no_claude", [0, 1])
 def test_claude_code_is_copied_only_when_wanted(tmp_path, no_claude):
     # Step 3 with `install`, `ln` and `chown` replaced by functions that only log.
     (tmp_path / "claude").write_text("")
     (tmp_path / "claude").chmod(0o755)
     script = tmp_path / "step3.sh"
-    script.write_text('set -euo pipefail\n'
-                      'install() { echo "install $*"; }\nln() { echo "ln $*"; }\nchown() { echo "chown $*"; }\n'
+    script.write_text('set -euo pipefail\n' + HELPERS + 'sudo() { echo "sudo $*"; }\n'
                       + _block("# 3. A copy", "# 3b."))
     (tmp_path / ".local/bin").mkdir(parents=True)
     (tmp_path / ".local/bin/claude").symlink_to(tmp_path / "claude")
@@ -461,12 +544,12 @@ def test_claude_code_is_copied_only_when_wanted(tmp_path, no_claude):
     assert ("claude" in r.stdout) is (no_claude == 0)
 
 
-def run_closing_text(tmp_path: Path, claude: bool, codex: bool) -> str:
+def run_closing_text(tmp_path: Path, claude: bool, codex: bool, from_installer: int = 0) -> str:
     script = tmp_path / "step10.sh"
     script.write_text(f"set -euo pipefail\nwith_claude() {{ {str(claude).lower()}; }}\n"
                       f"with_codex() {{ {str(codex).lower()}; }}\n" + SCRIPT.read_text()[SCRIPT.read_text().index("# 10."):])
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
-                       env={"PATH": "/usr/bin:/bin", "WITH_PODMAN": "0", "REPO": "/repo", "OP_USER": "op",
+                       env={"PATH": "/usr/bin:/bin", "WITH_PODMAN": "0", "FROM_INSTALLER": str(from_installer), "REPO": "/repo", "OP_USER": "op",
                             "OP_HOME": "/op", "OP_FILES": "/files", "REPOS": "/repos", "OWNER": "someone"})
     assert r.returncode == 0, r.stderr
     return r.stdout
@@ -478,6 +561,12 @@ def test_the_closing_text_has_sign_in_lines_only_for_what_is_installed(tmp_path,
     assert ("sudo -iu op /op/.local/bin/claude\nthen /login\n\n" in out) is claude
     assert ("sudo -iu op /op/.local/bin/codex login --device-auth\n\n" in out) is codex
     assert "HARNESS_OPERATOR_REPOS=/repos\n\n" in out and "\n\nThen restart the backend.\n" in out
+    assert "--codex" not in out
+
+
+def test_the_installer_does_the_last_steps_itself_so_they_are_not_shown(tmp_path):
+    assert run_closing_text(tmp_path, True, True, from_installer=1) == ""
+    assert print_sudoers("--from-installer") == print_sudoers()
 
 
 def test_codex_login_stays_closed_when_the_home_is_open():

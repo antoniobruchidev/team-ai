@@ -6,6 +6,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Setting up the Operator's user again no longer follows links that the Operator put in its own home. Before, such a link could make the setup, which runs as root, change the permissions of a file elsewhere, or delete a folder named `codex` elsewhere.
+
 ### Added
 
 - Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards.

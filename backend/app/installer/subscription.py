@@ -79,7 +79,7 @@ LOOK_UPS.append(_look_up("codex", _SANDBOX_TEST))
 
 def done(ctx: "Ctx") -> bool:
     state = ctx.state
-    if SKIPPED in state.skipped and LOGIN_CHECK not in state.skipped and not state.setup_pending:
+    if SKIPPED in state.skipped and not state.setup_pending:
         return True  # the person chose that; `teamai setup` offers it again
     # Looking up a sign-in needs the person's yes, so what is known without it goes first.
     return _is_set_up(ctx.paths, state) and all(signed_in(ctx.sys, agent) for agent in state.agents)
@@ -281,7 +281,7 @@ def operator_setup(sys: System, paths: Paths, state: State) -> None:
     state.save()
     uninstall.make_room(sys, state)
     script = [str(paths.app / "scripts/setup-operator-user.sh"), "--owner", service.account(),
-              "--repo", str(paths.app)]
+              "--repo", str(paths.app), "--from-installer"]
     copies = claude_program() if "claude" in state.agents else ""
     if "claude" not in state.agents:
         script.append("--no-claude")
@@ -378,12 +378,11 @@ def _sign_in(sys: System, state: State) -> None:
     _skip(state, LOGIN_CHECK)  # until the check is done, whatever stops this
     state.save()
     ready = [agent for agent in state.agents if _sign_in_one(sys, agent)]
-    if ready != state.agents:
-        _skip(state, SKIPPED)
-        state.save()
     if ready:
         _close_logins(sys, [LOGINS[agent] for agent in state.agents])
     _unskip(state, LOGIN_CHECK)
+    if ready != state.agents:  # only now: with this mark the step is not run again by itself
+        _skip(state, SKIPPED)
     state.save()
 
 
