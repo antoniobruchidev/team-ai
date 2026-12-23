@@ -385,6 +385,8 @@ def remove(sys: System, paths: Paths) -> None:
         _check(sys.run(["systemctl", "--user", "disable", "--now", "teamai"]), "TeamAI's service could not be stopped")
         paths.unit.unlink()
         sys.run(["systemctl", "--user", "daemon-reload"])
+        # Also the runs of the sandbox: one that failed stays loaded until this. Without any it is an error.
+        sys.run(["systemctl", "--user", "reset-failed", "teamai*"])
 
 
 def wait_healthy(timeout_s: float = 90) -> bool:

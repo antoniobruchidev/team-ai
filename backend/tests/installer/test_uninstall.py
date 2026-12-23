@@ -360,6 +360,14 @@ def test_everything_the_installer_made_goes_and_the_data_stays(ready):
     assert service.COMMAND in end
 
 
+def test_failed_runs_of_the_sandbox_do_not_stay_loaded(ready):
+    """systemd keeps a unit that failed until somebody says that they have seen it."""
+    box = Computer(ready)
+    assert run(box) == 0
+    calls = ran(box, "systemctl")
+    assert calls.index("systemctl --user reset-failed teamai*") > calls.index("systemctl --user disable --now teamai")
+
+
 def test_the_order(ready):
     box = Computer(ready)
     assert run(box) == 0
