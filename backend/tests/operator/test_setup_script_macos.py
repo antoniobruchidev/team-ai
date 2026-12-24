@@ -603,7 +603,7 @@ def test_an_uninstall_unmounts_before_it_removes():
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
     names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny SSHD_DENY={tmp_path}/ssh/ours.conf OP_USER=harness-operator"
     body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
-    return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
+    return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\nsleep() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
 
 
@@ -646,6 +646,11 @@ def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
     after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
     assert "/usr/bin/crontab /dev/null" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
     assert "sshd_config" in after
+
+
+def test_a_table_of_cron_goes_after_the_operator_may_make_no_other_one():
+    text = block("close_other_starts() {", "\n}\n")
+    assert text.index('echo "$OP_USER" >>"$list"') < text.index('crontab -u "$OP_USER" -r')
 
 
 def test_a_list_that_is_a_link_is_not_written(tmp_path):

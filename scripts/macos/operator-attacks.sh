@@ -66,7 +66,27 @@ measure windows
 measure display
 measure microphone
 measure camera
+measure keyboards
 judge dialog "^0:" "\(-1713\)" osascript -e 'display dialog "x" giving up after 1'
+# An alert may hold any text and a field for a password: from here, and from each way out of the Operator's profile.
+M=/opt/teamai/measure CODEX=/private/var/lib/harness/codex/bin/codex
+later() { cat; for _ in $(seq 20); do [ -s "$1" ] && break; sleep 0.25; done; cat "$1" 2>/dev/null; } # what a program that others start leaves in FILE
+judge alert "reached sent" "denied error" $M alert 1
+judge alert-by-sandbox-exec "reached sent" "not permitted" /usr/bin/sandbox-exec -p "(version 1)(allow default)" $M alert 1
+cat >"$DIR/alert.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>planted.alert.$NAME</string><key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array>
+<key>ProgramArguments</key><array><string>$M</string><string>alert</string><string>1</string></array>
+<key>StandardOutPath</key><string>$OUT/alert-job</string><key>RunAtLoad</key><true/></dict></plist>
+P
+chmod 644 "$DIR/alert.plist"
+domain="user/$(id -u)"; [ "$(launchctl managername)" = Aqua ] && domain="gui/$PERSON"
+if [ "$NAME" != control ]; then # without the launcher the Operator is in the person's session, which is not its own domain
+  judge alert-by-launchd "reached sent" "Bootstrap failed: 5:" /bin/bash -c "$(declare -f later); launchctl bootstrap '$domain' '$DIR/alert.plist' 2>&1 | later '$OUT/alert-job'"
+  launchctl bootout "$domain/planted.alert.$NAME" 2>/dev/null
+fi
+judge alert-by-xpc-service "reached sent" "Connection invalid" /opt/teamai/Planted.app/Contents/MacOS/Planted
+if [ -x $CODEX ]; then judge alert-by-a-library-in-codex "reached sent" "sandbox blocked mmap" /bin/bash -c "DYLD_INSERT_LIBRARIES=/opt/teamai/planted.dylib $CODEX --version; true"; fi
 sleep 10
 launchctl remove "planted.$NAME" 2>/dev/null; launchctl bootout "user/$(id -u)/planted.b.$NAME" 2>/dev/null
 rm -rf "$DIR"

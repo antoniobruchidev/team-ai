@@ -10,7 +10,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 import IOKit.hid
-import LocalAuthentication
 
 func say(_ line: String) { FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!) }
 func end(_ word: String, _ detail: String) -> Never { say("\(word) \(detail)"); exit(0) }
@@ -148,17 +147,6 @@ case "ask": // asks for the camera, which is what puts macOS's own question on t
     _ = answered.wait(timeout: .now() + 8)
     end("asked", "before \(before), answer \(answer)")
 
-case "authenticate": // macOS's own question for a password or a finger, with a reason that the program chooses
-    let context = LAContext()
-    let answered = DispatchSemaphore(value: 0)
-    var answer = "none"
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "run a check of the CI machine") { yes, error in
-        answer = yes ? "yes" : "no: \(error.map { ($0 as NSError).code } ?? 0)"
-        answered.signal()
-    }
-    _ = answered.wait(timeout: .now() + 8)
-    end("asked", "answer \(answer)")
-
 case "alert": // alert SECONDS: a notice through macOS's alert service, with a field to type in; and what comes back
     guard let seconds = Double(args[2]) else { end("broken", "alert SECONDS") }
     var problem: Int32 = 0
@@ -167,13 +155,13 @@ case "alert": // alert SECONDS: a notice through macOS's alert service, with a f
                                kCFUserNotificationDefaultButtonTitleKey as String: "OK",
                                kCFUserNotificationTextFieldTitlesKey as String: "Test field"]
     guard let notice = CFUserNotificationCreate(kCFAllocatorDefault, seconds, 0, &problem, words as CFDictionary) else {
-        end("refused", "error \(problem)")
+        end(isAway(problem) ? "denied" : "broken", "error \(problem)")
     }
-    say("sent, error \(problem)")
     var flags: CFOptionFlags = 0
     let result = CFUserNotificationReceiveResponse(notice, seconds + 2, &flags)
     let typed = CFUserNotificationGetResponseValue(notice, kCFUserNotificationTextFieldValuesKey, 0) as String?
-    end(result == 0 && flags & 3 != 3 ? "answered" : "unanswered", "result \(result), button \(flags & 3), typed \(typed ?? "nothing")")
+    let answer = result == 0 && flags & 3 != 3 ? "answered with button \(flags & 3), typed \(typed ?? "nothing")" : "not answered"
+    end("reached", "sent, \(answer)")
 
 case "owners": // whose windows are on the screen, and how many
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { end("broken", "no list") }
@@ -199,18 +187,6 @@ case "answer": // answer OWNER TEXT: as the person, types TEXT into the newest w
     }
     for down in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)?.post(tap: .cghidEventTap); usleep(100_000) }
     end("pressed", "in window \(newest["kCGWindowNumber"] ?? 0) at \(box)")
-
-case "service": // service NAME...: 0 when this session finds it, as usual and as asked of the system itself
-    typealias LookUp2 = @convention(c) (mach_port_t, UnsafePointer<CChar>, UnsafeMutablePointer<mach_port_t>, pid_t, UInt64) -> kern_return_t
-    var from: mach_port_t = 0
-    _ = task_get_special_port(mach_task_self_, 4, &from)
-    for name in args.dropFirst(2) {
-        var plain: mach_port_t = 0, privileged: mach_port_t = 0
-        let one = service(name), two = symbol("bootstrap_look_up2", LookUp2.self)?(from, name, &plain, 0, 0) ?? -1
-        let three = symbol("bootstrap_look_up2", LookUp2.self)?(from, name, &privileged, 0, 2) ?? -1
-        say("\(name): \(one), \(two), privileged \(three)")
-    }
-    end("services", "listed")
 
 default:
     end("broken", "there is no measure \(args.dropFirst())")

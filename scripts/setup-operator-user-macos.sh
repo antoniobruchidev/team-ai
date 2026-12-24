@@ -359,7 +359,6 @@ free_id() {
 # user, so for everybody else nothing changes.
 close_other_starts() {
   local list
-  crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
   for list in "$CRON_DENY" "$AT_DENY"; do
     if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
     # Without a list only root may use cron or at: one of ours would open it to everybody else.
@@ -369,6 +368,14 @@ close_other_starts() {
     echo "$OP_USER" >>"$list" \
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
   done
+  # After the lists, or it could put its table back. cron looks at its folder's time, in seconds: a table that goes
+  # within the second in which cron read it would still run. So the folder changes once more, a second later.
+  if crontab -u "$OP_USER" -l >/dev/null 2>&1 </dev/null; then
+    crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
+    sleep 1.1
+    crontab -u "$OP_USER" /dev/null >/dev/null 2>&1 </dev/null || true
+    crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
+  fi
   if [ -d "${SSHD_DENY%/*}" ]; then
     printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
   fi
