@@ -148,9 +148,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
 - `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
-- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:8ee4c098-->
-- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:1e1f93a0-->
-- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:0d7e640b-->
+- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:447fa098-->
+- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:efc793d7-->
+- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:543b0183-->
 
 ## backend/
 
@@ -919,7 +919,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
 - `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:8bc25a09-->
-- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:87b0b380-->
+- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:c377ac1b-->
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:f4f2c635-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:913f6397-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->

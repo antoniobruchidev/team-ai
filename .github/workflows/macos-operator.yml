@@ -1,5 +1,6 @@
 name: Mac Operator
 on:
+  workflow_dispatch: # by hand, for a commit whose files start only some of the three
   push:
     branches: [feat/macos, "feat/macos-*"]
     paths: # GitHub runs only a few Macs at a time

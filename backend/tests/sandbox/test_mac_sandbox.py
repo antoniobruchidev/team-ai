@@ -354,13 +354,14 @@ async def test_a_folder_replaced_by_another_run_ends_the_run_that_writes_there(s
                     time.sleep(0.005)
                 """), mounts=[mount])
             assert await asyncio.wait_for(victim.proc.stdout.readline(), 20) == b"up\n"
-            _, out, err = await _run(sb, f"import os, time; os.chdir({str(top)!r}); os.rename('store', 'aside'); "
+            other, out, err = await _run(sb, f"import os, time; os.chdir({str(top)!r}); os.rename('store', 'aside'); "
                                          "os.rename('mine', 'store'); print(time.time())",
                                      mounts=[Mount(top, "/top", writable=True)])
             assert err == "", err
             hit = await asyncio.wait_for(victim.outcome(), 20)
             assert hit and "was moved or replaced" in hit, hit
             ended.append(time.time() - float(out))
+            assert await other.outcome() is None  # its scratch folder goes only after its output ended
             log = top / "store" / "log"  # what it still wrote in the other run's folder
             wrote.append(float(log.read_text().split()[-1]) - float(out) if log.exists() else 0.0)
             with pytest.raises(SandboxUnavailable, match="another folder"):
