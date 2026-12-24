@@ -21,75 +21,52 @@ def found(what, value):
     print(f"FOUND {what}:\n" + "\n".join(f"      {line}" for line in str(value).splitlines()[-45:]), flush=True)
 
 
-def broken_tools():
-    """As a new major macOS leaves them: the folder is there and is chosen, what is in it does not work."""
-    out(f"sudo mv {t.TOOLS} {t.TOOLS_AWAY}; sudo mkdir -p {t.TOOLS}/usr/bin; sudo mkdir -p /Applications/away; "
-        "sudo mv /Applications/Xcode*.app /Applications/away/; sudo xcode-select --reset")
-    found("xcode-select -p and git with a folder of tools that holds nothing", out("xcode-select -p; echo exit $?; git --version; echo exit $?"))
-
-    def back(_keys):
-        out(f"sudo rm -rf {t.TOOLS}; sudo mv {t.TOOLS_AWAY} {t.TOOLS}")
-    done = t.terminal("r1-broken", t.COMMAND, [t.OPEN_GIT, Answer(r"Run (it|them)\? \[y/N\] ?$", "n")],
-                      stop=Stop(lambda shown: "waits here and goes on by itself" in shown, back))
-    found("the installer with those tools", done.text)
-    out(f"sudo mv {t.TOOLS} {t.TOOLS_AWAY}; sudo mkdir -p {t.TOOLS}/usr/bin /opt/homebrew/bin; "
-        f"sudo ln -s {t.TOOLS_AWAY}/usr/bin/git {t.TOOLS_AWAY}/usr/bin/git-upload-pack /opt/homebrew/bin/")
-    found("with Homebrew's git beside them: install.sh takes it; mac.git() says", out(MAC_GIT))
-    back(None)
-    out("sudo rm -rf /opt/homebrew; hash -r")
+RULE = "/private/etc/sudoers.d/zz-review"
+PASSWORD = Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=40)
 
 
 def with_a_password():
-    rules = out("sudo grep -rl NOPASSWD /private/etc/sudoers.d /private/etc/sudoers").split()
-    print(f"rules without a password: {len(rules)}")
-    done = run(f"sudo dscl . -passwd /Users/{os.environ['USER']} {SECRET}")
-    print("password set:", done.returncode)
-    out("sudo mkdir -p /private/etc/review-away; sudo cp -p /private/etc/sudoers /private/etc/review-away/")
-    for rule in rules:
-        out(f"sudo mv {rule} /private/etc/review-away/" if "/sudoers.d/" in rule else "true")
-    out("sudo -k")
+    """The last rule that fits counts. The password is root's here, because GitHub's account keeps its own. Every
+    sudo asks again, as after five minutes on a real Mac."""
+    print("password set:", run(f"sudo dscl . -passwd /Users/root {SECRET}").returncode)
+    text = f"Defaults rootpw, timestamp_timeout=0\n{os.environ['USER']} ALL=(ALL) PASSWD: ALL"
+    out(f"printf '%s\\n' '{text}' >/tmp/rule; sudo install -m 440 -o root -g wheel /tmp/rule {RULE}; sudo -k")
+    ready = t.check("sudo now needs a password", run("sudo -n true").returncode != 0)
     try:
-        t.check("sudo now needs a password", run("sudo -n true").returncode != 0)
-        done = t.terminal("r2-password", t.COMMAND, [Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=6), *t.PLAIN])
+        if not ready:
+            return
+        done = t.terminal("p1-install", t.COMMAND, [PASSWORD, *t.PLAIN])
         t.check("the install with a password ends well", done.code == 0, done.text)
-        found("its questions", "\n---\n".join(f"{one.text[-260:]} >>> {one.reply}" for one in done.asked))
+        found("its questions", "\n---\n".join(f"{one.text[-330:]} >>> {one.reply}" for one in done.asked[:6]))
+        claude = t.HOME / ".local/bin/claude"
+        claude.parent.mkdir(parents=True, exist_ok=True)
+        claude.write_text(t.STAND_IN)
+        claude.chmod(0o755)
+        done = t.terminal("p2-setup", "teamai setup", [PASSWORD,
+            Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subscription", limit=1),
+            Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=1),
+            Answer(r"Which one do you want to connect\?[\s\S]*Choose \[\d+\]: ?$", "claude", limit=1),
+            Answer(r"May the super-operator read[^\n]*\[Y/n\] ?$", "", limit=1), t.ALLOW, *t.YES_TO_SUDO])
+        t.check("the Operator is set up with a password", done.code == 0 and "Claude Code is signed in for the Operator" in done.text, done.text)
+        found("the setup", done.text)
     finally:
-        for rule in rules:
-            if "/sudoers.d/" in rule:
-                out(f"echo {SECRET} | sudo -S mv /private/etc/review-away/{Path(rule).name} {rule}")
+        out(f"echo {SECRET} | sudo -S rm -f {RULE}")
     t.check("sudo without a password is back", run("sudo -k; sudo -n true").returncode == 0)
 
 
-def the_start_command():
-    found("the job", {k: v for k, v in t.job().items() if k in ("state", "pid", "runs", "last exit code")})
-    found("the command of HOW_TO_START while launchd has the job", out(f"launchctl bootstrap gui/{os.getuid()} {t.AGENT}; echo exit $?"))
-    source = t.APP / "backend/app/main.py"
-    text = source.read_text()
-    source.write_text("raise RuntimeError('review: does not start')\n" + text)
-    out(f"kill -9 {t.job().get('pid', 0)}")
-    time.sleep(15)
-    found("a job that fails", {k: v for k, v in t.job().items() if k in ("state", "pid", "runs", "last exit code")})
-    found("teamai open then", t.terminal("r3-open", "teamai open", []).text)
-    found("and what it says to run", out(f"launchctl bootstrap gui/{os.getuid()} {t.AGENT}; echo exit $?"))
-    source.write_text(text)
-    t.check("it comes back by itself", t.wait(t.answers, 60))
-
-
-def uninstall_without_an_operator():
-    done = t.terminal("r4-delete", "teamai uninstall", t.DELETE)
-    left = t.leftovers() - t.HERE_BEFORE
-    found("the uninstall, no Operator, with `delete`", done.text)
-    t.check("an uninstall without an Operator ends well and leaves nothing", done.code == 0 and not left, (done.code, left))
-    found("in ~/.config/harness and /opt/teamai", out(f"ls -A {t.CONFIG} {t.ROOT}"))
-
-
-def from_an_intel_terminal():
-    if run("arch -x86_64 /usr/bin/true").returncode:
-        return note("no Rosetta here")
-    out(f"rm -rf {t.CONFIG} {t.DATA} ~/.local/state/teamai; sudo rm -rf {t.ROOT} /usr/local/bin/teamai")
-    done = t.terminal("r5-rosetta", t.COMMAND.replace("| bash", "| arch -x86_64 /bin/bash"), t.PLAIN)
-    t.check("an install from an Intel shell on an Apple chip", done.code == 0, done.text)
-    found("its Python", out(f"file {t.ROOT}/python/*/bin/python3.13; ls {t.APP}/backend/.venv/lib/python3.13/site-packages | grep -ci x86"))
+def a_licence_and_homebrew():
+    """Apple's git refuses, as after an update of Xcode, and Homebrew's works."""
+    git = f"{t.TOOLS}/usr/bin/git"
+    out(f"sudo cp -p {git} {git}-real; printf '#!/bin/sh\\necho You have not agreed to the Xcode license agreements >&2; exit 69\\n' >/tmp/git; "
+        f"sudo install -m 755 /tmp/git {git}; sudo mkdir -p /opt/homebrew/bin; sudo ln -s {git}-real /opt/homebrew/bin/git; "
+        f"sudo ln -s {t.TOOLS}/usr/bin/git-upload-pack /opt/homebrew/bin/")
+    found("Apple's git", out("xcode-select -p; /usr/bin/git --version; echo exit $?; /opt/homebrew/bin/git --version"))
+    found("mac.git() says", out(MAC_GIT))
+    t.site_has(t.NEWER)
+    done = t.terminal("p3-upgrade", t.COMMAND, t.UPGRADE)
+    found("the upgrade", done.text)
+    t.check("an upgrade with Homebrew's git, which install.sh accepts", done.code == 0, done.code)
+    out(f"sudo mv {git}-real {git}; sudo rm -rf /opt/homebrew")
 
 
 if __name__ == "__main__":
@@ -98,7 +75,7 @@ if __name__ == "__main__":
     t.make_releases(Path(sys.argv[1]).resolve())
     t.clean_mac()
     t.HERE_BEFORE.update(t.leftovers())
-    for scenario in (broken_tools, with_a_password, the_start_command, uninstall_without_an_operator, from_an_intel_terminal):
+    for scenario in (with_a_password, a_licence_and_homebrew):
         print(f"\n===== {scenario.__name__}", flush=True)
         try:
             scenario()
