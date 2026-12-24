@@ -6,19 +6,27 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+Update if you run workflows with code that you did not write yourself. After the update:
+
+- Install your system's updates, also on servers that run your packages. Nodes with a folder, and package installs, now need a current bubblewrap. Debian 12 and 13 and Ubuntu 24.04 and 26.04 have it in their updates. Without it such a node stops and says why.
+- Build and deploy your packages again. A package holds its own copy of the sandbox, so one made with an earlier version stays affected.
+- If you installed TeamAI by hand, run `chmod 600 .env` in its folder.
+
 ### Security
 
-- Code in a workflow can no longer reach a folder that you did not give it by putting a link in place of one that you did. This needed a node that may write in a folder, and another folder of the same workflow or another one inside it (a Storage folder, or a folder that an App mounts). A run that started just then, or an App that was started again, could be given the folder the link led to, also one that is never allowed, such as `~/.ssh`. All versions since 0.1.0 are affected. A package holds its own copy of the sandbox, so also build and deploy again the packages you made with an earlier version. Nodes with a folder, and package installs, now need a bubblewrap that takes open folders. Debian 12 and 13 and Ubuntu 24.04 and 26.04 bring one with their updates, so install your system's updates, also on servers that run packages. Without it such a node stops with the reason. An App can no longer mount a folder that lies inside another one it mounts, unless both show the same files.
-- Code in a workflow can no longer use a link in its Storage folder to reach files elsewhere through TeamAI itself. Before, code that swapped a folder in there for a link at the moment you used the Storage page could make TeamAI delete, show, list or preview files outside the folder. In the same way the image and video nodes could read an image or write one outside it, and put such an image in the public folder or send it to the provider. This also happened when the code put a link in place of the whole Storage folder of another node, which it can when that folder lies inside one it may write in. All versions since 0.1.0 are affected. Links that stay inside the Storage folder still work.
+- Hostile code in a workflow could get at folders that you did not give it. This needed a node that may write in a folder (a Storage folder, or a folder that an App mounts), and another node or App with a folder inside that one. The code could then read other folders of your account, and change them where the second node or App may write. This includes folders that TeamAI never allows, such as `~/.ssh`. All versions since 0.1.0 are affected. A run and an App now get only the folder that TeamAI checked. An App can no longer mount a folder that lies inside another one it mounts, unless both show the same files.
+- Hostile code in a workflow could also make TeamAI itself use files outside a Storage folder. The Storage page could list, show or delete such files. The image and video nodes could read an image or write one there, and could put such an image in the public folder or send it to the provider. All versions since 0.1.0 are affected. Links that stay inside the Storage folder still work.
+- An image or a video that a workflow wrote is opened only as one of the usual formats. Before, hostile code could have a file opened by Ghostscript, if it is installed, outside the sandbox, when the Storage page showed its preview. Previews are made as before for PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF and ICO images, and for MP4, MOV, M4V, MKV, WebM, AVI and MPEG videos. Any other content gets the plain icon.
+- Hostile code in a workflow can no longer get around the size limit of a Storage folder. The folder that is measured is now always the one that the code gets.
+- Setting up the Operator's user makes an empty `.env`, readable only by you, when there is none yet. Before, a `.env` that you made after the setup could be readable by the Operator, with the provider keys in it. If you made yours after the setup, run `chmod 600 .env`, or run the setup again. You can still copy `.env.example` over the empty one with `cp .env.example .env`.
 - Setting up the Operator's user again no longer starts a program of the Operator in the folder that you start the setup in. Before, a changed program could read files in and below that folder that are open to other users, also inside a closed home folder.
-- An image or a video that a workflow wrote is opened only as one of the usual formats. Before, a PostScript file under the name of an image started Ghostscript, if it is installed, on your computer and outside the sandbox when the Storage page showed its preview. Previews are made as before for PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF and ICO images, and for MP4, MOV, M4V, MKV, WebM, AVI and MPEG videos. Any other content gets the plain icon.
-- The size limit of a Storage folder can no longer be avoided by putting another folder in its place at the moment a node or an App starts. The folder that is measured is now always the one that the code gets.
-- Setting up the Operator's user makes an empty `.env`, readable only by you, when there is none yet. Before, a `.env` that you made after the setup could be readable by the Operator, with the provider keys in it. You can still copy `.env.example` over it with `cp .env.example .env`. If you made your `.env` after the setup, run `chmod 600 .env`, or run the setup again. If you installed TeamAI with the one command, your `.env` was closed already.
 - At its end, setting up the Operator's user checks that the Operator cannot read your workflows, keys and sign-in. A check that could not run no longer counts as passed: the setup stops and says so.
 
 ### Added
 
-- Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards.
+- Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards. The public address of that command, `antoniobruchi.dev/install/teamai.sh`, is not live yet, so for now install by hand as the README describes.
 - The Operator can be set up with Codex alone, without Claude Code.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
 
@@ -242,7 +250,8 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.2.0...v0.3.0

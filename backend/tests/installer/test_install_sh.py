@@ -21,7 +21,8 @@ from app.installer import service
 from app.installer.state import Paths
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
-VERSION = "0.4.0"
+VERSION = "0.3.3"
+OLDER = "0.3.1"
 RELEASES = "https://github.com/antoniobruchidev/team-ai/releases/download"
 UBUNTU_2404 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 DEBIAN_12 = 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nID=debian\nVERSION_ID="12"\n'
@@ -72,7 +73,7 @@ for last; do :; done
 [[ " $* " == *" clone "* ]] || { echo "UNSTUBBED git $*" >>"$CALLS"; exit 97; }
 [ -e "$last" ] && { echo "destination path already exists" >&2; exit 128; }
 mkdir -p "$last/backend" "$last/scripts"
-echo 'VERSION="0.4.0"' >"$last/scripts/install.sh"
+echo 'VERSION="0.3.3"' >"$last/scripts/install.sh"
 echo "fastapi==1 --hash=sha256:00" >"$last/backend/requirements.lock" """,
     "curl": r"""
 while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
@@ -530,7 +531,7 @@ def test_a_systemd_that_does_not_name_its_folders_stops_it(tmp_path, machine):
 
 
 def test_what_an_uninstall_cut_off_left_is_not_an_installed_teamai(tmp_path, machine):
-    machine.install("0.3.9", "app.previous")
+    machine.install(OLDER, "app.previous")
     assert_handed_over(run_installer(tmp_path, stubs=WORLD, answers="y\ny\n"), machine, "app")
 
 
@@ -636,7 +637,7 @@ def test_ctrl_c_while_looking_at_the_environment_is_not_a_broken_one(tmp_path, m
     app = machine.install(VERSION)
     (app / "backend/.venv/killed-by").write_text("INT")
     if switching:
-        machine.install("0.3.9", "app.previous")
+        machine.install(OLDER, "app.previous")
         (machine.opt / "upgrade.json").write_text("{}")
     r = refused(tmp_path, machine)
     assert "Stopped." in r.said and not any("venv" in c and "import" not in c for c in r.calls)
@@ -906,7 +907,7 @@ def test_broken_environment_stays_until_the_new_one_works(tmp_path, machine):
 
 
 def test_older_version_is_refused(tmp_path, machine):
-    machine.install("0.10.0")  # newer than 0.4.0, though not as text
+    machine.install("0.10.0")  # newer than 0.3.3, though not as text
     r = refused(tmp_path, machine)
     assert "0.10.0" in r.said and VERSION in r.said
 
@@ -917,15 +918,15 @@ def test_unrecognised_program_folder_is_refused(tmp_path, machine):
 
 
 def test_upgrade_hands_over_from_app_next(tmp_path, machine):
-    app = machine.install("0.3.9")
+    app = machine.install(OLDER)
     r = run_installer(tmp_path, stubs=WORLD, answers="y\n")
     assert_handed_over(r, machine, "app.next")
-    assert "0.3.9" in r.asked and VERSION in r.asked
-    assert 'VERSION="0.3.9"' in (app / "scripts/install.sh").read_text()
+    assert OLDER in r.asked and VERSION in r.asked
+    assert f'VERSION="{OLDER}"' in (app / "scripts/install.sh").read_text()
 
 
 def test_no_to_the_upgrade_changes_nothing(tmp_path, machine):
-    machine.install("0.3.9")
+    machine.install(OLDER)
     (machine.root / "etc/os-release").write_text(UBUNTU_2404)
     before = machine.files()
     r = run_installer(tmp_path, stubs=WORLD, answers="n\n")
