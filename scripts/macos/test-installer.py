@@ -285,6 +285,8 @@ def leftovers() -> set[str]:
             found.add(f"{kind}: {OPERATOR}")
     if run(f"launchctl print gui/{os.getuid()}/{LABEL}").returncode == 0:
         found.add("the job")
+    if run(f"sudo grep -s {OPERATOR} /private/var/at/cron.deny /private/var/at/at.deny").returncode == 0:
+        found.add("the Operator's name in cron.deny or at.deny")
     return found
 
 
@@ -359,6 +361,10 @@ def operator() -> None:
              Answer(r"user in to Codex[\s\S]*Run it\? \[y/N\] ?$", "n", limit=1),  # it needs an account
              Answer(r"What now\?[\s\S]*Choose \[\d+\]: ?$", "continue", limit=1), ALLOW, *YES_TO_SUDO]
     done = terminal("setup", "teamai setup", setup)
+    way = "/private/var/lib/harness/bin/run-as-operator"
+    check("Claude and Codex start only in the Operator's own session", f"sudo {way} claude auth login" in done.text
+          and f"sudo {way} codex login --device-auth" in done.text and f"-u {OPERATOR} -H /private/var/lib/{OPERATOR}/.local" not in done.text,
+          done.text)
     check("`teamai setup` sets the Operator up", done.code == 0 and "Claude Code is signed in for the Operator" in done.text, done.text)
     check("Codex is the Mac's, and its sandbox works", "sandbox does not work" not in done.text
           and "0.169.1" in out(f"cd / && sudo -u {OPERATOR} -H /private/var/lib/{OPERATOR}/.local/bin/codex --version"), done.text[-1500:])

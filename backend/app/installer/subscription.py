@@ -55,6 +55,7 @@ _LIB = mac.LIB if mac.HERE else "/var/lib"
 HOME = f"{_LIB}/harness-operator"
 FILES = f"{_LIB}/harness/operator"
 REPOS = f"{_LIB}/harness/repos"
+RUN_AS_OPERATOR = f"{_LIB}/harness/bin/run-as-operator"  # only on a Mac
 LOGINS = {"claude": f"{HOME}/.claude/.credentials.json", "codex": f"{HOME}/.codex/auth.json"}
 
 NAMES = {"claude": "Claude Code", "codex": "Codex"}
@@ -75,14 +76,18 @@ _CHUNK = 1 << 20
 _PROGRESS = 20 << 20
 
 
-def _tool(agent: str) -> str:
-    return f"{HOME}/.local/bin/{agent}"
-
-
 def as_operator(*argv: str) -> list[str]:
-    """The one way in which the installer runs something as the Operator's user, for System.approve. Without its
-    first word it is one for System.sudo."""
+    """How the installer runs a program of the system's as the Operator's user, for System.approve. Without its first
+    word it is one for System.sudo. For Claude Code and Codex there is start()."""
     return ["sudo", "-u", USER, "-H", *argv]
+
+
+def start(agent: str, *argv: str) -> list[str]:
+    """The one way in which it starts Claude Code or Codex as that user. On a Mac `sudo -u` would leave them in the
+    person's desktop session, where they could act as the person: root's program there opens a session of their own."""
+    if mac.HERE:
+        return ["sudo", RUN_AS_OPERATOR, agent, *argv]
+    return as_operator(f"{HOME}/.local/bin/{agent}", *argv)
 
 
 def setup_script(paths: Paths, *options: str) -> list[str]:
@@ -93,7 +98,7 @@ def setup_script(paths: Paths, *options: str) -> list[str]:
 
 
 def _look_up(agent: str, argv: list[str]) -> list[str]:
-    sudo, *command = as_operator(_tool(agent), *argv)
+    sudo, *command = start(agent, *argv)
     return [sudo, "-n", *command]
 
 
@@ -384,10 +389,13 @@ def _run_setup(sys: System, script: list[str]) -> None:
            if _home_is_closed(sys) else
            f"The Operator runs as a user of its own, {USER}. Your home folder stays open, so the Operator can read "
            "every file in there that is open to other users.")
+    if mac.HERE:
+        sys.say(mac.MAY_ASK)
     result = sys.sudo(f"{why} This script makes that user, gives it a copy of what it needs, and lets your account "
                       "start and stop it. It can take a few minutes.", script, attach=True, cwd=_ANYWHERE)
     if result.code:
-        raise StepFailed("The Operator's user could not be set up. The reason is above.")
+        raise StepFailed("The Operator's user could not be set up. The reason is above."
+                         + (f" {mac.AFTER_A_NO}" if mac.HERE else ""))
 
 
 def _home_is_closed(sys: System) -> bool:
@@ -438,8 +446,11 @@ def _write_settings(paths: Paths, state: State) -> None:
 # --- commands as the Operator's user ---
 
 def _look(sys: System, agent: str, argv: list[str], *, private: bool = False) -> Result:
+    how = (f"These commands only read. {RUN_AS_OPERATOR} is made by TeamAI's setup, and only root can change it. It "
+           f"starts them as the Operator's user, {USER}, in a session apart from your desktop:" if mac.HERE else
+           f"These commands only read, as the Operator's user, {USER}, not as root:")
     sys.approve("The installer has to check whether the Operator's Claude or Codex is installed, signed in and safely "
-                f"sandboxed. These commands only read, as the Operator's user, {USER}, not as root:", LOOK_UPS)
+                f"sandboxed. {how}", LOOK_UPS)
     return sys.run_approved(_look_up(agent, argv), cwd=_ANYWHERE, private=private)
 
 
@@ -484,13 +495,17 @@ def _sign_in(sys: System, state: State) -> None:
 
 def _sign_in_one(sys: System, agent: str) -> bool:
     name = NAMES[agent]
+    follow = "Follow what it shows."
+    if mac.HERE:
+        follow += (" It cannot open a browser, because it runs apart from your desktop. So it shows an address: open that "
+                   "in your own browser and sign in there. If the page gives you a code, type or paste it here.")
     if signed_in(sys, agent):
         sys.say(f"{name} is already signed in for the Operator.")
         return True
     while True:
         try:
-            sys.sudo(f"This signs the Operator's user in to {name}, with your subscription. Follow what it shows.",
-                     as_operator(_tool(agent), *_SIGN_IN[agent])[1:], attach=True, cwd=_ANYWHERE)
+            sys.sudo(f"This signs the Operator's user in to {name}, with your subscription. {follow}",
+                     start(agent, *_SIGN_IN[agent])[1:], attach=True, cwd=_ANYWHERE)
         except Declined:
             pass
         if signed_in(sys, agent):

@@ -764,7 +764,11 @@ def _remove_operator(ctx: "Ctx", plan: _Plan) -> None:
     sys.say("Removing the Operator's user." if plan.user else "Removing what is left of the Operator's setup.")
     if "uninstall" in plan.commands:
         _change_folders(sys, plan)  # first: the script would delete them
-        _run(sys, plan, "uninstall", "The Operator's user could not be removed")
+        sys.say(mac.MAY_ASK)
+        try:
+            _run(sys, plan, "uninstall", "The Operator's user could not be removed")
+        except StepFailed as error:
+            raise StepFailed(f"{error}\n{mac.AFTER_A_NO}") from error
         _forget_operator(state)
         return
     _run(sys, plan, "rule", "The Operator's sudo rule could not be removed")

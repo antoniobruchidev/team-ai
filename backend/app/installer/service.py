@@ -21,7 +21,7 @@ from typing import Any
 from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK, opens_profile
 
 from . import mac
-from .state import RECORD, Paths, State, write_private
+from .state import RECORD, Paths, State, env_get, write_private
 from .system import Result, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
@@ -76,9 +76,16 @@ def prepare_files(paths: Paths) -> None:
 
 def files_ready(paths: Paths) -> bool:
     settings, examples = paths.app / ".env", paths.app / "workflows"
-    return (paths.data.is_dir() and not paths.data.stat().st_mode & 0o077
+    return (not other_copies(paths) and paths.data.is_dir() and not paths.data.stat().st_mode & 0o077
             and settings.is_file() and not settings.stat().st_mode & 0o077
             and not examples.stat().st_mode & 0o007)
+
+
+def other_copies(paths: Paths) -> list[str]:
+    """Settings that name other copies of the Operator's programs. On a Mac those would start in the person's desktop
+    session, where they could act as the person, so the installer takes them out."""
+    names = ("HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE") if mac.HERE else ()
+    return [name for name in names if env_get(paths.app / ".env", name) is not None]
 
 
 def _private_folder(folder: Path) -> None:

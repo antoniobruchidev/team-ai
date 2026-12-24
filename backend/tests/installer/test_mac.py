@@ -3,6 +3,7 @@ launchd, lsof, netstat and dscl are made up. What only a real Mac can show is in
 import importlib
 import os
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -344,6 +345,85 @@ def test_the_operators_setup_gets_the_macs_script_and_that_python(m, paths, pyth
     command = launchd.calls[-1]
     assert command.startswith(f"sudo /bin/bash {paths.app}/scripts/setup-operator-user-macos.sh --owner ")
     assert f"--python {pythons / NEW}/bin/python3." in command and state.operator_python == NEW
+
+
+RUN_AS_OPERATOR = "/private/var/lib/harness/bin/run-as-operator"
+
+
+def own_programs(commands):
+    """The commands that start something of the Operator's own: Claude Code, Codex, or anything in its folders."""
+    return [c for c in commands if re.search(r"run-as-operator|/\.local/bin/|\b(claude|codex) (auth|login|sandbox|--version)", c)]
+
+
+def test_the_operators_programs_start_only_through_the_way_into_its_session(m, paths, pythons, monkeypatch):
+    """`sudo -u` would leave them in the person's desktop session, where they can act as the person."""
+    launchd = Launchd(m, answers=["both", "", *["y"] * 9])
+    claude = Path(os.environ["HOME"]) / ".local/bin/claude"
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text("x")
+    claude.chmod(0o755)
+    asked = []
+    result, normal = m.system.Result, launchd.answer
+
+    def answer(argv):
+        asked.append(" ".join(argv))
+        if argv[-2:] == ["auth", "status"]:
+            return result(0, '{"loggedIn": %s}' % ("true" if any("auth login" in c for c in asked) else "false"), "")
+        if argv[-2:] == ["login", "status"]:
+            return result(0 if any("--device-auth" in c for c in asked) else 1, "", "")
+        if "checked" in " ".join(argv):
+            return result(0, "checked\n", "")
+        return normal(argv)
+    launchd.answer = answer
+    monkeypatch.setattr(m.subscription, "fetch_codex", lambda sys, folder, arch: folder / "codex")
+    monkeypatch.setattr(m.service, "restart_if_needed", lambda *a: True)
+    m.service.prepare_files(paths) if (paths.app / ".env.example").exists() else (paths.app / ".env").write_text("")
+    m.subscription.run(m.cli.Ctx(launchd.sys, paths, m.state.State(paths.config / "x")))
+    started = own_programs(asked)
+    assert all(re.match(rf"sudo (-n )?{RUN_AS_OPERATOR} (claude|codex) ", c) for c in started), started
+    for wanted in ("claude --version", "claude auth status", "claude auth login", "codex --version", "codex login status",
+                   "codex login --device-auth", "codex sandbox "):
+        if wanted != "claude --version":  # only looked at when Claude was chosen before
+            assert any(f"{RUN_AS_OPERATOR} {wanted}" in c for c in started), wanted
+    assert "harness-operator/.local/bin" not in launchd.said
+    assert "sudo -u harness-operator" not in launchd.said and "address" in launchd.said
+
+
+def test_no_other_way_is_in_the_installers_code(m):
+    """What `sudo -u harness-operator` still starts is macOS's own, or TeamAI's Python with a file of TeamAI's."""
+    folder = Path(m.subscription.__file__).parent
+    for file in folder.glob("*.py"):
+        for call in re.findall(r"as_operator\((.*)", file.read_text()):
+            assert not re.search("claude|codex|agent", call) or file.name == "subscription.py", (file, call)
+    assert all(command[:3] == ["sudo", "-n", RUN_AS_OPERATOR] for command in m.subscription.LOOK_UPS)
+    copy = m.uninstall._mac_copy(["operator", "repos"], ["/private/var/lib/harness-operator/.claude/projects"])
+    for command in [*copy.values(), m.subscription.as_operator(m.mac.program("chmod"), "600", "x")]:
+        assert command[:4] == ["sudo", "-u", "harness-operator", "-H"]
+        assert command[4].startswith(("/usr/bin/", "/bin/", str(m.mac.python_folder()))), command
+
+
+def test_settings_for_other_copies_of_the_operators_programs_go(m, paths):
+    names = ["HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE"]
+    paths.data.mkdir(parents=True, mode=0o700)
+    (paths.app / "workflows").mkdir(parents=True, exist_ok=True)
+    (paths.app / "workflows").chmod(0o700)
+    env = paths.app / ".env"
+    env.write_text("KEEP=1\n" + "".join(f"{name}=/x\n" for name in names))
+    env.chmod(0o600)
+    ctx = m.cli.Ctx(Launchd(m).sys, paths, m.state.State(paths.config / "x"))
+    step = m.cli.STEPS[0]
+    assert not step.done(ctx)
+    step.run(ctx)
+    assert env.read_text() == "KEEP=1\n" and env.stat().st_mode & 0o777 == 0o600
+    assert step.done(ctx) and ctx.state.restart_needed
+
+
+def test_the_person_is_told_of_macos_own_question_and_what_to_do_after_a_no(m, paths, pythons):
+    launchd = Launchd(m, answers=["y"])
+    launchd.results = {"sudo /bin/bash": m.system.Result(1, "", "")}
+    with pytest.raises(m.system.StepFailed, match="Full Disk Access"):
+        m.subscription.operator_setup(launchd.sys, paths, m.state.State(paths.config / "x", agents=["claude"]))
+    assert "macOS may" in launchd.said and "administer" in launchd.said
 
 
 def test_the_operators_places(m):

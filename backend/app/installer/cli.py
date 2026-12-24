@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import mac, phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
-from .state import Paths, State
+from .state import Paths, State, env_set
 from .system import Declined, SaysWhatNext, StepFailed, System, hold_lock
 
 BUS_STARTED = "TEAMAI_BUS_STARTED"  # set by scripts/install.sh for the run that follows it
@@ -60,6 +60,12 @@ def _start(ctx: Ctx) -> None:
 def _prepare_files(ctx: Ctx) -> None:
     uninstall.restore_settings(ctx)  # first: they bring their own .env
     service.prepare_files(ctx.paths)
+    if names := service.other_copies(ctx.paths):
+        ctx.state.restart_needed = True
+        ctx.state.save()
+        env_set(ctx.paths.app / ".env", dict.fromkeys(names))
+        ctx.sys.say(f"Taken out of TeamAI's settings: {', '.join(names)}. On a Mac the Operator's programs start only in "
+                    "a session apart from your desktop.")
 
 
 STEPS: list[Step] = [

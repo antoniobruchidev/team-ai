@@ -29,6 +29,10 @@ APPLICATIONS = Path("/Applications")
 ENVIRONMENTS = ("library-envs", "test-scratch")  # in the data folder; the sandbox gets folders in them
 PORT = 7440  # as service.py has it
 UNLOAD_S, POLL_S = 40.0, 0.2  # launchd gives TeamAI 20 seconds to end
+MAY_ASK = ("macOS may now show a window that asks whether your terminal app may administer this computer, or may use "
+           "certain files. That is for the Operator's user: click Allow.")
+AFTER_A_NO = ("If macOS did not allow it: open System Settings, Privacy & Security, Full Disk Access, and switch on your "
+              "terminal app there. Then quit that app, open it again and run the same command again.")
 _PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp", "crontab": "/usr/bin/crontab", "du": "/usr/bin/du", "find": "/usr/bin/find",
              "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
              "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill", "ps": "/bin/ps",
