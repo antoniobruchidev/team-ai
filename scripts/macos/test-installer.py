@@ -571,8 +571,9 @@ def try_the_local_network(interface: str) -> None:
     """Whether this Mac shows what macOS 15 and later do: a background program that nobody allowed is kept from the
     network's own addresses, and the terminal is not. Only noted: GitHub's Macs may be set up to allow it."""
     router = out("route -n get default | sed -n 's/.*gateway: //p'")
-    code = (f"import socket, sys, time\ntry:\n    socket.create_connection(({router!r}, 53), 5).close(); print('reached')\n"
-            "except OSError as error: print(repr(error))\nsys.stdout.flush(); time.sleep(5)\n")
+    code = (f"import socket, time\nfound = []\nfor port in (22, 53, 80, 443, 445):\n"
+            f"    try:\n        socket.create_connection(({router!r}, port), 3).close(); found.append(f'{{port}} reached')\n"
+            "    except OSError as error: found.append(f'{port} {error}')\nprint(', '.join(found), flush=True); time.sleep(5)\n")
     program, agent, shown = WORK / "network.py", WORK / "network.plist", WORK / "network.txt"
     program.write_text(code)
     python = APP / "backend/.venv/bin/python"
@@ -581,7 +582,7 @@ def try_the_local_network(interface: str) -> None:
 <key>ProgramArguments</key><array><string>{python}</string><string>{program}</string></array><key>RunAtLoad</key><true/>
 <key>StandardOutPath</key><string>{shown}</string></dict></plist>""")
     out(f"launchctl bootstrap gui/{os.getuid()} {agent}")
-    wait(lambda: shown.exists() and shown.read_text(), 20)
+    wait(lambda: shown.exists() and shown.read_text(), 40)
     note(f"the router at {interface}: from the terminal {from_terminal}; from a LaunchAgent "
          f"{shown.read_text().strip() if shown.exists() else 'nothing was said'}")
     out(f"launchctl bootout gui/{os.getuid()}/network-probe")
