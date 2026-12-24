@@ -297,10 +297,10 @@ GUID = "0A1B2C3D-0000-4000-8000-0123456789AB"
 
 
 def test_a_record_is_read_as_it_was_written(tmp_path):
-    r = record(tmp_path, f'USER_GUID={GUID} GROUP_GUID={GUID} MADE_LIB=1 MADE_BASE=0\nwrite_record\n'
-                         'USER_GUID= GROUP_GUID= MADE_LIB=0 MADE_BASE=1\nread_record\n'
-                         'echo "$USER_GUID $GROUP_GUID $MADE_LIB $MADE_BASE"')
-    assert r.stdout == f"{GUID} {GUID} 1 0\n", r.stderr
+    r = record(tmp_path, f'USER_GUID={GUID} GROUP_GUID={GUID} MADE_LIB=1 MADE_BASE=0 MADE_CRON=1\nwrite_record\n'
+                         'USER_GUID= GROUP_GUID= MADE_LIB=0 MADE_BASE=1 MADE_CRON=0\nread_record\n'
+                         'echo "$USER_GUID $GROUP_GUID $MADE_LIB $MADE_BASE $MADE_CRON"')
+    assert r.stdout == f"{GUID} {GUID} 1 0 1\n", r.stderr
     assert (tmp_path / "record").stat().st_mode & 0o777 == 0o600
 
 
@@ -532,30 +532,50 @@ def test_an_uninstall_unmounts_before_it_removes():
 # --- the ways to start a program of the Operator that do not pass the launcher ---
 
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
+    """`command` after the two functions, with the record kept in the file `made`."""
     names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny OP_USER=harness-operator"
     body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
     return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
+                           f'MADE_CRON="$(cat {tmp_path}/made 2>/dev/null || echo 0)"\n'
+                           f'write_record() {{ [ ! -e "$CRON_DENY" ] || exit 8; echo "$MADE_CRON" >{tmp_path}/made; }}\n'
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("cron, at", [(None, ""), (None, None), ("someone", "someone\nharness-operator\n"), ("someone\n", "x\n")])
+@pytest.mark.parametrize("at", [None, "", "someone\n", "someone\nharness-operator\n"])
+@pytest.mark.parametrize("cron", [None, "", "someone", "someone\n"])
 def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, at):
     """A job of cron is in no session of ours: from there it could take pictures of the screen."""
-    for name, text in (("cron.deny", cron), ("at.deny", at)):
+    before = {"cron.deny": cron, "at.deny": at}
+    for name, text in before.items():
         if text is not None:
             (tmp_path / name).write_text(text)
     for _ in range(2):
         r = other_starts(tmp_path, "close_other_starts")
         assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
-        for name, text in (("cron.deny", cron), ("at.deny", at)):
+        for name, text in before.items():
+            if name == "at.deny" and text is None:  # only root may use `at` then: a list of ours would open it to all
+                assert not (tmp_path / name).exists()
+                continue
             lines = (tmp_path / name).read_text().splitlines()
             assert lines.count("harness-operator") == 1
             assert [x for x in lines if x != "harness-operator"] == [x for x in (text or "").splitlines() if x != "harness-operator"]
     assert other_starts(tmp_path, "open_other_starts").returncode == 0
-    left = (tmp_path / "cron.deny").read_text().splitlines() if (tmp_path / "cron.deny").exists() else []
-    assert left == (cron or "").splitlines()
-    # Without at.deny only root may use `at`: an empty one, which macOS comes with, stays.
-    assert (tmp_path / "at.deny").exists() and "harness-operator" not in (tmp_path / "at.deny").read_text()
+    for name, text in before.items():  # as it was: not there, empty, or with the others
+        assert (tmp_path / name).exists() == (text is not None), name
+        if text is not None:
+            assert (tmp_path / name).read_text().splitlines() == [x for x in text.splitlines() if x != "harness-operator"]
+
+
+def test_a_list_that_does_not_name_it_is_not_touched_at_uninstall(tmp_path):
+    (tmp_path / "cron.deny").write_text("someone\n\n")
+    assert other_starts(tmp_path, "open_other_starts").returncode == 0
+    assert (tmp_path / "cron.deny").read_text() == "someone\n\n"
+
+
+def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
+    text = SCRIPT.read_text()
+    after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
+    assert "/usr/bin/crontab -l" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
 
 
 def test_a_list_that_is_a_link_is_not_written(tmp_path):

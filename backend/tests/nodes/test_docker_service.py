@@ -141,6 +141,14 @@ async def test_without_the_wrapper_the_check_never_shells_out(monkeypatch):
     assert DockerService().missing(_cfg()) == [why]
 
 
+async def test_on_a_mac_the_node_says_that_it_does_not_work_there(monkeypatch):
+    monkeypatch.setattr(podman, "_MAC", True)
+    monkeypatch.setattr(podman, "WRAPPER", "/nonexistent/teamai-podman")
+    monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
+    assert await docker_service.podman_status(fresh=True) == podman.NOT_ON_A_MAC
+    assert DockerService().missing(_cfg()) == [podman.NOT_ON_A_MAC]
+
+
 def test_the_config_rejects_values_no_container_could_use():
     for bad in ({"ports": [0]}, {"ports": [65536]}, {"start_timeout_s": 0}, {"memory_mb": 0}, {"cpus": 0},
                 {"expose": [{"port": 9000, "reach": "internet", "container_port": 8080}]}):

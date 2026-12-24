@@ -56,7 +56,9 @@ sudo dscl . -delete /Users/$OP
 refused "none of it left a record or a folder" sudo test -e /private/var/db/teamai-operator.record -o -e $HOME_OP -o -e $BASE
 
 note "cron's folder: $(ls -ldeO@ /private/var/at | tr '\n' ' ')"
-AT_BEFORE="$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
+at_state() { sudo /bin/sh -c 'cd /private/var/at && ls -A && for f in *.deny *.allow; do [ -e "$f" ] || continue; stat -f "%N %Su:%Sg %Lp" "$f"; cat "$f"; done'; }
+AT_BEFORE="$(at_state)"; note "its lists: $(echo "$AT_BEFORE" | tr '\n' '|')"
+for page in crontab at; do man $page 2>/dev/null | col -b | grep -i -B1 -A3 -E '(cron|at)\.(allow|deny)' | tr -s ' \n' ' ' | cut -c1-1800 | sed "s/^/NOTE  man $page: /"; echo; done
 echo "== the first setup"
 time works "setup" setup --codex $CODEX
 cat "$OUT" | grep -i '^note' || true
@@ -385,7 +387,7 @@ gone() {
     refused "no $path" sudo test -e "$path"
   done
   refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/sudoers.d
-  works "at is as it was" test "$AT_BEFORE" = "$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
+  works "the lists of cron and at are as they were" test "$AT_BEFORE" = "$(at_state)"
   refused "no disk of it" /bin/sh -c "mount | grep -i 'harness-operator\\|Theirs'"
   works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"
 }
@@ -402,4 +404,27 @@ works "setup after an uninstall" setup --no-claude --codex $CODEX
 works "uninstall after it" sudo "$SETUP" --uninstall
 works "a folder that was there before stays" test -d $BASE/other
 refused "without what the setup put beside it" test -e $BASE/repos
+
+echo "== cron and at, for each state that their lists can be in"
+others() { # what another user of this Mac may, asked of the programs themselves
+  crontab /tmp/tab >/dev/null 2>&1 && crontab -r >/dev/null 2>&1 && printf 'cron yes, ' || printf 'cron no, '
+  /usr/bin/at -l >/dev/null 2>&1 && echo 'at yes' || echo 'at no'
+}
+D=/private/var/at
+for STATE in "no lists" "an empty cron.deny" "an empty at.deny" "lists with somebody"; do
+  sudo rm -f $D/cron.deny $D/at.deny
+  case "$STATE" in
+    *cron.deny) sudo touch $D/cron.deny ;;
+    *at.deny) sudo touch $D/at.deny ;;
+    *somebody) echo nobody | sudo tee $D/cron.deny $D/at.deny >/dev/null ;;
+  esac
+  AT_BEFORE="$(at_state)" MAY="$(others)"; note "$STATE: another user: $MAY"
+  works "setup with $STATE" setup --no-claude --codex $CODEX
+  works "another user may what it could before: $STATE" test "$MAY" = "$(others)"
+  refused "the Operator makes no cron job: $STATE" as_op /usr/bin/crontab /tmp/tab
+  refused "nor one of at: $STATE" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
+  note "$(as_op /usr/bin/at -l 2>&1)"
+  works "uninstall with $STATE" sudo "$SETUP" --uninstall --delete-work
+  works "the lists are as they were: $STATE" test "$AT_BEFORE" = "$(at_state)"
+done
 exit $FAILED

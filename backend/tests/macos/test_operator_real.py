@@ -273,5 +273,12 @@ def test_the_owner_may_run_nothing_else_as_the_operator_or_as_root():
     assert subprocess.run(["sudo", "-n", "-H", "-u", OP, "--", settings_kill(), "-l"], capture_output=True).returncode == 0
 
 
+@pytest.mark.parametrize("name", ["claude", "codex", "opencode"])
+def test_a_setting_that_names_its_program_is_refused_here(settings, name):
+    own = settings.model_copy(update={f"operator_{name}": f"{files.OPERATOR_HOME}/.local/bin/{name}"})
+    with pytest.raises(RuntimeError, match=f"remove HARNESS_OPERATOR_{name.upper()} from"):
+        files.start_as(own, OP, name, getattr(own, f"operator_{name}"))
+
+
 def settings_kill() -> str:
     return Settings().operator_kill

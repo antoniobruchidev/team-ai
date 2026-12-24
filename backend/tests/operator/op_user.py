@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from app.config import Settings
+from app.operator import files
 from procs import cmdline as _cmdline
 
 OPERATOR_USER = "harness-operator"
@@ -28,6 +29,7 @@ def as_operator_user(settings: Settings, tmp_path: Path, monkeypatch, *, claude:
     `opencode` and `codex` (scripts run with runpy) become executable wrappers in tmp_path/bin."""
     import app.operator.agents.server_proc as oc
 
+    monkeypatch.setattr(files, "_MAC", False)  # a Mac refuses programs and a sudo of the settings' own, as these are
     real_pid_uid, real_pid_uids, real_comm = oc._pid_uid, oc._pid_uids, oc._comm
     monkeypatch.setattr(oc, "_user_uid", lambda user: os.getuid() if user == OPERATOR_USER else None)
     monkeypatch.setattr(oc, "_pid_uid", lambda pid: 0 if "fake_sudo" in _cmdline(pid) else real_pid_uid(pid))
