@@ -27,10 +27,11 @@ LIB = "/private/var/lib"  # where the Operator's folders are: /var is a link
 SCRATCH = Path("/private/tmp")  # as app.sandbox.macos has it
 APPLICATIONS = Path("/Applications")
 ENVIRONMENTS = ("library-envs", "test-scratch")  # in the data folder; the sandbox gets folders in them
+PORT = 7440  # as service.py has it
 UNLOAD_S, POLL_S = 40.0, 0.2  # launchd gives TeamAI 20 seconds to end
 _PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp", "crontab": "/usr/bin/crontab", "du": "/usr/bin/du", "find": "/usr/bin/find",
              "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
-             "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill",
+             "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill", "ps": "/bin/ps",
              "rm": "/bin/rm", "rmdir": "/bin/rmdir", "sh": "/bin/sh", "tar": "/usr/bin/tar"}
 _FULL_SYNC, _SYNC_AND_WAIT = getattr(fcntl, "F_FULLFSYNC", None), 0x01 | 0x02  # SYNC_VOLUME_FULLSYNC, SYNC_VOLUME_WAIT
 
@@ -210,15 +211,20 @@ def load(sys: System, agent: Path, *, restart: bool) -> str:
 
 
 def unload(sys: System) -> str:
-    """Stops the service until it is loaded again, here or by the next login. launchd answers before it has ended."""
+    """Stops the service until it is loaded again, here or by the next login. launchd answers before it has ended, and
+    forgets it a moment before its process and its port are gone."""
+    _, _, pid, _ = job(sys)
     if not is_loaded(sys):
         return ""
+    had_port = pid in listeners(sys, PORT)
     done = sys.run([program("launchctl"), "bootout", f"{_domain()}/{AGENT}"])
     end = time.monotonic() + UNLOAD_S
-    while is_loaded(sys):
+    while is_loaded(sys) or pid and sys.run([program("ps"), "-p", str(pid), "-o", "pid="]).out.strip():
         if time.monotonic() >= end:
             return _said(done) if done.code else "it did not end in time"
         time.sleep(POLL_S)
+    while had_port and PORT in listening_ports(sys) and time.monotonic() < end:
+        time.sleep(POLL_S)  # one that stays taken is told by the next start
     return ""
 
 

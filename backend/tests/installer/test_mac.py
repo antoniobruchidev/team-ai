@@ -91,6 +91,8 @@ class Launchd:
         if argv[0] == "/usr/sbin/lsof":
             mine = [pid for pid in self.listening.values() if pid]
             return result(0 if mine else 1, "".join(f"{pid}\n" for pid in mine), "")
+        if argv[0] == "/bin/ps":
+            return result(1, "", "")
         if argv[0] == "/usr/sbin/netstat":
             return result(0, "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address  Foreign "
                              "Address  (state)\ntcp4  0  0  127.0.0.1.443  1.2.3.4.5  ESTABLISHED\n"
@@ -204,6 +206,32 @@ def test_nothing_is_said_without_links(m, paths):
     launchd = Launchd(m)
     m.mac.tell_links(launchd.sys, Path(os.path.realpath(paths.data)))
     assert launchd.said == ""
+
+
+@pytest.mark.parametrize("last", ["process", "port"])
+def test_stopping_waits_for_the_process_and_its_port(m, last):
+    """launchd forgets the job a moment before. An upgrade copies the data next, and a restart needs the port."""
+    launchd = Launchd(m)
+    launchd.loaded, launchd.listening, looks = True, {m.mac.PORT: 500}, []
+    normal = launchd.answer
+
+    def answer(argv):
+        if not launchd.loaded and argv[0] == ("/bin/ps" if last == "process" else "/usr/sbin/netstat"):
+            looks.append(argv)
+            if len(looks) == 3:
+                launchd.listening = {}
+            if argv[0] == "/bin/ps":
+                return m.system.Result(*((0, "500\n", "") if len(looks) < 3 else (1, "", "")))
+        return normal(argv)
+    launchd.answer = answer
+    m.mac.UNLOAD_S = 5.0
+    assert m.mac.unload(launchd.sys) == "" and len(looks) >= 3 and launchd.listening == {}
+
+
+def test_a_process_that_does_not_end_is_told(m):
+    launchd = Launchd(m)
+    launchd.loaded, launchd.results = True, {"/bin/ps": m.system.Result(0, "500\n", "")}
+    assert "did not end in time" in m.mac.unload(launchd.sys)
 
 
 def test_who_listens(m):

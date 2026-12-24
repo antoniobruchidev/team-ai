@@ -7,10 +7,9 @@ import signal
 import sys
 from pathlib import Path
 
-from .mac import service_log
+from .mac import PORT, service_log
 
 LIMIT = 5 << 20
-PORT = 7440  # as service.py has it
 
 
 def keep_log(source: int, log: Path, limit: int = LIMIT) -> None:
