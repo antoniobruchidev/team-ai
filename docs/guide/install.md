@@ -15,7 +15,8 @@ To set up a copy you can change as a developer, follow [Setup and run](setup-and
 | Ubuntu 24.04 or newer, Debian 12 or newer | It installs everything it needs. |
 | Other Linux with systemd and Python 3.11 or newer at `/usr/bin/python3` | It lists the missing packages, waits while you install them, then goes on. |
 | Linux without a systemd user session (containers, WSL without systemd), or an older Python | It says why and stops. |
-| A Mac with macOS 15 or newer, with an Apple or an Intel chip | It installs everything it needs. See [On a Mac](#on-a-mac). |
+| A Mac with macOS 15 or 26, with an Apple or an Intel chip | It installs everything it needs. See [On a Mac](#on-a-mac). |
+| A Mac with a newer macOS | Not tested yet. It says so in one line and goes on. |
 | An older macOS, Windows | Not supported. It says so and changes nothing. |
 
 The processor must be 64-bit: x86_64 or arm64 (`aarch64`). arm64 is not tested yet. The disk that holds `/opt` needs 2 GB free. The downloads for Codex and for voice need more.
@@ -26,16 +27,20 @@ The installer does not touch a TeamAI that was set up another way. If it finds o
 
 Run the same command in the Terminal app, logged in at the Mac's own screen, with an administrator account. What differs from Linux:
 
-- **git.** A new Mac has none. The installer opens Apple's own window that installs the "command line tools", waits until they are there, and goes on by itself. The download can take from a few minutes to an hour.
+- **git.** A new Mac has none. The installer opens Apple's own window that installs the "command line tools", waits until they are there, and goes on by itself. The download can take from a few minutes to an hour. If you closed that window, press Enter in the Terminal to open it again. If you have a working git from Homebrew, that is enough.
+- **Disk space.** Besides the 2 GB for TeamAI, Apple's tools take about 3 GB if they are missing, and Codex about 420 MB.
+- **Your password.** `sudo` asks for the password that you log in to this Mac with. Nothing shows while you type it. It can ask again after some minutes.
 - **Python.** TeamAI brings its own, into `/opt/teamai/python`. A Python that you have is not used or changed. You do not need Homebrew.
 - **When it runs.** TeamAI starts when you log in to the Mac, not before, and rests while the Mac sleeps. After a restart, log in once. macOS may tell you that a program can run in the background: that is TeamAI. If you switch it off in System Settings (General, Login Items & Extensions), it does not start any more.
 - **The service** is a LaunchAgent, `~/Library/LaunchAgents/dev.antoniobruchi.teamai.plist`. Its log is `~/Library/Logs/TeamAI/teamai.log`, never more than about 10 MB with the older part.
 - **Tailscale.** If it is missing, the installer shows [its download page](https://tailscale.com/download/mac) and waits while you install the app and sign in. The app works only while you are logged in.
 - **Voice.** The installer does not set up transcribe on a Mac, because it has not been tried there. You can use one on another computer, or the phone's own speech recognition.
+- **Other devices in your network.** macOS asks you before a program that runs in the background, as TeamAI does, may reach them, and it does not ask for the Terminal app. So the installer tests a voice service on another computer twice: from the Terminal, and through TeamAI itself. If macOS asks about the local network, click Allow. If TeamAI does not reach the service, open System Settings, Privacy & Security, Local Network, and switch it on there. It is probably listed by the name of its Python, such as `python3.13`. The same permission counts for all that TeamAI reaches in your home network, such as a model on another computer. After an upgrade that brings a new Python, macOS may ask again.
 - **Making and removing the Operator's user.** macOS may ask whether the Terminal app may administer the computer: click Allow. If it refuses, the installer says so. Then switch the app on in System Settings, under Privacy & Security, Full Disk Access, quit it, open it and run the same command again.
 - **Signing the Operator in.** Its programs run apart from your desktop, so they cannot open a browser. They show an address, which you open yourself. They start only through `sudo /private/var/lib/harness/bin/run-as-operator claude` (or `codex`), never with `sudo -u harness-operator`. The installer takes `HARNESS_OPERATOR_CLAUDE`, `HARNESS_OPERATOR_CODEX` and `HARNESS_OPERATOR_OPENCODE` out of `.env`, because they would go around that.
 - **Links.** The sandbox accepts no folder that leads through a link. If your home or data folder is one, TeamAI uses the real folder behind it, and the installer says so. If you move it later, run the install command again.
-- **sudo.** There are no commands for system packages, the sandbox or the start with the computer. The Operator's script is `setup-operator-user-macos.sh`, and its folders are in `/private/var/lib`.
+- **Restarting.** You do not have to restart the Mac after the install, also not for the Operator's group.
+- **If TeamAI does not answer,** `teamai open` says whether it is stopped or keeps failing, and shows the command that starts it or shows its log.
 
 The steps, upgrade and uninstall below are otherwise the same. The sandbox and the Operator have some weaker limits on a Mac: see [Security](security.md) and [Operator](operator.md).
 
@@ -54,10 +59,10 @@ It is `scripts/install.sh` in the TeamAI repository.
 ## What happens, in order
 
 1. **It looks at your computer.** Nothing is changed yet.
-2. **It installs the system packages** that are missing: git, curl, Python's venv, and the tools for the sandbox, with your account's own D-Bus where it has none.
+2. **It installs the system packages** that are missing: git, curl, Python's venv, and the tools for the sandbox, with your account's own D-Bus where it has none. On a Mac that is only git, and TeamAI brings its own Python.
 3. **It downloads TeamAI** into `/opt/teamai`, with the web pages already built, and checks their checksum. So you do not need Node. Then it installs the Python libraries, each with a fixed version and checksum.
-4. **It prepares the sandbox** that code in your workflows runs in, and lets your services start with the computer.
-5. **It starts TeamAI** in the background, as your systemd service `teamai`, on `127.0.0.1:7440`. If the sandbox does not work, it tells you why and asks whether to go on. Without it, code nodes do not run. If you say no, restart the computer and run the command again.
+4. **It prepares the sandbox** that code in your workflows runs in, and lets your services start with the computer. A Mac needs neither.
+5. **It starts TeamAI** in the background, as your service (systemd's `teamai`, or a LaunchAgent on a Mac), on `127.0.0.1:7440`. If the sandbox does not work, it tells you why and asks whether to go on. Without it, code nodes do not run. If you say no, restart the computer and run the command again.
 6. **It adds the command** `teamai` in `/usr/local/bin`.
 7. **It connects your subscription** for the [Operator](operator.md).
 8. **It asks: "Will you use TeamAI from a phone?"** If you say no, steps 9 to 12 are left out.
@@ -67,7 +72,7 @@ It is `scripts/install.sh` in the TeamAI repository.
 12. **Pairing your phone.**
 13. **The end:** a summary of what works and what you skipped, then TeamAI opens in your browser, signed in. Try the workflow `example-loop` first: it needs no account.
 
-Restart the computer once when it suits you. New permissions, such as your place in the Operator's group, apply only after that.
+On Linux, restart the computer once when it suits you. New permissions, such as your place in the Operator's group, apply only after that.
 
 ## What needs sudo
 
@@ -82,6 +87,19 @@ Restart the computer once when it suits you. New permissions, such as your place
 | `sudo -u harness-operator ...`, `sudo sudo -u ... -g harness-operator ...` | Checks and signs in Claude or Codex for that user, and checks that your account cannot read the sign-in. |
 | `sudo tailscale up`, `sudo tailscale serve` | Phone access only. |
 | `sudo mkdir`, `sudo mv`, `sudo groupdel` | Only if an earlier Operator left folders or its group behind. The folders are moved aside, and the group is removed. |
+
+On a Mac there are fewer:
+
+| Command | Why |
+|---|---|
+| `sudo install -d ... /opt/teamai`, and `sudo /usr/bin/install ... -d /usr/local/bin` if that is missing | The folders for the program and for its command. |
+| `sudo /usr/bin/install ... /usr/local/bin/teamai` | The `teamai` command. |
+| `sudo /bin/bash .../setup-operator-user-macos.sh` | Makes the Operator's own user, `harness-operator`, and what starts its programs. |
+| `sudo /private/var/lib/harness/bin/run-as-operator claude` (or `codex`) | Signs in Claude or Codex for that user. |
+| `sudo -u harness-operator ...`, `sudo sudo -u ... -g harness-operator ...` | Checks the sign-in, and that your account cannot read it. |
+| `sudo tailscale ...` | Phone access, only if you have Tailscale without its app. |
+
+An upgrade uses `sudo` to measure, copy and put back the Operator's folder in `/private/var/lib/harness`, and to set up its user again. An uninstall uses it to stop the Operator's programs, copy its files, run the same script with `--uninstall`, and delete the `teamai` command and the emptied `/opt/teamai`. Without an Operator, only that last part is left.
 
 Commands that only look something up are listed together and asked once. Upgrade and uninstall ask for their own commands, also shown first. Tailscale's installer calls `sudo` itself.
 
@@ -182,11 +200,11 @@ teamai uninstall
 
 It lists what it removes and asks. It removes the service, `/opt/teamai`, the `teamai` command, the Operator's user with its sign-ins, the sandbox permissions that the installer added, and TeamAI's address in Tailscale.
 
-It keeps your data (`~/.local/share/teamai`), tokens and keys (`~/.config/harness`), tickets (`~/.local/share/harness/tickets`), backups and the log. Unless you type `delete` (below), the Operator's repos, files and conversations are first copied into `~/.local/share/teamai/operator-archive`, without its sign-ins. It leaves Tailscale, Claude Code, Codex, transcribe and system packages alone. Your services still start with the computer; it shows the command to turn that off.
+It keeps your data (`~/.local/share/teamai`), tokens and keys (`~/.config/harness`), tickets (`~/.local/share/harness/tickets`), backups and the log. Unless you type `delete` (below), the Operator's repos, files and conversations are first copied into `~/.local/share/teamai/operator-archive`, without its sign-ins. It leaves Tailscale, Claude Code, Codex, transcribe and system packages alone. On Linux your services still start with the computer; it shows the command to turn that off. On a Mac it also removes the LaunchAgent, its log and TeamAI's own Python, and leaves Apple's command line tools.
 
 After your yes, it asks whether to type `delete`, which removes all that it would keep. It also removes the Operator's repos, files and conversations, with no copy. **This is final.** Enter keeps everything.
 
-If the Operator's user was gone before the uninstall, there may be no copy of its folders. Unless you type `delete`, they are then moved to `/var/lib/harness-operator.kept-<time>` and `/var/lib/harness.kept-<time>`, which only root can enter.
+If the Operator's user was gone before the uninstall, there may be no copy of its folders. Unless you type `delete`, they are then moved to `/var/lib/harness-operator.kept-<time>` and `/var/lib/harness.kept-<time>`, which only root can enter. On a Mac they are in `/private/var/lib`.
 
 If you install again later with the same command, the data and settings that you kept come back. The Operator's files come back only when you connect Claude or Codex again and allow the commands that restore them. If you choose "later", they stay in `operator-archive`, and `teamai setup` offers them when you choose the subscription. The installer never puts back folders that were moved to `*.kept-<time>`.
 

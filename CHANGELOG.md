@@ -9,6 +9,7 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Security
 
 - Setting up the Operator's user again no longer starts a program of the Operator in the folder that you start the setup in. Before, a changed program could read files in and below that folder that are open to other users, also inside a closed home folder.
+- An upgrade and an uninstall close `.env`, which holds your keys, to other users of the computer before they copy it, so the copy is closed from its first moment too.
 
 ### Added
 
@@ -16,7 +17,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Operator can be set up with Codex alone, without Claude Code.
 - On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen, and it cannot use `cron` or `at`.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
-- The same install command works on a Mac with macOS 15 or newer, with an Apple or an Intel chip. It brings its own Python, and TeamAI starts when you log in.
+- The same install command works on a Mac with macOS 15 or newer (tested on 15 and 26), with an Apple or an Intel chip. It brings its own Python, and TeamAI starts when you log in.
 - Workflow code runs in a sandbox on a Mac too (macOS 15 and 26). Some limits are weaker than on Linux; "The sandbox on a Mac" in the Security guide lists them.
 
 ### Fixed

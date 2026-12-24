@@ -7,11 +7,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:f1009a4c-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:ea558f69-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:0f10f30b-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:5111c070-->
 
 ## .claude/
 
@@ -282,20 +282,20 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
-- `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:98b3cf16-->
-- `mac.py` — What the installer does its own way on a Mac: launchd service, own Python, users, writing to the disk, Tailscale's app and the system's tools. <!--hash:fb96ba4b-->
+- `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:c7fb18cc-->
+- `mac.py` — What the installer does its own way on a Mac: launchd service, own Python, users, writing to the disk, Tailscale's app and the system's tools. <!--hash:ee7c9ed5-->
 - `mac_agent.py` — What launchd starts on a Mac: becomes TeamAI, with a child that keeps its log private and small. <!--hash:2fd111a0-->
 - `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:ac19ad28-->
 - `pack.py` — Copies the Operator's files into a tar on a Mac, as the Operator's user, with hard links as files and without sign-ins. <!--hash:534dec75-->
-- `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:b7414d00-->
-- `service.py` — TeamAI's private files, sandbox permissions, background service (systemd, or launchd through mac.py), health check, owner API calls and the teamai command file. <!--hash:6dfdca7f-->
+- `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:7dae159a-->
+- `service.py` — TeamAI's private files, sandbox permissions, background service (systemd, or launchd through mac.py), health check, owner API calls and the teamai command file. <!--hash:7c821106-->
 - `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:18a4d24e-->
 - `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:3cf43592-->
-- `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:f21547c2-->
+- `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:090b0f32-->
 - `uninstall.py` — Removes TeamAI with one agreed list of sudo commands, archives the Operator's files and the settings, moves aside what it has no copy of, deletes the data only on request, and puts what it saved back at the next install. <!--hash:85b674b3-->
 - `unpack.py` — A program of its own that puts one part of an Operator archive back as whole repos, work folders or conversations, through no link and with no extra rights. <!--hash:6a2fc87d-->
 - `upgrade.py` — Switches to a new version with a backup and a journal, goes back when it fails, and recovers an interrupted upgrade. <!--hash:fc2770f2-->
-- `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:b8183505-->
+- `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:d2658eec-->
 - `vpn.py` — The installer's phone step: gets and signs in Tailscale, serves TeamAI inside the tailnet (never Funnel) and writes its address. <!--hash:b6d45d66-->
 
 ## backend/app/installer/assets/
@@ -710,8 +710,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list, and made-up paths. <!--hash:1f4ad09c-->
 - `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:c0cdddb4-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:98df74f6-->
-- `test_install_sh_mac.py` — Runs the installer's first stage on a made-up Mac: refusals, waiting for Apple's git, the own Python, upgrades. <!--hash:ea6a8189-->
-- `test_mac.py` — Tests the Mac's part of the installer on any system, with a second copy of it loaded as if on a Mac. <!--hash:1d43d693-->
+- `test_install_sh_mac.py` — Runs the installer's first stage on a made-up Mac: refusals, waiting for Apple's git, the own Python, upgrades. <!--hash:0f0b538d-->
+- `test_mac.py` — Tests the Mac's part of the installer on any system, with a second copy of it loaded as if on a Mac. <!--hash:2548e307-->
 - `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:60a5bfe5-->
 - `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:e4818f73-->
 - `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->
@@ -719,11 +719,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:6644ba1c-->
 - `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:a3d9401f-->
 - `test_system.py` — Tests sudo consent, the questions, running commands, the masked log and the one-installer-at-a-time lock. <!--hash:08d6250c-->
-- `test_uninstall.py` — Tests uninstalling and coming back with real folders and made-up system commands, with the power going at every command and rename. <!--hash:0b1021fe-->
+- `test_uninstall.py` — Tests uninstalling and coming back with real folders and made-up system commands, with the power going at every command and rename. <!--hash:a808dd3a-->
 - `test_uninstall_again.py` — Tests installing or uninstalling again after an uninstall that was cut off at any point: nothing left of the Operator is deleted. <!--hash:9590e1b2-->
 - `test_upgrade.py` — Tests upgrades, going back and recovery with real folders, with the power going at every command and rename. <!--hash:20c516f6-->
 - `test_vm_test_driver.py` — Tests the virtual machine test: how it answers and stops a program in a terminal, and that its checks fail when what they look at is broken. <!--hash:4611848e-->
-- `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:e9ea73c7-->
+- `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:8740eb29-->
 - `test_vpn.py` — Tests the phone step on a made-up Tailscale: which port, asking first, Funnel, giving up and the address check. <!--hash:8ee7c16a-->
 
 ## backend/tests/library/
@@ -983,7 +983,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
-- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:778843a4-->
+- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:7ef4bf04-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:805d6b84-->
@@ -1602,7 +1602,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `cloud-setup-field.sh` — Paste-in cloud environment setup script that installs the toolchain and hands off to the checkout's cloud setup script. <!--hash:2a01da35-->
 - `cloud-setup.sh` — Idempotent dependency installer for cloud sessions, setting up the backend virtualenv and frontend packages in the checkout. <!--hash:3dccb57f-->
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
-- `install.sh` — The one-command installer's first stage, for Linux and Macs: checks the computer, gets packages or Apple's git and a Python with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:ee89bfa0-->
+- `install.sh` — The one-command installer's first stage, for Linux and Macs: checks the computer, gets packages or Apple's git and a Python with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:40297d95-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
 - `setup-operator-user-macos.sh` — Root setup and uninstall script for the Operator on macOS: its hidden user, folders, sudo rule and the launcher of its own session. <!--hash:30b49b24-->
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:9cdc1c12-->
@@ -1619,7 +1619,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `operator-findings.sh` — Prints what the hidden Operator user can do on a real Mac: where sign-ins are kept, the Codex sandbox and the sign-in pages. <!--hash:fa0bbd14-->
 - `probe.sh` — Checks on a throwaway CI Mac what TeamAI needs from macOS: sandbox, Operator user and background service. <!--hash:02db6f60-->
-- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, and checks the Mac. <!--hash:2ee9335e-->
+- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, also where sudo asks for a password, and checks the Mac. <!--hash:ad486625-->
 - `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:90c03ac9-->
 - `operator-attacks.sh` — What a program of the Operator would try against the person at a Mac: run as them, or reach their clipboard, screen and apps; run by test-operator.sh. <!--hash:1f5c9b05-->
 

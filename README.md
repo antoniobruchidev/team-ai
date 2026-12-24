@@ -4,7 +4,7 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 ## Install
 
-On Ubuntu 24.04 or newer, Debian 12 or newer, or a Mac with macOS 15 or newer, run this in a terminal as your normal user:
+On Ubuntu 24.04 or newer, Debian 12 or newer, or a Mac with macOS 15 or newer (tested on 15 and 26), run this in a terminal as your normal user:
 
 ```bash
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
