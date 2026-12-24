@@ -148,7 +148,8 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "render/hosting.py": {"host": (".touch", FOLDER)},
     "sandbox/command.py": {"_top_dir": (".is_symlink .readlink", "the system's /bin, /lib and such")},
     "sandbox/systemd.py": {
-        "_HandOver.__init__": ("open_mount tempfile.mkdtemp", "opens with no link followed; the socket's folder is OWN"),
+        "_sweep_hand_overs": ("open_unlinked", "below the open runtime folder, following no link"),
+        "_HandOver.__init__": ("open_mount os.open tempfile.mkdtemp", "opens with no link followed; the socket's folder is OWN"),
         "_HandOver._clean": ("shutil.rmtree", OWN),
         **{name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
             "_run": "asyncio.create_subprocess_exec", "_counts": ".read_text", "_sbin": ".exists",

@@ -4,18 +4,23 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import errno
+import fcntl
 import ipaddress
 import json
 import logging
 import os
 import math
+import re
 import secrets
 import shutil
 import socket
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from app.nolinks import FOLDER, Folder, open_unlinked
 
 from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
 from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
@@ -46,6 +51,9 @@ PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
 NAME = "pypi.org"  # any name on the internet; library installs need this one
 LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
 NAMES_FAIL = "no-names"
+HAND_OVER_PREFIX = "teamai-mounts-"
+HAND_OVER = re.compile(HAND_OVER_PREFIX + r"[a-z0-9_]{8}")  # as tempfile names them
+NEW_S = 60  # a hand-over folder younger than this may not be locked yet
 
 
 async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
@@ -69,6 +77,33 @@ def _last_line(text: str) -> str:
     return lines[-1] if lines else "no output"
 
 
+def _sweep_hand_overs() -> None:
+    """Remove the folders that a backend which was killed left in the user's runtime folder. A backend at work, this
+    one or another, holds the lock on each of its own; between making a folder and locking it there is a moment, so a
+    new folder is left alone."""
+    try:
+        runtime = Folder(f"/run/user/{os.getuid()}")
+    except OSError:
+        return
+    with runtime:
+        for name in runtime.names():
+            if not HAND_OVER.fullmatch(name):
+                continue
+            try:
+                with runtime.sub(name) as folder:
+                    fd = open_unlinked(".", FOLDER, within=folder.fd)
+                try:
+                    st = os.fstat(fd)
+                    if st.st_uid != os.getuid() or time.time() - st.st_mtime < NEW_S:
+                        continue
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    runtime.drop_tree(name)
+                finally:
+                    os.close(fd)
+            except OSError:  # locked, so in use; or gone meanwhile
+                pass
+
+
 class _HandOver:
     """The folders of a run's mounts, opened here and handed to the run's FETCH_SCRIPT, once, by a socket in the user's
     runtime folder (no node may be given a folder there).
@@ -79,6 +114,7 @@ class _HandOver:
     def __init__(self, mounts: list[Mount]):
         self.held: list[int] = []
         self.folder: str | None = None
+        self.lock = -1  # on the folder, for as long as it is in use: see _sweep_hand_overs
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
         try:
             for m in mounts:
@@ -88,7 +124,9 @@ class _HandOver:
                     why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
                     raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None
             try:
-                self.folder = tempfile.mkdtemp(prefix="teamai-mounts-", dir=f"/run/user/{os.getuid()}")
+                self.folder = tempfile.mkdtemp(prefix=HAND_OVER_PREFIX, dir=f"/run/user/{os.getuid()}")
+                self.lock = os.open(self.folder, FOLDER)
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.path = f"{self.folder}/s"
                 self.socket.bind(self.path)
                 self.socket.listen(1)
@@ -116,6 +154,9 @@ class _HandOver:
             os.close(self.held.pop())
         if self.folder is not None:
             shutil.rmtree(self.folder, ignore_errors=True)
+        if self.lock >= 0:
+            os.close(self.lock)
+            self.lock = -1
 
     def close(self) -> None:
         self._task.cancel()
@@ -242,6 +283,7 @@ class SystemdSandbox:
             sb.slice_cgroup = CGROUP / out.strip().lstrip("/")
         await sb._check_network()
         await sb.sweep()
+        await asyncio.to_thread(_sweep_hand_overs)
         return sb
 
     async def _check_network(self) -> None:
