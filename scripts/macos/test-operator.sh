@@ -415,7 +415,7 @@ sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
 over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
 DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf CONF=/private/etc/ssh/sshd_config
-rm -rf /tmp/person; mkdir -p -m 700 /tmp/person ~/.ssh; ssh-keygen -q -t ed25519 -N "" -f /tmp/person/k; cat /tmp/person/k.pub >>~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
+rm -rf /tmp/person; [ ! -s ~/.ssh/authorized_keys ] || echo >>~/.ssh/authorized_keys; mkdir -p -m 700 /tmp/person ~/.ssh; ssh-keygen -q -t ed25519 -N "" -f /tmp/person/k; cat /tmp/person/k.pub >>~/.ssh/authorized_keys; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys; chmod go-w ~
 person_ssh() { ssh -i /tmp/person/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "$(id -un)@localhost" "$@"; }
 starts_nothing() { # starts_nothing WHEN: the Operator's login starts no program, and the person's still does
   rm -f /tmp/ssh-ran; over_ssh /usr/bin/touch /tmp/ssh-ran >"$OUT" 2>&1; local code=$?
@@ -423,6 +423,8 @@ starts_nothing() { # starts_nothing WHEN: the Operator's login starts no program
   [ -z "${2:-}" ] || works "the person still signs in: $1" person_ssh true
 }
 sudo cp -p $CONF /tmp/sshd.before; sudo cp -p $DENY /tmp/deny.before
+note "the person's folders: $(ls -lde ~ ~/.ssh ~/.ssh/authorized_keys | tr '\n' ' '); its keys: $(sudo sshd -T | grep -i '^authorizedkeys' | tr '\n' ' ')"
+sudo mv $DENY /tmp/deny.away; works "the person signs in without our line" person_ssh true; sudo mv /tmp/deny.away $DENY
 as_op /bin/sh -c 'printf "touch /tmp/ssh-ran\n" >~/.ssh/rc'
 starts_nothing "as Apple's settings are" person
 config() { sudo cp -p /tmp/sshd.before $CONF; sudo /bin/sh -c "$1" sh $CONF; } # the settings are Apple's, changed by the command
@@ -535,7 +537,7 @@ if command -v brew >/dev/null; then works "it works: brew-reading" grep -x "work
 for WHAT in chromium-with-its-own-sandbox swift-build; do works "it fails, as the guide says: $WHAT" grep "^fails $WHAT:" /tmp/work; done
 echo "== what a hostile program still reaches through Codex's own sandbox, told to allow all that it can"
 LOOSE=(-c 'default_permissions="loose"' -c 'permissions.loose.filesystem={":minimal"="read","/opt/teamai"="read","/private/etc"="read"}' -c 'permissions.loose.network.enabled=true')
-for WHAT in "$M sound" "$M alert 1" "$M service com.apple.server.bluetooth" "lp -d planted /etc/hosts"; do
+for WHAT in "$M sound" "$M microphone" "$M alert 1" "$M service com.apple.server.bluetooth" "lp -d planted /etc/hosts"; do
   note "through Codex's sandbox: $WHAT: $(as_owner sudo -n -H -- $RUN codex sandbox "${LOOSE[@]}" -- $WHAT 2>&1 </dev/null | tail -2 | tr '\n' '|' | cut -c1-240)"
 done
 cancel -a planted 2>/dev/null; as_op /bin/rm -rf $HOME_OP/.codex $HOME_OP/.ssh

@@ -134,7 +134,7 @@ sudo scripts/setup-operator-user-macos.sh --uninstall
 
 It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
 
-The sudo rule there is another: you may run one program of the system administrator's, `/private/var/lib/harness/bin/run-as-operator`, which starts `claude`, `codex`, `opencode` or `git-upload-pack` as the Operator and nothing else, and `/bin/kill` as the Operator. A program started from your desktop session belongs to that session, also when it runs as another user: it could read your clipboard and your screen, and open apps that run as you. So `run-as-operator` starts the Operator's programs in a session of their own, without a desktop, and starts nothing when macOS does not open one. macOS would still show an alert of theirs on your screen, with any text and a field for a password, so `run-as-operator` also runs them under a profile (`/private/var/lib/harness/bin/operator.sb`) that keeps them from macOS's alerts. Always use it, also to sign in:
+The sudo rule there is another: you may run one program of the system administrator's, `/private/var/lib/harness/bin/run-as-operator`, which starts `claude`, `codex`, `opencode` or `git-upload-pack` as the Operator and nothing else, and `/bin/kill` as the Operator. A program started from your desktop session belongs to that session, also when it runs as another user: it could read your clipboard and your screen, and open apps that run as you. So `run-as-operator` starts the Operator's programs in a session of their own, without a desktop, and starts nothing when macOS does not open one. macOS would still show an alert of theirs on your screen, with any text and a field for a password, so `run-as-operator` also runs them under a profile (`/private/var/lib/harness/bin/operator.sb`) that keeps them from macOS's alerts, and from sound, Bluetooth and printers. Always use it, also to sign in:
 
 ```bash
 sudo /private/var/lib/harness/bin/run-as-operator claude                       # then /login, once
@@ -145,7 +145,19 @@ Do not start them with `sudo -u harness-operator` from your desktop: that goes a
 
 To clone one of the Operator's repos, use the command that the script prints at its end; `scripts/clone-operator-repo.sh` is only for Linux.
 
-What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. The profile stops two more things: the Operator gives macOS no background jobs (launchd), and a program that makes a macOS sandbox of its own fails there, except Codex. So `swift build` needs `--disable-sandbox`, and Claude Code's own `/sandbox` does not work. The Operator cannot sign in to the Mac over SSH, which would go around the profile (the script writes `/etc/ssh/sshd_config.d/010-teamai-operator.conf`, and the uninstall removes it). It cannot use `cron` or `at`, because their jobs are outside its session and could take pictures of your screen (the script puts its name in `/var/at/cron.deny` and `at.deny`, which macOS comes with. Where one is missing, only the system administrator may use that program, so the script does not make it. What others may use does not change, and the uninstall takes only that name out again). The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
+What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. The Operator gives macOS no background jobs (launchd). It cannot sign in to the Mac over SSH, which would go around the profile: its login has no shell, and the script writes `/etc/ssh/sshd_config.d/010-teamai-operator.conf`, which the uninstall removes. The script says so when your SSH settings do not read that file, and you then need to do nothing. It cannot use `cron` or `at`, because their jobs are outside its session and could take pictures of your screen (the script puts its name in `/var/at/cron.deny` and `at.deny`, which macOS comes with. Where one is missing, only the system administrator may use that program, so the script does not make it. What others may use does not change, and the uninstall takes only that name out again). The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
+
+macOS allows no sandbox inside another one, so under the profile a program that makes a macOS sandbox of its own fails, except Codex. What we found:
+
+| What fails for the Operator on a Mac | What to do |
+| --- | --- |
+| `swift build`, and `xcodebuild` with Swift packages | `swift build --disable-sandbox` |
+| Chromium with its own sandbox (Playwright's `chromiumSandbox: true`) | Playwright's default, which leaves it out |
+| Claude Code's own `/sandbox` | leave it off |
+| `sudo`, `su`, `crontab` and other programs that change the user, except `ps` and `top` | do that step yourself |
+| `say`, `afplay`, `lp`, `open` | they would reach you, not the work |
+
+Node with native modules, Python packages with C extensions, `make`, `clang`, reading with `brew`, `git` over SSH with a key, and Chromium through Playwright work there. One gap is left: a program that starts Codex's own sandbox, and tells it to allow all that it can, can still play sound.
 
 ### The Operator's own repos
 
