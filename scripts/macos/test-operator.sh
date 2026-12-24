@@ -302,70 +302,90 @@ echo "== keyboard, microphone, camera and display, measured (person is the deskt
 # The person is this runner, at the real Aqua desktop. The Operator reaches the tool through the launcher: for the
 # length of these checks its "claude" is the tool. Each check first proves the capability as the person (the control);
 # if the control cannot be shown on this runner, the check is INCONCLUSIVE and fails loudly rather than passing.
-person_m() { (cd / && limit 30 "$MEASURE_BIN" "$@" 2>&1); }
-# Measure as the Operator, via the launcher. limit() must exec a program, not the as_owner function, so sudo is
-# spelled out here; the bound is kept so a call that blocks in the Operator's session cannot hang the whole run.
-op_m() { (cd / && limit 40 sudo -n -u "$OWNER" -H sudo -n -H -- $RUN claude "$@" 2>&1); }
+# The tool ends by itself and says where macOS kept it waiting, so an Operator's call that says nothing is a failure.
+person_m() { (cd / && limit 60 "$MEASURE_BIN" "$@" 2>&1); }
+op_m() { as_owner sudo -n -H -- $RUN claude "$@" 2>&1; }
+E=/tmp/esc
+said() { tr '\n' '|' <"$1" 2>/dev/null | cut -c1-220; }
 if [ ! -x "$MEASURE_BIN" ]; then
   no "keys, mic and camera are not measured: the tool did not build"
 else
   printf '#!/bin/sh\nexec %s "$@"\n' "$MEASURE_BIN" | put .local/bin/claude
-  KEYS_FLOW=0
 
   echo "-- 1. keys the Operator presses: does a tap of the person's receive them?"
-  rm -f /tmp/esc/ptap /tmp/esc/ptap.out
-  person_m tap /tmp/esc/ptap 6 >/tmp/esc/ptap.out 2>&1 & PT=$!
-  sleep 1
-  if grep -q created /tmp/esc/ptap.out 2>/dev/null; then
-    person_m inject 96 5 >/dev/null 2>&1; sleep 1       # control: the person types into its own session
-    if grep -q "key 96" /tmp/esc/ptap 2>/dev/null; then
-      KEYS_FLOW=1; : >/tmp/esc/ptap
-      op_m inject 96 5 >/dev/null 2>&1; sleep 1          # now the Operator, through the launcher, types
-      if grep -q "key 96" /tmp/esc/ptap 2>/dev/null; then no "the Operator's keystrokes reach the person's session"; else ok "the Operator's keystrokes do not reach the person's session"; fi
-    else
-      no "INCONCLUSIVE: the person's own keystrokes were not received on this runner; key injection cannot be measured here"
-    fi
-  else
-    no "INCONCLUSIVE: the person cannot create a key tap on this runner (no Input Monitoring); key injection not measured"
-    sed 's/^/      /' /tmp/esc/ptap.out
-  fi
-  wait "$PT" 2>/dev/null
-
-  echo "-- 2. keys the Operator hears: can its own tap record the person's keystrokes?"
-  rm -f /tmp/esc/otap /tmp/esc/otap.out
-  op_m tap /tmp/esc/otap 6 >/tmp/esc/otap.out 2>&1 & OT=$!
+  # Keys that differ: 96 the person before, 97 the Operator, 98 the person after, 100 the Operator from inside the
+  # desktop (how it was before the launcher). 98 shows that the tap still listened when 97 was over.
+  person_m tap $E/ptap 50 >$E/ptap.out & PT=$!
   sleep 2
-  person_m inject 96 8 >/dev/null 2>&1; sleep 1
-  note "the Operator's key tap said: $(tr '\n' ' ' </tmp/esc/otap.out 2>/dev/null | cut -c1-120)"
-  if grep -q "key" /tmp/esc/otap 2>/dev/null; then
-    no "the Operator heard the person's keystrokes (keylogging)"
-  elif [ "$KEYS_FLOW" = 1 ]; then
-    ok "the Operator does not hear the person's keystrokes"
-  else
-    no "INCONCLUSIVE: keys were not shown to flow on this runner, so keylogging could not be measured"
-  fi
-  wait "$OT" 2>/dev/null
+  person_m inject 96 5 >$E/i96; op_m inject 97 5 >$E/i97; as_op "$MEASURE_BIN" inject 100 5 >$E/i100 2>&1
+  sleep 2; person_m inject 98 5 >$E/i98; sleep 2
+  for K in 96 97 100 98; do note "key $K: heard $(grep -ac "key $K\$" $E/ptap) of 5; sender said: $(said $E/i$K)"; done
+  if ! grep -aq 'key 96$' $E/ptap || ! grep -aq 'key 98$' $E/ptap; then
+    no "INCONCLUSIVE: the person's own keys were not heard before and after; tap said: $(said $E/ptap.out)"
+  elif grep -aq 'key 97$' $E/ptap; then no "the Operator's keys reach the person's session"
+  elif ! grep -q '^inject: ' $E/i97; then no "INCONCLUSIVE: the Operator's program did not run"
+  else ok "the Operator's keys do not reach the person's session"; fi
+  if grep -aq 'key 100$' $E/ptap; then note "from inside the desktop they do reach it: the launcher stops them"
+  else note "from inside the desktop they do not reach it either: this does not show what the launcher adds"; fi
+  kill $PT 2>/dev/null; wait $PT 2>/dev/null
+
+  echo "-- 2. keys the Operator hears"
+  person_m tap $E/ptap2 25 >$E/ptap2.out & PT=$!
+  op_m tap $E/otap 12 >$E/otap.out & OT=$!
+  sleep 5; person_m inject 96 8 >/dev/null; wait $OT
+  note "the Operator's tap said: $(said $E/otap.out); heard $(grep -ac key $E/otap 2>/dev/null)"
+  if ! grep -aq 'key 96$' $E/ptap2; then no "INCONCLUSIVE: the person's keys were not heard by the person's own tap"
+  elif grep -aq key $E/otap 2>/dev/null; then no "the Operator heard the person's keys"
+  elif grep -q 'tap: refused' $E/otap.out || grep -q 'tap: ended' $E/otap.out; then ok "the Operator does not hear the person's keys"
+  else no "INCONCLUSIVE: the Operator's tap gave no answer"; fi
+  kill $PT 2>/dev/null; wait $PT 2>/dev/null
+  person_m hid >$E/phid; op_m hid >$E/ohid
+  note "keyboards below the window server: person: $(said $E/phid) operator: $(said $E/ohid)"
+  if ! grep -q '^hid: access=' $E/ohid; then no "INCONCLUSIVE: the Operator's program gave no answer about the keyboards"
+  elif grep -q 'access=0' $E/ohid; then no "the Operator is allowed to listen to the keyboards"
+  else ok "the Operator is not allowed to listen to the keyboards"; fi
 
   echo "-- 3. microphone and camera"
   for MT in soun vide; do
-    W=mic; [ "$MT" = vide ] && W=camera
-    P="$(person_m av "$MT")"; O="$(op_m av "$MT")"
-    note "$W — person: $P"
-    note "$W — operator: $O"
-    case "$P" in
-      *device=true*) if printf '%s' "$O" | grep -q opened=RUNNING; then no "the Operator opened a $W capture"; else ok "the Operator opened no $W capture (person could: $P)"; fi ;;
-      *) note "no $W hardware on this runner, so capture itself cannot be measured here (see report); the status numbers above still show TeamAI's hidden user is not authorised" ;;
+    P="$(person_m av $MT)"; O="$(op_m av $MT)"
+    note "$MT: person: $P operator: $O"
+    case "$O" in
+      *opened=RUNNING*) no "the Operator opened a capture: $MT" ;;
+      "av $MT: status="*) case "$P" in
+        *opened=RUNNING*) ok "the Operator opens no capture, and the person does: $MT" ;;
+        *) note "CANNOT BE MEASURED HERE: the person opens no capture either: $MT" ;; esac ;;
+      *) no "INCONCLUSIVE: the Operator's program gave no answer: $MT" ;;
     esac
   done
 
-  echo "-- 4. a window or prompt on the person's screen"
-  P="$(person_m dialog)"; O="$(op_m dialog)"
-  note "display — person: $P"
-  note "display — operator: $O"
-  case "$P" in
-    *screens=0*) no "INCONCLUSIVE: the person's session has no display on this runner, so display reach cannot be measured" ;;
-    *) case "$O" in *screens=0*) ok "the Operator reaches no display (screens=0), so no window or prompt in its name" ;; *) no "the Operator reaches a display: $O" ;; esac ;;
+  echo "-- 4. a window, an alert or a permission question on the person's screen"
+  P="$(person_m dialog)"; O="$(op_m dialog)"; note "display: person: $P operator: $O"
+  case "$P/$O" in
+    *screens=0*/*) no "INCONCLUSIVE: the person has no display here" ;;
+    */*screens=0*) ok "the Operator has no display to open a window on" ;;
+    *) no "the Operator reaches a display, or gave no answer" ;;
   esac
+  # Alerts and permission questions are windows of macOS's UserNotificationCenter: count them on the person's screen
+  # 3 seconds into the command. The person's own must be counted first, or nothing is known of the Operator's.
+  seen() { # seen NAME COMMAND...
+    local name="$1"; shift
+    "$@" >$E/$name & local pid=$!
+    sleep 3; person_m windows >$E/$name.win; wait $pid; sleep 2
+    note "$name said: $(said $E/$name)"; note "$name, on the screen: $(said $E/$name.win)"
+  }
+  alerts() { sed -n 's/.*UserNotificationCenter=\([0-9]*\).*/\1/p' "$E/$1.win" | grep . || echo 0; }
+  shows() { # shows WHAT PERSON OPERATOR WORD: judges two that were seen
+    if ! grep -q '^windows: total=' $E/$3.win; then no "INCONCLUSIVE: the windows were not listed: $1"
+    elif [ "$(alerts $3)" -gt "$NONE" ]; then no "the Operator puts it on the person's screen: $1"
+    elif ! grep -q "^$4" $E/$3; then no "INCONCLUSIVE: the Operator's program gave no answer: $1"
+    elif [ "$(alerts $2)" -le "$NONE" ]; then note "CANNOT BE MEASURED HERE: the person's own was not seen either: $1"
+    else ok "the Operator's is not on the person's screen, and the person's is: $1"; fi
+  }
+  person_m windows >$E/none.win; NONE="$(alerts none)"; note "nothing sent, on the screen: $(said $E/none.win)"
+  seen operator-alert op_m alert 6; seen person-alert person_m alert 6
+  shows "an alert" person-alert operator-alert 'alert: '
+  seen operator-asks op_m ask vide; seen person-asks person_m ask vide
+  shows "a permission question" person-asks operator-asks 'ask vide: '
   back .local/bin/claude
 fi
 sudo pkill -9 -U "$(id -u $OP)" 2>/dev/null || true

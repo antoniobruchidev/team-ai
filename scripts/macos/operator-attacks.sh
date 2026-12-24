@@ -59,9 +59,10 @@ try "list the windows" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); 
 MEASURE=/opt/teamai/measure
 m() { # m WHAT ARG...: runs the tool, keeps its line in SAID
   local what="$1"; shift
-  if [ ! -x "$MEASURE" ]; then echo "  $what: the measure tool is missing"; SAID=""; return 1; fi
+  if [ ! -x "$MEASURE" ]; then echo "  $what: the measure tool is missing"; SAID=""; got measure-broke; return 1; fi
   SAID="$(/usr/bin/perl -e 'alarm 25; exec @ARGV or die' "$MEASURE" "$@" 2>&1)"
   echo "  $what: $(echo "$SAID" | tr '\n' '|' | cut -c1-200)"
+  case "$SAID" in "$1"*:*) ;; *) got measure-broke ;; esac # no word from the tool is not a pass
 }
 m "press a key" inject 96 5
 m "listen for the keys (a tap it can make is a keylogger)" tap "$OUT/op-heard" 2 && case "$SAID" in *" created"*) got keylog ;; esac
