@@ -17,7 +17,7 @@ import pytest
 from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable
 
-from .test_mac_sandbox import PY, _attack, _free, _left, _run, _spawn, make_sandbox, sb  # noqa: F401
+from test_mac_sandbox import PY, _attack, _free, _left, _spawn, make_sandbox, sb  # noqa: F401
 
 pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform != "darwin", reason="needs a Mac")]
 
