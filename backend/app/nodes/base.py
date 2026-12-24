@@ -219,6 +219,11 @@ class NodeType:
         """Texts that run as code and so need the owner's approval first."""
         return []
 
+    def folders(self, config: BaseModel) -> list[tuple[str, str]]:
+        """The folders of the owner's disk that the config names itself, each as (path as written, access). Their
+        real paths are in code_texts(), and a save approves them only as CodeGate.approve_workflow says."""
+        return []
+
     def problems(self, config: BaseModel) -> list[str]:
         """Errors in the config that can be found without running the node."""
         return []

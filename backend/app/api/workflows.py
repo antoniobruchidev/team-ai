@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
 from app.engine.boxes import agent_steps, box_agents
-from app.engine.codegate import canvas_id
+from app.engine.codegate import canvas_id, linked_folders
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
@@ -59,6 +59,7 @@ def _with_waiting(request: Request, wf: Workflow, issues):
     """The issues plus one warning per node whose code the owner has not approved yet."""
     state = request.app.state
     waiting = state.code_gate.unapproved_paths(wf, state.registry)
+    linked = linked_folders(wf, state.registry) if waiting else {}
     return wf, [
         *issues,
         *_holds_container_data(state, wf),
@@ -69,6 +70,14 @@ def _with_waiting(request: Request, wf: Workflow, issues):
                 + "code waits for the owner's approval: propose it",
             )
             for path in waiting
+        ),
+        *(
+            ValidationIssue(
+                level="warning", node_id=canvas_id(wf, path),
+                message=f"{written} leads to {real} through a link, so a save does not approve it. If {real} is the "
+                        "folder you mean, write that as the path; else look who put the link there",
+            )
+            for path in waiting for written, real in linked.get(path, {}).items()
         ),
     ]
 

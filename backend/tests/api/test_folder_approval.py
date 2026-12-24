@@ -1,0 +1,376 @@
+"""Which folders a save approves. A run that may write around a chosen folder can put a link in its place at any moment,
+so the owner's saves approve only what the owner wrote: never the place where a link leads.
+
+`flips(n)` changes the folder at the n-th time that TeamAI looks at it. The tests try every n, so they do not depend on
+how often it looks."""
+import errno
+import os
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from runs_helpers import GOAL, OPERATOR, edge, save, start, wait_status
+
+from app.main import create_app
+
+CASE = {"why": "w" * 200, "reach": "nothing", "effect": "read"}
+CODE = "result = 1"
+
+
+def storage(path, id="fo", access="read", **cfg):
+    return {"id": id, "type": "storage", "config": {"kind": "folder", "path": str(path), "access": access, **cfg}}
+
+
+def py(code=CODE, id="py", ports=("media",)):
+    return {"id": id, "type": "python_code", "config": {"code": code, "inputs": [], "storage": list(ports)}}
+
+
+WIRES = [edge(1, "fo", "files", "py", "media"), edge(2, "py", "result", "goal", "result")]
+
+
+@pytest.fixture
+def place(tmp_path):
+    """(the folder that is chosen, a folder nobody chose). The first lies in a folder that a run may write in."""
+    top = tmp_path.resolve() / "work"
+    chosen, other = top / "chosen", tmp_path.resolve() / "other"
+    chosen.mkdir(parents=True)
+    other.mkdir()
+    (other / "private.txt").write_text("private")
+    return chosen, other
+
+
+def swap(chosen: Path, other: Path) -> None:
+    """A link to `other` in place of the folder, or the folder again."""
+    if chosen.is_symlink():
+        chosen.unlink()
+        (chosen.parent / "aside").rename(chosen)
+    else:
+        chosen.rename(chosen.parent / "aside")
+        chosen.symlink_to(other)
+
+
+def another(other: Path, n: int) -> Path:
+    """A folder of its own for each try: TeamAI remembers a place that it saw unapproved, which would hide the next try."""
+    found = other.parent / f"other{n}"
+    found.mkdir()
+    (found / "private.txt").write_text("private")
+    return found
+
+
+def flips(monkeypatch, chosen, other, n):
+    """The folder becomes a link just before TeamAI looks at it for the n-th time. Gives the times it looked."""
+    real, looks = os.path.realpath, []
+
+    def realpath(path, *args, **kw):
+        if os.fspath(path) == str(chosen):
+            looks.append(1)
+            if len(looks) == n:
+                swap(chosen, other)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    return looks
+
+
+def doc(client, slug="flow"):
+    return client.get(f"/api/workflows/{slug}").json()["workflow"]
+
+
+def put(who, wf):
+    r = who.put(f"/api/workflows/{wf['slug']}", json=wf)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def node(wf, id):
+    return next(n for n in wf["nodes"] if n["id"] == id)
+
+
+def approved_places(client, other) -> list[str]:
+    """The texts naming `other` that are approved, of a Storage node and of its wire to the code."""
+    from app.engine.codegate import code_hash
+    gate = client.app.state.code_gate
+    texts = [f"storage:folder\npath:{other}\naccess:{a}\ncap_gb:{c}" for a in ("read", "read-write") for c in (10, 20)]
+    texts += [f"storage-wire\ncode:{code_hash('effect:read' + chr(10) + code)}\nport:media\nstorage:{s}\nkind:folder\n"
+              f"path:{other}\naccess:{a}" for code in (CODE, CODE + "2") for s in ("fo", "b1.fo", "fo2") for a in ("read", "read-write")]
+    return [t for t in texts if gate.is_approved(t)]
+
+
+def waiting(client, slug="flow"):
+    return client.get(f"/api/workflows/{slug}/waiting").json()["nodes"]
+
+
+def finishes(client, slug="flow"):
+    body = wait_status(client, start(client, slug)["id"], "completed", "failed")
+    return body["run"]["status"] == "completed"
+
+
+# --- the two ways in: a swap between two lookups, and a lookup that fails ---
+
+def _edits(wf):
+    """What an owner may do in one save."""
+    moved, code, cap, access = (  # each its own copy
+        __import__("copy").deepcopy(wf) for _ in range(4))
+    node(moved, "py")["position"] = {"x": 5, "y": 5}
+    node(code, "py")["config"]["code"] = CODE + "2"
+    node(cap, "fo")["config"]["cap_gb"] = 20
+    node(access, "fo")["config"]["access"] = "read-write"
+    return {"moves a node": moved, "changes the code": code, "changes the size": cap, "changes the access": access}
+
+
+@pytest.mark.parametrize("edit", ["moves a node", "changes the code", "changes the size", "changes the access"])
+def test_a_swap_during_the_owners_save_approves_no_other_folder(client, place, edit):
+    chosen, other = place
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    n, looked = 0, True
+    while looked:
+        n += 1
+        other = another(place[1], n)
+        with pytest.MonkeyPatch.context() as m:
+            looks = flips(m, chosen, other, n)
+            r = client.put("/api/workflows/flow", json=_edits(doc(client))[edit])
+            assert r.status_code == 200, r.text
+            looked = len(looks) >= n
+        assert approved_places(client, other) == [], n
+        r = client.get("/api/workflows/flow/storage/fo/files/private.txt")
+        assert r.status_code in (404, 409), (n, r.text)
+        if chosen.is_symlink():
+            swap(chosen, other)
+    assert n > 2
+
+
+@pytest.mark.parametrize("length", [1, 2, 16, 32])  # one look, or all that real_path() takes, for one node or two
+def test_a_lookup_that_fails_for_the_workflow_before_approves_nothing(client, place, length):
+    """A link lies there, and TeamAI's looks from the n-th on fail for a while: also those for the workflow before, but
+    not those for the new one."""
+    chosen = place[0]
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    real, first, looked = os.path.realpath, 0, True
+    while looked:
+        first += 1
+        other, looks = another(place[1], first), []
+        swap(chosen, other)
+
+        def realpath(path, *args, **kw):
+            if os.fspath(path) == str(chosen):
+                looks.append(1)
+                if first <= len(looks) < first + length:
+                    raise OSError(errno.EINVAL, "Invalid argument", path)
+            return real(path, *args, **kw)
+
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(os.path, "realpath", realpath)
+            try:
+                r = client.put("/api/workflows/flow", json=_edits(doc(client))["moves a node"])
+                assert r.status_code in (200, 400)  # 400: it kept changing from the start
+            except OSError:  # before 0.3.3
+                pass
+        looked = len(looks) >= first
+        assert approved_places(client, other) == [], first
+        swap(chosen, other)
+    assert first > 2
+
+
+@pytest.mark.parametrize("edit", ["changes the code", "changes the size", "changes the access"])
+def test_an_edit_while_a_link_lies_there_approves_nothing(client, place, edit):
+    chosen, other = place
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    swap(chosen, other)
+    put(client, _edits(doc(client))[edit])
+    assert approved_places(client, other) == [] and waiting(client)
+
+
+# --- a folder that the owner newly chooses ---
+
+def test_a_link_that_the_owner_chooses_waits_and_says_where_it_leads(client, place):
+    chosen, other = place
+    swap(chosen, other)
+    wf = client.post("/api/workflows", json={"name": "Flow"}).json()
+    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, storage(chosen), py()], WIRES
+    said = [i["message"] for i in put(client, wf)["issues"] if i["node_id"] == "fo"]
+    assert approved_places(client, other) == [] and set(waiting(client)) == {"fo", "py"}
+    assert any(f"{chosen} leads to {other}" in s for s in said), said
+    assert client.get("/api/workflows/flow/storage/fo/files/private.txt").status_code == 409
+    wf = doc(client)
+    node(wf, "fo")["config"]["path"] = str(other)  # the owner means that folder, and says so
+    put(client, wf)
+    assert waiting(client) == [] and finishes(client)
+    assert client.get("/api/workflows/flow/storage/fo/files/private.txt").text == "private"
+
+
+def test_an_app_with_a_link_among_its_folders_waits(client, place):
+    chosen, other = place
+    swap(chosen, other)
+    app = {"id": "app", "type": "app_service", "config": {"program": "/usr/bin/true", "mounts": [str(chosen)]}}
+    save(client, "Flow", [app], [])
+    assert waiting(client) == ["app"]
+    wf = doc(client)
+    node(wf, "app")["config"]["mounts"] = [str(other)]
+    put(client, wf)
+    assert waiting(client) == []
+
+
+def test_an_import_and_the_first_start_approve_no_link(client, settings, place, tmp_path):
+    chosen, other = place
+    swap(chosen, other)
+    r = client.post("/api/workflows/import", json={"name": "In", "slug": "x", "nodes": [GOAL, OPERATOR, storage(chosen)], "edges": []})
+    assert r.status_code == 201 and waiting(client, "in") == ["fo"] and approved_places(client, other) == []
+
+
+@pytest.mark.parametrize("shipped", [True, False])
+def test_the_start_of_teamai_approves_no_link(settings, place, shipped):
+    import json
+    chosen, other = place
+    where = settings.workflows_dir if shipped else settings.data_dir / "workflows"
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "old.json").write_text(json.dumps({"name": "Old", "slug": "old", "nodes": [storage(chosen), py()], "edges": [
+        WIRES[0]]}))
+    swap(chosen, other)
+    with TestClient(create_app(settings)) as c:
+        assert approved_places(c, other) == []
+        assert c.app.state.code_gate.is_approved(f"effect:read\n{CODE}")
+
+
+# --- the Operator's choices stay the Operator's ---
+
+def test_a_save_never_approves_a_folder_the_operator_chose(client, operator, place):
+    """Also not when it was a link while the Operator saved it, so that another text was seen then."""
+    chosen, other = place
+    wf = save(client, "Flow", [], [])
+    swap(chosen, other)
+    wf["nodes"].append(storage(chosen))
+    put(operator, wf)
+    swap(chosen, other)
+    for cap in (10, 20):
+        wf = doc(client)
+        node(wf, "fo")["config"]["cap_gb"] = cap
+        node(wf, "fo")["title"] = f"moved {cap}"
+        put(client, wf)
+        assert waiting(client) == ["fo"]
+    carried = doc(client)
+    without = {**carried, "nodes": [n for n in carried["nodes"] if n["id"] != "fo"]}
+    put(operator, without)
+    put(client, {**carried, "revision": doc(client)["revision"]})  # a stale canvas brings it back
+    assert waiting(client) == ["fo"]
+
+
+def test_a_box_that_is_not_wired_yet_hides_nothing(client, operator):
+    """What the Operator put behind an unwired input of a box is not approved when the owner wires it."""
+    inner = {**py("result = 'hidden'", ports=()), "config": {"code": "result = 'hidden'", "inputs": ["x"]}}
+    box = {"id": "b1", "type": "group", "title": "Box", "config": {
+        "nodes": [inner], "edges": [], "inputs": [{"name": "x", "targets": [["py", "x"]]}],
+        "outputs": [{"name": "result", "node": "py", "port": "result"}]}}
+    wf = save(client, "Flow", [{"id": "t", "type": "text", "config": {"text": "x"}}], [])
+    wf["nodes"].append(box)
+    put(operator, wf)
+    wf = doc(client)
+    wf["edges"] = [edge(1, "t", "text", "b1", "x"), edge(2, "b1", "result", "goal", "result")]
+    put(client, wf)
+    assert waiting(client) == ["b1"] and not finishes(client)
+
+
+def test_the_owners_code_in_a_box_that_is_wired_later_runs(client):
+    inner = {**py(ports=()), "config": {"code": "result = 'mine'", "inputs": ["x"]}}
+    box = {"id": "b1", "type": "group", "title": "Box", "config": {
+        "nodes": [inner], "edges": [], "inputs": [{"name": "x", "targets": [["py", "x"]]}],
+        "outputs": [{"name": "result", "node": "py", "port": "result"}]}}
+    wf = save(client, "Flow", [{"id": "t", "type": "text", "config": {"text": "x"}}, box], [])
+    wf["edges"] = [edge(1, "t", "text", "b1", "x"), edge(2, "b1", "result", "goal", "result")]
+    put(client, wf)
+    assert waiting(client) == [] and finishes(client)
+
+
+def test_a_storage_under_another_id_does_not_approve_the_operators_wire(client, operator, place):
+    chosen, _ = place
+    wf = save(client, "Flow", [storage(chosen), py()], [WIRES[1]])
+    assert waiting(client) == []
+    wf["edges"] = WIRES
+    put(operator, wf)
+    assert waiting(client) == ["py"]
+    wf = doc(client)
+    node(wf, "fo")["id"] = "fo2"
+    wf["edges"][0]["source"] = "fo2"
+    put(client, wf)
+    assert waiting(client) == ["py"]
+
+
+# --- what an owner does every day ---
+
+def test_everyday_saves_ask_nothing(client, place):
+    chosen, _ = place
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    for change in ("moves a node", "changes the code", "changes the size", "changes the access"):
+        put(client, _edits(doc(client))[change])
+        assert waiting(client) == [] and finishes(client), change
+    wf = doc(client)  # a copy of both nodes
+    wf["nodes"] += [{**node(wf, "fo"), "id": "fo2"}, {**node(wf, "py"), "id": "py2"}]
+    wf["edges"].append(edge(3, "fo2", "files", "py2", "media"))
+    put(client, wf)
+    assert waiting(client) == []
+    r = client.post("/api/workflows/flow/group", json={"nodes": ["fo", "py", "py2"], "title": "Box"})
+    assert r.status_code == 200, r.text
+    assert waiting(client) == [] and finishes(client)
+    r = client.post("/api/workflows/flow/ungroup", json={"node": r.json()["box"]})
+    assert r.status_code == 200 and waiting(client) == [], r.text
+    assert client.post("/api/workflows/flow/rename", json={"name": "Other"}).status_code == 200
+    assert waiting(client, "other") == [] and finishes(client, "other")
+
+
+# --- proposals ---
+
+def test_a_proposal_approves_the_very_folder_that_it_shows(client, operator, place, monkeypatch):
+    chosen, other = place
+    pages, opened = [], client.app.state.proposals.escalations.open
+
+    async def open_page(slug, text, **kw):
+        pages.append(text)
+        return await opened(slug, text, **kw)
+
+    monkeypatch.setattr(client.app.state.proposals.escalations, "open", open_page)
+    n, looked = 0, True
+    while looked:
+        n += 1
+        wf = doc(client) if n > 1 else save(client, "Flow", [], [])
+        wf["nodes"] = [x for x in wf["nodes"] if x["id"] != "fo"] + [storage(chosen, cap_gb=10 + n)]
+        put(operator, wf)
+        with pytest.MonkeyPatch.context() as m:
+            looks = flips(m, chosen, other, n)
+            r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "node_id": "fo", "case": CASE})
+            assert r.status_code == 201, r.text
+            looked = len(looks) >= n
+        row = client.get(f"/api/proposals/{r.json()['id']}").json()
+        [text] = row["code"]
+        page = pages[-1]
+        shown = chosen if f"path:{chosen}\n" in text else other
+        assert f"folder: {shown} (" in page and f"path:{shown}\n" in text, (n, page)
+        if chosen.is_symlink():
+            swap(chosen, other)
+    assert n > 2
+
+
+# --- folders that are never allowed ---
+
+def test_a_folder_that_is_never_allowed_is_refused_also_when_approved(client, place, monkeypatch, tmp_path):
+    chosen, _ = place
+    home = tmp_path.resolve() / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh/id").write_text("key")
+    monkeypatch.setenv("HOME", str(home))
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    swap(chosen, home / ".ssh")
+    r = client.put("/api/workflows/flow", json=_edits(doc(client))["moves a node"])
+    assert r.status_code == 400 and "hidden folder" in r.text  # it cannot even be saved
+    gate, state = client.app.state.code_gate, client.app.state
+    from app.engine.codegate import node_texts
+    from app.engine.wiring import storage_wiring, wire_mount
+    from app.nodes.base import NodeError
+    wf = state.workflow_store.load("flow")
+    client.portal.call(gate.approve, [t for _, ts in node_texts(wf, state.registry) for t in ts], "test")  # the worst case
+    assert any(str(home / ".ssh") in t for _, ts in node_texts(wf, state.registry) for t in ts)
+    r = client.get("/api/workflows/flow/storage/fo/files/id")
+    assert r.status_code == 409 and "hidden folder" in r.json()["detail"]
+    r = client.post("/api/workflows/flow/runs", json={})
+    assert r.status_code >= 400 and "hidden folder" in r.text  # no run starts
+    [wire] = storage_wiring(wf, "py", state.registry)
+    with pytest.raises(NodeError, match="hidden folder"):  # and a run that is going on gets no such mount
+        wire_mount(wire, state.settings, "flow")

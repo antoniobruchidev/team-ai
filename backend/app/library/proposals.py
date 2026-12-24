@@ -28,7 +28,7 @@ from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSp
 from app.library.store import KindError
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
-from app.nolinks import real_path
+from app.nolinks import one_lookup, real_path
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
@@ -1712,6 +1712,11 @@ class ProposalService:
         return self.registry.get(node.type), self.registry.parse_config(node.type, node.config)
 
     def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
+        """(title, texts to approve, the folders shown for them): the very folders in the texts."""
+        with one_lookup():
+            return self._look_at_code(slug, proposal)
+
+    def _look_at_code(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
         try:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):

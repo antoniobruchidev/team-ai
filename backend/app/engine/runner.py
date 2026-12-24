@@ -21,7 +21,7 @@ from app.engine.wiring import MIN_FREE_BYTES, StorageWire, refuse_containers_sto
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
-from app.nolinks import PathChanged, StoragePath
+from app.nolinks import PathChanged, StoragePath, one_lookup
 from app.sandbox.paths import managed_storage
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
@@ -370,6 +370,10 @@ class NodeContext:
         """The Storage wires into this node's storage ports, from the live workflow with the config
         that runs, after the approval and wiring checks storage_mounts makes, without mounting
         anything. NodeError when one may not be used."""
+        with one_lookup():  # the folders of the wires are the very ones that are checked
+            return self._storage_wires(node_type, config)
+
+    def _storage_wires(self, node_type: NodeType, config) -> list[StorageWire]:
         m, live = self._m, self._live
         wf = live.workflow
         node = next((n for n in wf.nodes if n.id == self.node_id), None)

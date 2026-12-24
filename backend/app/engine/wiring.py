@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,6 +32,7 @@ class StorageWire:
     cap_gb: float
     server: str = ""  # kind "server": the deploy server and its folder; path stays ""
     folder: str = ""
+    written: str = field(default="", compare=False)  # a folder's path as the Storage node names it
 
 
 def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
@@ -71,7 +72,8 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
             wires.append(StorageWire(e.target_port, src.id, "server", "", "read", cfg.cap_gb, cfg.server, cfg.folder))
         else:
             wires.append(StorageWire(
-                e.target_port, src.id, "folder", str(real_path(cfg.path)), cfg.access, cfg.cap_gb))
+                e.target_port, src.id, "folder", str(real_path(cfg.path)), cfg.access, cfg.cap_gb,
+                written=cfg.path))
     return sorted(wires, key=lambda w: (w.port, w.storage_id))
 
 

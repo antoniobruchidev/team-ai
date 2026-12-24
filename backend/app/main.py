@@ -24,7 +24,7 @@ from app.deployer.remote.teamai_deploy import HELPER_VERSION
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
 from app.devices import DeviceStore, PairCodes
-from app.engine.codegate import CodeGate, node_texts
+from app.engine.codegate import CodeGate
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
@@ -207,7 +207,7 @@ async def lifespan(app: FastAPI):
         await gate.load(run_store)
         await gate.approve_builtin_defaults(app.state.registry)
         for wf in app.state.workflow_store.examples_all():  # tracked in the repo: the owner's, as a pull changed them
-            await gate.approve([t for _, texts in node_texts(wf, app.state.registry) for t in texts], "example")
+            await gate.approve_workflow(wf, app.state.registry, "example", seen_too=True)
         if await run_store.tg_state_get("code_gate_seeded") is None:
             # Code already on disk at the first start was the owner's: approve it once.
             for row in app.state.workflow_store.list():

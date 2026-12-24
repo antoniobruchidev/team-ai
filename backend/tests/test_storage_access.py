@@ -80,6 +80,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "_make_dir": ".is_dir .is_symlink os.chmod os.mkdir", "_write_member": "os.open",
         "ServerFolders.ensure": ".is_dir", "ServerFolders._ensure": ".mkdir .unlink",
         "ServerFolders._unpack": "shutil.rmtree*2"}.items()},
+    "engine/codegate.py": {"_folder": ("real_path", TEXT)},
     "engine/wiring.py": {
         "storage_wiring": ("real_path", ONCE),
         "wire_mount": (".mkdir .open", DATA),

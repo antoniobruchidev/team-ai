@@ -43,6 +43,9 @@ class Storage(NodeType):
         real = real_path(config.path)
         return [f"storage:folder\npath:{real}\naccess:{config.access}\ncap_gb:{config.cap_gb:g}"]
 
+    def folders(self, config):
+        return [(config.path, config.access)] if config.kind == "folder" else []
+
     def problems(self, config):
         if config.kind == "server":
             return [] if config.server and config.folder else ["storage: choose a server and one of its folders"]

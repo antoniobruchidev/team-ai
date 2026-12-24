@@ -13,7 +13,9 @@ import shutil
 import stat
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,6 +41,10 @@ def real_path(path: Path | str) -> Path:
     """Where `path` leads, its links resolved, for a path on which a run may change something meanwhile. PathChanged
     when that cannot be told. os.path.realpath alone is not enough there: when a link becomes a folder during the call,
     it raises on Python 3.11 and 3.12, and later ones take the name as it is, link or not."""
+    return (_looking.get() or _look)(path)
+
+
+def _look(path: Path | str) -> Path:
     for _ in range(TRIES):
         try:
             found = os.path.realpath(path)
@@ -47,6 +53,52 @@ def real_path(path: Path | str) -> Path:
         except OSError:
             pass
     raise PathChanged(path)
+
+
+_looking: ContextVar[Callable[[Path | str], Path] | None] = ContextVar("looking", default=None)
+
+
+@contextmanager
+def one_lookup() -> Iterator[None]:
+    """Inside, real_path() looks each path up once and then gives the same answer again, a PathChanged too: what is
+    shown, compared, approved and used together is then one and the same folder. For code with no await in it."""
+    if _looking.get() is not None:  # part of a larger one
+        yield
+        return
+    found: dict[str, Path | PathChanged] = {}
+
+    def once(path: Path | str) -> Path:
+        key = os.fspath(path)
+        if key not in found:
+            try:
+                found[key] = _look(path)
+            except PathChanged as exc:
+                found[key] = exc
+        if isinstance(found[key], PathChanged):
+            raise PathChanged(path)
+        return found[key]
+
+    with _look_with(once):
+        yield
+
+
+@contextmanager
+def _look_with(how: Callable[[Path | str], Path]) -> Iterator[None]:
+    token = _looking.set(how)
+    try:
+        yield
+    finally:
+        _looking.reset(token)
+
+
+def as_written(path: Path | str) -> Path:
+    """`path` as it is written, with nothing looked up: links stay."""
+    return Path(os.path.normpath(path))
+
+
+def nothing_looked_up():
+    """Inside, real_path() gives as_written(). Only to compare texts: never to open or judge a folder."""
+    return _look_with(as_written)
 
 
 def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int | None = None) -> int:

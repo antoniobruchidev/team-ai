@@ -182,6 +182,9 @@ class AppService(NodeType):
         # The real paths: a folder swapped for a link after approval needs approving again.
         return self._texts(config, [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts])
 
+    def folders(self, config):
+        return [(m, "read") for m in config.mounts]
+
     @staticmethod
     def _texts(config, real: list[str]) -> list[str]:
         return [json.dumps({**config.model_dump(mode="json"), "mounts": real}, sort_keys=True)]

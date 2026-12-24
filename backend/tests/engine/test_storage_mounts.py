@@ -575,3 +575,45 @@ async def test_an_apply_never_fetches_an_unapproved_server_storage(manager, sett
         if not manager.is_live(rec.id):
             break
         await asyncio.sleep(0.01)
+
+
+async def test_the_folder_of_a_node_without_code_is_the_one_that_was_checked(manager, tmp_path, monkeypatch):
+    """Such a node's wires have no text of their own: only the Storage node's text guards the folder."""
+    from types import SimpleNamespace
+
+    from app.engine.runner import NodeContext
+    chosen, other = tmp_path.resolve() / "chosen", tmp_path.resolve() / "other"
+    chosen.mkdir()
+    other.mkdir()
+    wf = Workflow(name="T", slug="t", nodes=[
+        Node(id="s1", type="storage", config={"kind": "folder", "path": str(chosen), "access": "read-write"}),
+        Node(id="un", type="unhost", config={})],
+        edges=[Edge(id="e1", source="s1", source_port="files", target="un", target_port="hosted")])
+    await _approve(manager, wf)
+    node_type = manager.registry.get("unhost")
+    ctx = NodeContext(manager, SimpleNamespace(workflow=wf, registry=manager.registry, slug="t", run_id="r", goal=None), "un", None)
+    real, n, looked = os.path.realpath, 0, True
+    while looked:
+        n, looks = n + 1, []
+
+        def realpath(path, *args, **kw):
+            if os.fspath(path) == str(chosen):
+                looks.append(1)
+                if len(looks) == n:  # the link goes just before this look
+                    chosen.unlink()
+                    chosen.mkdir()
+            return real(path, *args, **kw)
+
+        chosen.rmdir()
+        chosen.symlink_to(other)
+        with monkeypatch.context() as m:
+            m.setattr(os.path, "realpath", realpath)
+            try:
+                assert [str(x.host) for x in ctx.storage_mounts(node_type, node_type.Config())] == [str(chosen)], n
+            except NodeError:
+                pass
+        looked = len(looks) >= n
+        if chosen.is_symlink():
+            chosen.unlink()
+            chosen.mkdir()
+    assert n > 1

@@ -17,11 +17,12 @@ A node proposal (`propose_node`) adds a library node or a new version. Approving
 ## What counts as approved
 
 - Your own saves approve only the code they introduce (not the rest of the workflow).
-- Importing or creating a workflow approves the whole file.
+- A save approves a folder of a Storage node or an App only when you newly wrote its path or access, or when it was approved there already, and only when no link lies on the path. If one does, the node waits and its warning says where the link leads. If you mean that folder, write that path instead. This also holds for an import, a new workflow, the shipped examples and the first start.
+- Importing or creating a workflow approves the whole file, except such linked folders.
 - Builtin defaults and the shipped examples in `workflows/` (as a `git pull` left them) are approved at every start.
 - One exception covers all of these: code a saved workflow ever held while it was not approved (the Operator's code, seen by the backend) is never approved by your save, an import, a new workflow or `Save to library`, even when your canvas carries it back after a merge or you re-import an export holding it. Only its proposal approves it; text you type yourself is new and approves as usual.
 - A node whose code is not approved refuses to run (its card says `code waits for approval`) but can still be placed and wired.
-- Deleting `data/runs.sqlite` (a database reset) forgets all approvals; at the next start every workflow on disk is approved again, because it is your machine and your files, so reset only when you trust what is in `data/workflows/`.
+- Deleting `data/runs.sqlite` (a database reset) forgets all approvals; at the next start every workflow on disk is approved again, except linked folders, because it is your machine and your files, so reset only when you trust what is in `data/workflows/`.
 
 ## Where proposals arrive
 
