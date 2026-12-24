@@ -1,0 +1,33 @@
+name: Mac scratch
+on:
+  push:
+    branches: [feat/macos-scratch-mutants]
+permissions:
+  contents: read
+jobs:
+  without:
+    strategy:
+      fail-fast: false
+      matrix:
+        protection: [operators-profile, closed-env, folder-write, folder-read]
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 scripts/scratch/mutate.py ${{ matrix.protection }} && git diff
+      - name: Python
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sudo mkdir -p /opt/teamai/python && sudo chown "$USER" /opt/teamai /opt/teamai/python
+          export UV_PYTHON_INSTALL_DIR=/opt/teamai/python
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          echo "MAC_PYTHON=$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)" >> "$GITHUB_ENV"
+      - if: ${{ !startsWith(matrix.protection, 'folder') }}
+        run: scripts/macos/test-operator.sh "$MAC_PYTHON"
+      - if: startsWith(matrix.protection, 'folder')
+        run: |
+          "$MAC_PYTHON" -m venv backend/.venv
+          backend/.venv/bin/pip install -q './backend[dev]' requests
+          scripts/test.sh -ra tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py
