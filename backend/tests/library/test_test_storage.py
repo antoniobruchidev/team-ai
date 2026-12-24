@@ -93,7 +93,7 @@ def test_an_unnamed_port_gets_a_scratch_folder_with_the_scratch_cap(registry, se
     scratch = [m for m in mounts if m.port == "out_dir"]
     assert scratch == [StorageMount("out_dir", (tmp_path / "scratch" / "out_dir").resolve(), "/storage/out_dir",
                                     True, SCRATCH_CAP_GB * GB, "managed")]
-    assert scratch[0].host.is_dir()
+    assert (tmp_path / "scratch/out_dir").is_dir()
     assert SCRATCH_CAP_GB == 1
     assert [r.port for r in reads] == ["media"]
 

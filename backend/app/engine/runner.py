@@ -21,7 +21,8 @@ from app.engine.wiring import MIN_FREE_BYTES, StorageWire, refuse_containers_sto
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
-from app.sandbox.paths import managed_dir
+from app.nolinks import StoragePath
+from app.sandbox.paths import managed_storage
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
@@ -335,10 +336,10 @@ class NodeContext:
         """Which Podman volume holds which (slug, Storage node)'s data; None when TeamAI has no record."""
         return self._m.volumes
 
-    def managed_folder(self, storage_id: str):
+    def managed_folder(self, storage_id: str) -> StoragePath | None:
         """Where this workflow's managed Storage node keeps its files; None when storage is not configured."""
         settings = self._m.settings
-        return None if settings is None else managed_dir(settings, self._live.slug, storage_id)
+        return None if settings is None else managed_storage(settings, self._live.slug, storage_id)
 
     def approved(self, texts: list[str]) -> bool:
         gate = self._m.code_gate

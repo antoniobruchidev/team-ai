@@ -1,5 +1,6 @@
 """A run swaps a folder in its own Storage for a link, again and again, while the owner uses the page or a node of the
 backend works there: nothing outside may be read, listed, written or deleted. TEAMAI_ATTACK_TRIES: how many tries."""
+import hashlib
 import io
 import os
 import subprocess
@@ -13,7 +14,7 @@ from runs_helpers import save
 from app.nodes.builtin.image_edit import ImageEdit, _out_path
 from app.nodes.builtin.video_render import _content_name, _frame
 from app.nodes.base import NodeError
-from app.nodes.subprocess_runner import tree_size
+from app.nolinks import Folder
 from app.render import hosting, ledger
 
 TRIES = int(os.environ.get("TEAMAI_ATTACK_TRIES", 150))
@@ -43,7 +44,13 @@ OWN, SECRET = _png((0, 200, 0)), _png((200, 0, 0))
 
 
 @pytest.fixture
-def attack(client, tmp_path):
+def before_the_swaps():
+    """What a test does with the Storage's folder before the swaps start."""
+    return lambda root: None
+
+
+@pytest.fixture
+def attack(client, tmp_path, before_the_swaps):
     """(client, the Storage's folder, a folder outside). `a` in the Storage is a folder, or a link to the outside one."""
     save(client, "Flow", [ST], [])
     root, victim = client.app.state.settings.data_dir.resolve() / "storage/flow/st", tmp_path.resolve() / "victim"
@@ -53,6 +60,7 @@ def attack(client, tmp_path):
         (folder / "key.png").write_bytes(data)
     (victim / "outside-name.txt").write_text("x" * 100_000)
     (root / "l").symlink_to(victim)
+    before_the_swaps(root)
     p = subprocess.Popen([sys.executable, "-I", "-c", SWAP, root / "a", root / "l"], stdout=subprocess.PIPE)
     assert p.stdout.readline() == b"go\n"
     yield client, root, victim
@@ -115,7 +123,8 @@ def test_the_list_and_the_size_hold_nothing_outside(attack):
     names = size = 0
     for _ in range(TRIES):
         names += "outside-name" in client.get(f"{URL}/files").text
-        size += tree_size(root) > 50_000
+        with Folder(root) as folder:
+            size += folder.size() > 50_000
     warnings.warn(f"of {TRIES}: names from outside {names}, sizes from outside {size}")
     assert not names and not size
 
@@ -134,14 +143,15 @@ def test_a_node_reads_and_publishes_no_image_from_outside(attack, tmp_path):
     _, root, _ = attack
     public = tmp_path.resolve() / "public"
     public.mkdir()
-    secret = hosting.hosted_name(tmp_path.resolve() / "victim/key.png")
+    secret = hashlib.sha256(SECRET).hexdigest() + ".png"
     seen = done = 0
     for _ in range(TRIES * 5):
         try:
-            frame = _frame(root, "image", "a/key.png")
-            seen += _content_name(frame) == secret
-            hosting.host(frame, public, "https://x.test")
-            done += 1
+            with Folder(root) as frames, Folder(public) as hosted:
+                frame = _frame(frames, "image", "a/key.png")
+                seen += _content_name(frames, frame) == secret
+                hosting.host(frames, frame, hosted, "https://x.test")
+                done += 1
         except (NodeError, ValueError):
             pass
     warnings.warn(f"of {TRIES * 5}: hosted {done}, fingerprints of the outside file {seen}")
@@ -153,7 +163,8 @@ def test_a_node_writes_no_image_outside(attack):
     done = 0
     for _ in range(TRIES * 5):
         try:
-            ImageEdit._write(_out_path(root, "a/new.png"), OWN)
+            with Folder(root) as frames:
+                ImageEdit._write(frames, _out_path(frames, "a/new.png"), OWN)
             done += 1
         except (NodeError, OSError):
             pass
@@ -161,20 +172,53 @@ def test_a_node_writes_no_image_outside(attack):
     assert done and sorted(p.name for p in victim.iterdir()) == ["key.png", "outside-name.txt"]
 
 
-def test_the_ledger_and_the_public_folder_stay_where_they_are(attack):
-    """A Storage may be a folder inside one that another run writes in: `a` is then the whole mount."""
+def test_a_node_reads_and_writes_nothing_outside_when_its_whole_folder_is_swapped(attack, tmp_path):
+    """A Storage may be a folder inside one that another run writes in: `a` is then the whole Storage."""
     _, root, victim = attack
-    for n in range(TRIES * 2):
-        for step in (lambda: ledger.write_result(root / "a", "001-x", {"ok": True}),
-                     lambda: ledger.write_result(root / "a", "001-x", {"ok": False}),
-                     lambda: hosting.host(victim / "key.png", root / "a", "https://x.test"),
-                     lambda: hosting.sweep(root / "a", 1e12),
-                     lambda: hosting.unhost(root / "a", "key.png")):
-            try:
-                step()
-            except (ValueError, OSError):
-                pass
+    public = tmp_path.resolve() / "public"
+    public.mkdir()
+    done = 0
+    for n in range(TRIES * 5):
+        try:
+            with Folder(root / "a") as frames, Folder(public) as hosted:
+                hosting.host(frames, _frame(frames, "image", "key.png"), hosted, "https://x.test")
+                ImageEdit._write(frames, _out_path(frames, "new.png"), OWN)
+                ledger.write_result(frames, "001-x", {"ok": True})
+                ledger.write_result(frames, "001-x", {"ok": False})
+                hosting.host(hosted, os.listdir(public)[0], frames, "https://x.test")
+                hosting.sweep(frames, 1e12)
+                hosting.unhost(frames, "key.png")
+                done += 1
+        except (NodeError, ValueError, OSError):
+            pass
         assert sorted(p.name for p in victim.iterdir()) == ["key.png", "outside-name.txt"], n
+        assert [p.read_bytes() for p in public.iterdir()] in ([], [OWN]), n
+        _refill(root)
+    warnings.warn(f"of {TRIES * 5}: done {done}")
+    assert done
+
+
+class TestAWholeFolder:
+    @pytest.fixture
+    def before_the_swaps(self, client):
+        """The owner saves, and so approves, a Storage on a folder inside the one that a run writes in."""
+        return lambda root: save(client, "Other", [
+            {"id": "fo", "type": "storage", "config": {"kind": "folder", "path": str(root / "a"), "access": "read"}}], [])
+
+    def test_the_page_shows_nothing_outside_when_the_storage_itself_is_swapped(self, attack):
+        client, _, _ = attack
+        url, got = "/api/workflows/other/storage/fo", {}
+        for _ in range(TRIES):
+            for path in ("files/key.png", "thumbs/key.png"):
+                r = client.get(f"{url}/{path}")
+                got[r.status_code] = got.get(r.status_code, 0) + 1
+                assert r.content != SECRET
+                if path[0] == "t" and r.status_code == 200:
+                    red, green, _ = Image.open(io.BytesIO(r.content)).getpixel((5, 5))
+                    assert green > red
+            assert "outside-name" not in client.get(f"{url}/files").text
+        warnings.warn(f"of {TRIES * 2}: {got}")
+        assert got.get(200) and set(got) <= {200, 404, 409}
 
 
 def test_a_link_inside_the_storage_still_opens(client):

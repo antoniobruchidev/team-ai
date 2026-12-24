@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import heapq
 import mimetypes
 import os
 import time
-import shutil
 import stat
 from email.message import Message
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -18,15 +16,15 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import MultipartState
 from fastapi.responses import FileResponse
 
-from app import nolinks
 from app.api.identity import require_owner, require_same_slug
 from app.api.thumbs import thumbnail
 from app.api.workflows import _refuse_live
 from app.engine.runner import MIN_FREE_BYTES
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
-from app.nodes.subprocess_runner import cap_text, tree_size
-from app.sandbox.paths import managed_dir, refused_reason
+from app.nodes.subprocess_runner import cap_text
+from app.nolinks import Folder, StoragePath
+from app.sandbox.paths import managed_storage, refused_reason
 
 router = APIRouter()
 
@@ -71,20 +69,18 @@ def _find(request: Request, slug: str, node_id: str):
     return wf, node, state.registry.parse_config("storage", node.config)
 
 
-def _managed_root(request: Request, slug: str, node_id: str) -> Path:
-    """The managed folder's real path (it need not exist yet); 404 when it leads outside data/storage."""
-    settings = request.app.state.settings
-    root = Path(os.path.realpath(managed_dir(settings, slug, node_id)))
-    base = Path(os.path.realpath(settings.data_dir / "storage"))
-    if base not in root.parents:
+def _managed(request: Request, slug: str, node_id: str) -> StoragePath:
+    """The managed folder (it need not exist yet); 404 when it leads outside data/storage."""
+    where = managed_storage(request.app.state.settings, slug, node_id)
+    if where is None:
         raise HTTPException(404, "storage folder not found")
-    return root
+    return where
 
 
-def _readable_root(request: Request, wf, node, cfg, slug: str, node_id: str) -> Path:
+def _readable(request: Request, wf, node, cfg, slug: str, node_id: str) -> StoragePath:
     """The folder to list or serve from; a folder Storage must be approved and not refused."""
     if cfg.kind == "managed":
-        return _managed_root(request, slug, node_id)
+        return _managed(request, slug, node_id)
     state = request.app.state
     # The real path is looked up once and is the one judged; a link put there later is not followed.
     real = Path(os.path.realpath(cfg.path))
@@ -98,18 +94,26 @@ def _readable_root(request: Request, wf, node, cfg, slug: str, node_id: str) -> 
     why = refused_reason(real, state.settings)
     if why:
         raise HTTPException(409, why)
-    return real
+    return StoragePath(real)
 
 
-def _walk(root: Path, count: list[int]):
-    for rel, st in nolinks.walk(root):
+def _open(where: StoragePath) -> Folder | None:
+    """The folder, open; None when there is none."""
+    try:
+        return where.open()
+    except OSError:
+        return None
+
+
+def _walk(root: Folder, count: list[int]):
+    for rel, st in root.walk():
         if os.path.basename(rel).startswith(TMP_PREFIX):
             continue
         count[0] += 1
         yield {"name": rel, "size": st.st_size, "modified": st.st_mtime, "kind": kind_of(rel)}
 
 
-def _scan(root: Path) -> tuple[list[dict], int]:
+def _scan(root: Folder) -> tuple[list[dict], int]:
     """The newest MAX_LISTED files and the total, holding only that many entries in memory."""
     count = [0]
     newest = heapq.nlargest(MAX_LISTED, _walk(root, count), key=lambda f: (f["modified"], f["name"]))
@@ -119,10 +123,11 @@ def _scan(root: Path) -> tuple[list[dict], int]:
 @router.get("/workflows/{slug}/storage/{node_id}/files", dependencies=[Depends(require_same_slug())])
 async def list_files(slug: str, node_id: str, request: Request) -> dict:
     wf, node, cfg = _find(request, slug, node_id)
-    root = _readable_root(request, wf, node, cfg, slug, node_id)
-    if not root.is_dir():
+    root = _open(_readable(request, wf, node, cfg, slug, node_id))
+    if root is None:
         return {"files": [], "total": 0, "cut": False}
-    files, total = await asyncio.to_thread(_scan, root)
+    with root:
+        files, total = await asyncio.to_thread(_scan, root)
     return {"files": files, "total": total, "cut": total > len(files)}
 
 
@@ -175,7 +180,7 @@ class _Sink:
     """Receives the multipart body in a worker thread and writes the one `file` part straight into
     a temp file beside its destination (`root`: the open folder), enforcing the limits chunk by chunk."""
 
-    def __init__(self, root: int, cap: int, cap_gb: float, used: int, free_floor: int):
+    def __init__(self, root: Folder, cap: int, cap_gb: float, used: int, free_floor: int):
         self.root, self.cap, self.cap_gb, self.used, self.floor = root, cap, cap_gb, used, free_floor
         self.headers: dict[str, str] = {}
         self._field = b""
@@ -211,10 +216,10 @@ class _Sink:
             return
         self.taken = True
         self.name = _safe_name(filename)
-        there = nolinks.look(self.name, self.root)
+        there = self.root.look(self.name)
         if there is not None and stat.S_ISREG(there.st_mode):
             self.used -= there.st_size
-        self.out, self.tmp = nolinks.new_file(self.root, TMP_PREFIX)
+        self.out, self.tmp = self.root.new_file(TMP_PREFIX)
 
     def on_part_data(self, data, start, end) -> None:
         if self.out is None:
@@ -227,7 +232,7 @@ class _Sink:
             raise HTTPException(413, cap_message(self.cap_gb))
         if self.written - self.checked >= DISK_CHECK:
             self.checked = self.written
-            if shutil.disk_usage(self.root).free < self.floor:
+            if self.root.free() < self.floor:
                 raise HTTPException(507, "not enough free disk (under 2 GB free)")
         self.out.write(data[start:end])
 
@@ -241,16 +246,16 @@ class _Sink:
             self.out.close()
             self.out = None
         if self.tmp is not None:
-            nolinks.drop(self.tmp, self.root)
+            self.root.drop(self.tmp)
 
 
-def _sweep_stale(root: int) -> None:
+def _sweep_stale(root: Folder) -> None:
     """Temp files a crash left behind (older than an hour) go before the folder is measured."""
     cutoff = time.time() - 3600
     try:
-        for e in os.scandir(root):
-            if e.name.startswith(TMP_PREFIX) and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < cutoff:
-                os.unlink(e.name, dir_fd=root)
+        for name in root.names():
+            if name.startswith(TMP_PREFIX) and (st := root.look(name)) and stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                root.drop(name)
     except OSError:
         pass
 
@@ -274,25 +279,23 @@ async def upload(slug: str, node_id: str, request: Request) -> dict:
     if declared is not None and declared > MAX_UPLOAD + ENVELOPE:
         raise HTTPException(413, "file too large (limit 2 GB)")
     boundary = _boundary(request)
-    path = _managed_root(request, slug, node_id)
+    where = _managed(request, slug, node_id)
     try:
-        path.mkdir(parents=True, exist_ok=True)
-        root = nolinks.open_unlinked(path, nolinks.FOLDER)
+        where.for_making().mkdir(parents=True, exist_ok=True)
+        root = where.open()
     except OSError as exc:
         raise HTTPException(500, f"the storage folder cannot be made: {exc}")
-    try:
-        return await _receive(request, boundary, path, root, cfg.cap_gb, declared)
-    finally:
-        os.close(root)
+    with root:
+        return await _receive(request, boundary, root, cfg.cap_gb, declared)
 
 
-async def _receive(request: Request, boundary: str, path: Path, root: int, cap_gb: float, declared: int | None) -> dict:
-    """The upload into the open folder `root`, which is at `path`."""
-    if shutil.disk_usage(root).free - (declared or 0) < MIN_FREE_BYTES:
+async def _receive(request: Request, boundary: str, root: Folder, cap_gb: float, declared: int | None) -> dict:
+    """The upload into the open folder `root`."""
+    if root.free() - (declared or 0) < MIN_FREE_BYTES:
         raise HTTPException(507, "not enough free disk (under 2 GB free)")
     cap = int(cap_gb * 1024 ** 3)
     await asyncio.to_thread(_sweep_stale, root)
-    used = await asyncio.to_thread(tree_size, path)
+    used = await asyncio.to_thread(root.size)
     sink = _Sink(root, cap, cap_gb, used, MIN_FREE_BYTES)
     parser = MultipartParser(boundary, {
         name: getattr(sink, name) for name in (
@@ -317,10 +320,10 @@ async def _receive(request: Request, boundary: str, path: Path, root: int, cap_g
             raise HTTPException(422, "the upload is incomplete")
         if sink.tmp is None or sink.name is None:
             raise HTTPException(422, "the file field is missing")
-        there = nolinks.look(sink.name, root)
+        there = root.look(sink.name)
         if there is not None and (stat.S_ISLNK(there.st_mode) or stat.S_ISDIR(there.st_mode)):
             raise HTTPException(409, "a folder or link with that name is in the way")
-        await asyncio.to_thread(os.replace, sink.tmp, sink.name, src_dir_fd=root, dst_dir_fd=root)
+        await asyncio.to_thread(root.rename, sink.tmp, sink.name)
     except BaseException:
         if pending is not None and not pending.done():
             await asyncio.wait([pending])  # a write still running must end before the temp file goes
@@ -329,16 +332,13 @@ async def _receive(request: Request, boundary: str, path: Path, root: int, cap_g
     return {"name": sink.name, "size": sink.written}
 
 
-def _inside_file(root: Path, rel: str) -> tuple[BinaryIO, Path]:
-    """The file at `rel` under `root`, open, and its path in there, links resolved; 404 when it is outside or not a
+def open_inside(where: StoragePath, rel: str) -> tuple[BinaryIO, PurePosixPath]:
+    """The file at `rel` in the folder, open, and its path in there, links resolved; 404 when it is outside or not a
     file. The code that writes in the folder may change it at any moment: use the open file, not the path."""
-    if "\x00" in rel:
-        raise HTTPException(404, "file not found")
-    real = Path(os.path.realpath(root / rel))
-    if root not in real.parents:
-        raise HTTPException(404, "file not found")
     try:
-        return nolinks.open_file(real), real.relative_to(root)
+        with where.open() as root:
+            found = root.resolve(rel)
+            return root.open_file(found), PurePosixPath(found)
     except OSError:
         raise HTTPException(404, "file not found") from None
 
@@ -360,8 +360,7 @@ class OpenFileResponse(FileResponse):
 @router.get("/workflows/{slug}/storage/{node_id}/files/{path:path}", dependencies=[Depends(require_owner)])
 async def download(slug: str, node_id: str, path: str, request: Request) -> FileResponse:
     wf, node, cfg = _find(request, slug, node_id)
-    root = _readable_root(request, wf, node, cfg, slug, node_id)
-    file, rel = _inside_file(root, path)
+    file, rel = open_inside(_readable(request, wf, node, cfg, slug, node_id), path)
     ext = rel.suffix.lower()
     kind = kind_of(rel.name)
     # Files are written by sandboxed code but served from the app's own origin: only types a
@@ -385,8 +384,7 @@ async def download(slug: str, node_id: str, path: str, request: Request) -> File
 async def thumb(slug: str, node_id: str, path: str, request: Request) -> FileResponse:
     """A small JPEG of the file (about 320 px): the image itself, a video's frame, or an icon."""
     wf, node, cfg = _find(request, slug, node_id)
-    root = _readable_root(request, wf, node, cfg, slug, node_id)
-    file, rel = _inside_file(root, path)
+    file, rel = open_inside(_readable(request, wf, node, cfg, slug, node_id), path)
     cache = request.app.state.settings.data_dir / "cache" / "thumbs"
     with file:
         made = await thumbnail(file, rel.name, kind_of(rel.name), f"{slug}\0{node_id}\0{rel}", cache)
@@ -400,23 +398,20 @@ async def delete_file(slug: str, node_id: str, path: str, request: Request) -> R
     wf, node, cfg = _find(request, slug, node_id)
     if cfg.kind != "managed":
         raise HTTPException(400, "files can only be removed from a managed folder")
-    root = _managed_root(request, slug, node_id)
     rel = os.path.normpath(path)
-    if "\x00" in path or os.path.isabs(rel) or rel == ".." or rel.startswith("../"):
-        raise HTTPException(404, "file not found")
-    lexical = root / rel
-    parent = Path(os.path.realpath(lexical.parent))
-    if parent != root and root not in parent.parents:
-        raise HTTPException(404, "file not found")
-    _inside_file(root, rel)[0].close()  # containment of the target, after realpath
-    # unlink the name that was asked for: a link inside the folder goes, never the file it points at
     try:
-        with nolinks.folder(parent) as fd:
-            os.unlink(lexical.name, dir_fd=fd)
-    except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EISDIR):
-            raise
-        raise HTTPException(404, "file not found") from None  # changed since, by the code that writes there
+        with _managed(request, slug, node_id).open() as root:
+            place = root.place(rel)
+            parent, _, name = place.rpartition("/")
+            with root.sub(parent) as folder:
+                there = folder.look(name)
+                if there is not None and stat.S_ISLNK(there.st_mode):  # a link that leads to a file in here
+                    root.open_file(root.resolve(rel)).close()
+                elif there is None or not stat.S_ISREG(there.st_mode):
+                    raise HTTPException(404, "file not found")
+                folder.drop(name)  # the name that was asked for: a link goes, never the file it points at
+    except OSError:
+        raise HTTPException(404, "file not found") from None
     return Response(status_code=204)
 
 
@@ -446,7 +441,10 @@ def _leftovers(request: Request) -> list[dict]:
             continue
         for n in nodes:
             if n.is_dir(follow_symlinks=False) and not _owned(request, s.name, n.name):
-                out.append({"slug": s.name, "node_id": n.name, "size": tree_size(Path(n.path))})
+                folder = _open(StoragePath(n.path))
+                if folder is not None:
+                    with folder:
+                        out.append({"slug": s.name, "node_id": n.name, "size": folder.size()})
     return out
 
 
@@ -466,7 +464,12 @@ async def delete_leftover(slug: str, node_id: str, request: Request) -> Response
         raise HTTPException(409, "not a leftover folder")
     if _owned(request, slug, node_id):
         raise HTTPException(409, "a workflow still uses this folder")
-    await asyncio.to_thread(shutil.rmtree, folder)
+    try:
+        above = StoragePath(folder.parent).open()
+    except OSError:
+        raise HTTPException(409, "not a leftover folder") from None
+    with above:
+        await asyncio.to_thread(above.drop_tree, node_id)
     try:
         folder.parent.rmdir()  # the workflow's folder goes with its last node folder
     except OSError:

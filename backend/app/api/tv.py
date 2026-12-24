@@ -260,8 +260,7 @@ class _Media:
         self.sent.add(key)  # a refused or failed file is not retried on every event
         try:
             wf, node, cfg = storage._find(self.conn, self.slug, node_id)
-            root = storage._readable_root(self.conn, wf, node, cfg, self.slug, node_id)
-            file, rel = storage._inside_file(root, path)
+            file, rel = storage.open_inside(storage._readable(self.conn, wf, node, cfg, self.slug, node_id), path)
             with file:
                 made = await thumbnail(file, rel.name, storage.kind_of(rel.name), f"{self.slug}\0{node_id}\0{rel}",
                                        self.state.settings.data_dir / "cache" / "thumbs")

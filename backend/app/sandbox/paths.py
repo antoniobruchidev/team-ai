@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import REPO
-from app.nolinks import open_unlinked
+from app.nolinks import StoragePath, open_unlinked
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -33,6 +33,14 @@ def open_mount(path: Path | str) -> int:
 
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
     return settings.data_dir / "storage" / slug / node_id
+
+
+def managed_storage(settings: Settings, slug: str, node_id: str) -> StoragePath | None:
+    """The managed folder of a Storage node, links of the owner resolved (it need not exist yet); None when it leads
+    outside data/storage. No run can write in the folders above it."""
+    root = Path(os.path.realpath(managed_dir(settings, slug, node_id)))
+    base = Path(os.path.realpath(settings.data_dir / "storage"))
+    return StoragePath(root) if base in root.parents else None
 
 
 def _inside(p: Path, root: Path) -> bool:

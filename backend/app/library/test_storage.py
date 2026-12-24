@@ -131,35 +131,15 @@ async def ensure_server_folders(named: dict[str, str], workflow: Workflow, regis
             log.exception("server folder %s/%s could not be brought up to date", server, folder)
 
 
-def _files(root: Path) -> list[dict]:
-    """Every file under root (a symlink is an entry, never followed), by relative path."""
-    out: list[dict] = []
-    stack = [root]
-    while stack:
-        folder = stack.pop()
-        try:
-            entries = list(os.scandir(folder))
-        except OSError:
-            continue
-        for e in entries:
-            try:
-                if e.is_dir(follow_symlinks=False):
-                    stack.append(Path(e.path))
-                    continue
-                size = e.stat(follow_symlinks=False).st_size
-            except OSError:
-                continue
-            out.append({"name": Path(e.path).relative_to(root).as_posix(), "size": size})
-    return sorted(out, key=lambda f: f["name"])
-
-
 def scratch_listing(mounts: list[StorageMount]) -> dict[str, list[dict]]:
     """What the node wrote: per writable mount, its files, at most SCRATCH_LIST_MAX, then the rest counted."""
     listing: dict[str, list[dict]] = {}
     for m in mounts:
         if not m.writable:
             continue
-        files = _files(m.host)
+        with m.open() as folder:
+            files = sorted(({"name": rel, "size": st.st_size} for rel, st in folder.walk(others=True)),
+                           key=lambda f: f["name"])
         listing[m.port] = files[:SCRATCH_LIST_MAX] + (
             [{"more": len(files) - SCRATCH_LIST_MAX}] if len(files) > SCRATCH_LIST_MAX else [])
     return listing

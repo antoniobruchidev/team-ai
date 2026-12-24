@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:1d3e4f93-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:a48c2266-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -159,10 +159,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
 - `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:1b48c899-->
-- `nolinks.py` — Opens, lists and writes files in folders that sandboxed code may change meanwhile, following no link. <!--hash:f5adb319-->
+- `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:4d9bd291-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
-- `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:a7bb239b-->
+- `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
 - `webhooks.py` — Webhook signing function and the size, timestamp and log limits shared by webhook intake and posting. <!--hash:b7c3898b-->
 
 ## backend/app/agents/
@@ -191,7 +191,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `identity.py` — Authentication core: principals, owner and device cookies, and access checks for routes and sockets. <!--hash:71515a16-->
 - `library.py` — Library API for node versions and proposals, showing each Operator only its own proposals. <!--hash:db2edca9-->
 - `limits.py` — Workflow spend limit API that validates budget and ceiling amounts and their order. <!--hash:771c6716-->
-- `login.py` — Sign-in and device cookie routes, the app's Bearer pairing route (POST /api/login/pair), and masking tokens in logged URLs. <!--hash:31e30143-->
+- `login.py` — Sign-in and device cookie routes, the app's Bearer pairing route (POST /api/login/pair), and masking tokens in logged URLs. <!--hash:61f9901d-->
 - `models.py` — Read-only API listing model providers and models with their media and prices. <!--hash:0c2dd5b9-->
 - `nodes.py` — API listing node types and computing a node's input and output ports from its config. <!--hash:7b53dee4-->
 - `operator.py` — Operator API for mode, wakes, Telegram pairing and live Operator streams. <!--hash:c707c6c4-->
@@ -205,14 +205,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `settings_services.py` — Owner-only Settings API for paid services, their prices, keys and sites. <!--hash:2ae5bcd9-->
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:28762524-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
-- `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:906370aa-->
+- `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:9772b2d4-->
 - `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:b9159bca-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:23a2b24d-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
 - `transcript.py` — The phone side of a conversation socket: first page, live entries, older pages and step details, with an optional access check; the Operator route <!--hash:3fd1b514-->
-- `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:5ce51c39-->
+- `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:7e24bbb1-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `waits.py` — Route that lists the nodes of a workflow's live runs waiting for the owner, for the phone. <!--hash:04cfa5af-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
@@ -261,9 +261,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `graph.py` — Workflow graph models for nodes, edges, positions and box agents, with validation and slug helpers. <!--hash:78a245cd-->
 - `limits.py` — Watches each live run's cost against its budget and ceiling, sending owner heads-ups and stopping runs at the ceiling. <!--hash:a64358d1-->
 - `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
-- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:798aba03-->
+- `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:60eb4abe-->
 - `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:2444525c-->
-- `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:e217868d-->
+- `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:3ef7ea7a-->
 
 ## backend/app/github/
 
@@ -284,8 +284,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:6db7132a-->
 - `uninstall.py` — Removes TeamAI with one agreed list of sudo commands, archives the Operator's files and the settings, moves aside what it has no copy of, deletes the data only on request, and puts what it saved back at the next install. <!--hash:8cd3e349-->
 - `unpack.py` — A program of its own that puts one part of an Operator archive back as whole repos, work folders or conversations, through no link and with no extra rights. <!--hash:6a2fc87d-->
-- `upgrade.py` — Switches to a new version with a backup and a journal, goes back when it fails, and recovers an interrupted upgrade. <!--hash:fede6a6b-->
-- `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:c00111fb-->
+- `upgrade.py` — Switches to a new version with a backup and a journal, goes back when it fails, and recovers an interrupted upgrade. <!--hash:e7255464-->
+- `voice.py` — The installer's voice step: finds or installs the transcribe service, gets its token and tests it with a recording. <!--hash:a804e9aa-->
 - `vpn.py` — The installer's phone step: gets and signs in Tailscale, serves TeamAI inside the tailnet (never Funnel) and writes its address. <!--hash:f3f9d99e-->
 
 ## backend/app/installer/assets/
@@ -304,31 +304,31 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `registry_index.py` — Index of library node families and variants, with the names and sorting used to show them. <!--hash:3ac801f6-->
 - `spec.py` — Models for library node and master specs: ports, config schema, secrets, services and draft naming. <!--hash:ff5da5ce-->
 - `store.py` — On-disk store of library node versions, numbered and never rewritten, with deleted numbers never reused. <!--hash:60b28633-->
-- `test_storage.py` — Gives a node test its Storage mounts: read-only real folders the Operator names, scratch folders otherwise. <!--hash:862ed079-->
+- `test_storage.py` — Gives a node test its Storage mounts: read-only real folders the Operator names, scratch folders otherwise. <!--hash:7bd31ec2-->
 - `tester.py` — Runs node tests as one-node runs, queues them for owner approval and records their pass or fail results. <!--hash:6b4e779a-->
 
 ## backend/app/nodes/
 
 - `__init__.py` — Empty package marker for the nodes module; holds no code. <!--hash:e69de29b-->
-- `base.py` — Base types for node implementations: ports, storage mounts, cost quotes and the NodeType contract. <!--hash:5b72c0f8-->
+- `base.py` — Base types for node implementations: ports, storage mounts, cost quotes and the NodeType contract. <!--hash:f4c28002-->
 - `expressions.py` — Safe expression evaluator for condition, loop and guard nodes, parsed from the syntax tree rather than run with eval. <!--hash:7b6c1e0e-->
 - `group.py` — Group node type: an unpublished box whose inner graph is unpacked into its nodes before each run. <!--hash:67bb703b-->
 - `registry.py` — Registry of node types by name, refusing duplicates and reporting each type's ports and whether it spends money. <!--hash:da56f595-->
-- `subprocess_runner.py` — Runs node code in a sandboxed subprocess with a host proxy, storage mounts, output capture and a forwarder for loopback. <!--hash:e728515c-->
+- `subprocess_runner.py` — Runs node code in a sandboxed subprocess with a host proxy, storage mounts, output capture and a forwarder for loopback. <!--hash:03988a02-->
 
 ## backend/app/nodes/builtin/
 
 - `__init__.py` — Registers the built-in node classes, and the group node, into the node registry. <!--hash:ebafed8f-->
 - `agent_step.py` — Agent step node: sends instructions and inputs to an Operator subagent and checks its text or JSON answer. <!--hash:8ff1dadd-->
-- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:b333d01e-->
+- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:13f7fd68-->
 - `codespace.py` — Codespace node: runs commands in a throwaway GitHub Codespace, returns the result and deletes the Codespace. <!--hash:b01f656c-->
 - `condition.py` — Condition node: routes its input to a true or false output by evaluating an expression. <!--hash:b71788f5-->
 - `display.py` — Display node: shows markdown, clips or sandboxed HTML to the owner in a canvas window, optionally waiting for a button. <!--hash:ebfb6a03-->
-- `docker_service.py` — Docker node: runs a pinned container under rootless Podman as a long-lived service with published ports and volumes. <!--hash:4bcee30d-->
+- `docker_service.py` — Docker node: runs a pinned container under rootless Podman as a long-lived service with published ports and volumes. <!--hash:d49f9638-->
 - `goal.py` — Goal node: defines the run's objective, success criteria and context for the nodes that read them. <!--hash:78ef83c0-->
 - `guard.py` — Guard node: stops the run when an owner-set rule trips, records the reason and wakes the Operator. <!--hash:92ab7871-->
 - `human_input.py` — Human input node: pauses the run and waits for a person to supply a text, JSON or boolean value. <!--hash:1bdb50cf-->
-- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:be1d842c-->
+- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:41ede229-->
 - `llm_call.py` — LLM call node: calls a language model with a templated prompt, optionally with tools, and streams its reply. <!--hash:271d72c8-->
 - `loop.py` — Loop node: retries its input until an expression holds or the maximum iteration count is reached. <!--hash:5c5ee2a0-->
 - `operator.py` — Operator node: declares its wake ports, inputs, outputs and escalation timing for the workflow's Operator agent. <!--hash:9db9fe51-->
@@ -337,8 +337,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `service_common.py` — Shared helpers for the App and Docker service nodes: reading service output, readiness probing and exposed-port checks. <!--hash:33bae693-->
 - `storage.py` — Storage node: a folder sandboxed code can read or read and write, as a managed, local folder or deploy-server folder. <!--hash:bbb12363-->
 - `text.py` — Text node: emits static text, with goal values filled in from the run's goal. <!--hash:f1ffd7b0-->
-- `unhost.py` — Unhost node: deletes a hosted video clip when the owner's Display action matches the keep label. <!--hash:638630bf-->
-- `video_render.py` — Video render node: makes one owner-approved paid clip through Seedance or Wan and downloads the result. <!--hash:c65cfdf9-->
+- `unhost.py` — Unhost node: deletes a hosted video clip when the owner's Display action matches the keep label. <!--hash:b5dc95cb-->
+- `video_render.py` — Video render node: makes one owner-approved paid clip through Seedance or Wan and downloads the result. <!--hash:430b8e6f-->
 - `webhook_input.py` — Webhook input node: outputs the body of the webhook post that started the run, or a sample body otherwise. <!--hash:924be472-->
 - `webhook_post.py` — Webhook post node: sends its input, signed, to a configured webhook destination and outputs the reply. <!--hash:7e9637d9-->
 
@@ -396,7 +396,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/packager/
 
 - `__init__.py` — Empty package marker for the packager, which builds deployable workflow packages. <!--hash:e69de29b-->
-- `build.py` — Builds a versioned package archive of one workflow, frozen with its dependencies, catalog subset and manifest, without secret values. <!--hash:4487d444-->
+- `build.py` — Builds a versioned package archive of one workflow, frozen with its dependencies, catalog subset and manifest, without secret values. <!--hash:e767b746-->
 - `check.py` — Lists the reasons a workflow cannot be packaged, such as nodes needing a person or the owner's machine, or unapproved code. <!--hash:aba5353a-->
 - `health.py` — TeamAI-side receiver of deployed package health posts that tracks instances, heartbeats and silences and raises incidents. <!--hash:5b145509-->
 - `trim.py` — Drops display nodes with no outgoing wires from a workflow copy before packaging, since a server cannot show them. <!--hash:f3ee163f-->
@@ -430,8 +430,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/render/
 
 - `__init__.py` — Empty package marker for the render module that hosts generated frames and clips. <!--hash:e69de29b-->
-- `hosting.py` — Copies rendered images and clips into a public folder under content-based names and sweeps expired files. <!--hash:48e65d44-->
-- `ledger.py` — Filesystem ledger of video render runs, holding each run's spec, result and attempt archive without following links. <!--hash:cbac35ec-->
+- `hosting.py` — Copies rendered images and clips into a public folder under content-based names and sweeps expired files. <!--hash:57162ded-->
+- `ledger.py` — Filesystem ledger of video render runs, holding each run's spec, result and attempt archive without following links. <!--hash:aab8d5c6-->
 - `providers.py` — Clients for the paid video providers Seedance and Wan, with money-safety rules that never retry a submitted job. <!--hash:51fed3e9-->
 
 ## backend/app/sandbox/
@@ -441,7 +441,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:95765ab8-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:aee64a71-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:b7d1d8ce-->
-- `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:b473f76b-->
+- `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:cc6c2e02-->
 - `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:089ce26d-->
 
 ## backend/app/services/
@@ -509,7 +509,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for the TV cast backend. <!--hash:e69de29b-->
 - `camera.py` — The TV's camera state per cast workflow: node-name matching, go-back/zoom/open/focus, edit reconciliation, the camera feed message and the registry of open feeds <!--hash:8da5b783-->
-- `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:9b7d2aed-->
+- `cors.py` — CORS for the TV routes only (/api/tv/): a TV page hosted on an origin listed in the tv_origins setting gets allow headers and a token-free preflight; any other origin gets none. <!--hash:4bad3c45-->
 - `feed.py` — Builds and filters the TV feed's messages: what a TV may see of a workflow bus payload or run event, and each node's ports. <!--hash:17f4480c-->
 - `tokens.py` — In-memory short-lived TV tokens bound to one workflow, in chains the TV renews for up to 12 hours; revoking any token ends its chain, with revoke callbacks. <!--hash:8e5e57e1-->
 
@@ -535,7 +535,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_health.py` — Tests the health endpoint and the single-page app fallback that serves the built frontend. <!--hash:f5220dfc-->
 - `test_hooks_common.py` — Tests shared webhook helpers that parse JSON bodies strictly and read the post identifier header. <!--hash:e3a374f4-->
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
-- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:ad582b63-->
+- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:7e05be25-->
+- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:fc13a475-->
 - `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
 
@@ -568,7 +569,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_github_api.py` — Tests the GitHub token API: saving, validating, refusing bad tokens and keeping them away from operators. <!--hash:7292e236-->
 - `test_handed_api.py` — Tests the handed-file API, where an Operator hands a file to the owner with size, type and ownership checks. <!--hash:e99ce5d2-->
 - `test_hooks.py` — Tests that a signed POST to a webhook path starts the matching workflow with the posted body. <!--hash:bb12ba2b-->
-- `test_identity.py` — Tests request identity: owner and operator tokens, login, WebSocket auth, token file permissions and revocation. <!--hash:3bbb9237-->
+- `test_identity.py` — Tests request identity: owner and operator tokens, login, WebSocket auth, token file permissions and revocation. <!--hash:6cd22e15-->
 - `test_last_run.py` — Tests the last-run view of a node, its logs, outputs and times, scoped to its own workflow. <!--hash:70fea6ea-->
 - `test_library_api.py` — Tests the library API that registers code-backed node types, including failed environments and operator limits. <!--hash:77bb4398-->
 - `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:530e027f-->
@@ -593,8 +594,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_settings_services.py` — Tests the services settings API: listing, creating and updating paid services without echoing keys. <!--hash:8ff042ba-->
 - `test_shell_api.py` — Tests shell handoffs over HTTP and the socket: who may make, read, close and attach, and device locks. <!--hash:89e51516-->
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
-- `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:c76cd9b6-->
-- `test_storage_races.py` — Swaps a folder in a Storage for a link while the Storage page and the image nodes use it: nothing outside may be touched. <!--hash:5d84f253-->
+- `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:b97bf572-->
+- `test_storage_races.py` — Swaps a folder in a Storage for a link while the Storage page and the image nodes use it: nothing outside may be touched. <!--hash:e23698bf-->
+- `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:22b643ec-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:c44949c6-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
 - `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs, text and menu keys, the app's output-only terminal, a browser typing while unlocked, and its conversation feed behind the unlock. <!--hash:88e4c3da-->
@@ -605,7 +607,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_transcript_api.py` — Tests for the conversation feed: access, channel frames, paging, session end, the reply check and the waiting status <!--hash:1a64f79e-->
 - `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:4c86f867-->
 - `test_tv_camera_routes.py` — Tests for the Operator's TV camera routes and the camera message on the TV feed. <!--hash:f2426648-->
-- `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, the published TV page by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:99bb38b1-->
+- `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, the published TV page by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:01e09fc5-->
 - `test_tv_forwarded.py` — Tests that forwarded requests never count as this machine: the owner token meets the device gate, operator tokens are refused, a TV token still reaches the feed socket. <!--hash:89739c16-->
 - `test_tv_log.py` — Tests that TV tokens in `?tv=` are blanked in uvicorn's request and socket log lines, other lines are untouched, and the filter is installed once. <!--hash:6e2cc431-->
 - `test_tv_routes.py` — Tests the TV read routes for media, handed files, blobs and a node's last run: TV token only, `?tv=` query, and refusal of owner or other-workflow tokens. <!--hash:28439fe4-->
@@ -674,7 +676,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_scheduler_operator.py` — Tests the operator node: wake arrivals, runs waiting on open wakes, and emit and done handling. <!--hash:b2bc1921-->
 - `test_serving_hold.py` — Tests that a node holding its run keeps it live as serving until the hold is released. <!--hash:43333da2-->
 - `test_spend.py` — Tests service spend accounting for unit-priced and free-tier services. <!--hash:10a19683-->
-- `test_storage_mounts.py` — Tests that only wired Storage folders are mounted into running code, and that symlinks are not followed. <!--hash:c896515d-->
+- `test_storage_mounts.py` — Tests that only wired Storage folders are mounted into running code, and that symlinks are not followed. <!--hash:4f7c3fe6-->
 - `test_tool_edges.py` — Tests that every LLM node uses the run's selected provider and tool edge handling. <!--hash:9cda2f69-->
 - `test_usage_cost.py` — Tests that run cost is priced from token usage and the catalog's per-model rates, including cache reads. <!--hash:afe723ad-->
 - `test_validate.py` — Tests workflow validation: expression errors, storage port typing and control characters in node ids. <!--hash:37d748ce-->
@@ -705,7 +707,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_uninstall_again.py` — Tests installing or uninstalling again after an uninstall that was cut off at any point: nothing left of the Operator is deleted. <!--hash:9590e1b2-->
 - `test_upgrade.py` — Tests upgrades, going back and recovery with real folders, with the power going at every command and rename. <!--hash:5b1e63b1-->
 - `test_vm_test_driver.py` — Tests the virtual machine test: how it answers and stops a program in a terminal, and that its checks fail when what they look at is broken. <!--hash:4611848e-->
-- `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:e9ea73c7-->
+- `test_voice.py` — Tests the voice step with a made-up transcribe service: installing, tokens, addresses, time limits, the test recording and failures. <!--hash:2e6d1778-->
 - `test_vpn.py` — Tests the phone step on a made-up Tailscale: which port, asking first, Funnel, giving up and the address check. <!--hash:8ee7c16a-->
 
 ## backend/tests/library/
@@ -735,7 +737,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_spec.py` — Tests validation of library node specs: pinned packages, allowed names and secret and input rules. <!--hash:9d957332-->
 - `test_store.py` — Tests the library store's versioning: adding versions, reading the latest and deleting a single version. <!--hash:22cb86ab-->
 - `test_super_tester_unpriced.py` — Tests that a draft test in a budgeted workflow is refused while a service it uses has no price. <!--hash:5b1cb09d-->
-- `test_test_storage.py` — Tests test-run storage: a named port reads a real storage folder read-only, other ports get capped scratch space. <!--hash:78d49118-->
+- `test_test_storage.py` — Tests test-run storage: a named port reads a real storage folder read-only, other ports get capped scratch space. <!--hash:108b1a05-->
 - `test_tester.py` — Tests the node tester: submitting test requests, running draft and library nodes and sites checks. <!--hash:b8f4f427-->
 - `test_versions_carry_no_agents.py` — Tests that library versions carry no box agents, so agents stay tied to one workflow's box. <!--hash:c1fc24ea-->
 
@@ -752,7 +754,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_expressions.py` — Tests the safe expression evaluator used by conditions and guards, and that unsafe expressions are refused. <!--hash:6ebacda1-->
 - `test_guard.py` — Tests the guard node's rules, which check values and stop the run with a message when one fails. <!--hash:eec26908-->
 - `test_hosts_only.py` — Tests hosts-only runs, which reach the internet only through the host proxy and have no network of their own. <!--hash:00829da2-->
-- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:df2925a2-->
+- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:7cefd4f6-->
 - `test_llm_call.py` — Tests the LLM call node: prompt building from the goal, provider streaming, usage recording and errors. <!--hash:20f77c0b-->
 - `test_llm_tools.py` — Tests tool use in the LLM call node, including tool specs sent to the provider and refused tool calls. <!--hash:3faa48f9-->
 - `test_local_runs.py` — Tests python runs that reach local services through relay sockets forwarded on loopback inside the sandbox. <!--hash:11ec0d09-->
@@ -763,8 +765,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_storage_node.py` — Tests the storage node: its code-gate texts for managed and folder storage, and its ports. <!--hash:f9b67857-->
 - `test_subprocess_runner.py` — Tests the python subprocess runner, masking secrets in logs and outputs and handling the secrets namespace. <!--hash:a2d920a5-->
 - `test_subprocess_spend.py` — Tests that spend reported by python code is recorded as it arrives, even when the code then crashes. <!--hash:924835d5-->
+- `test_swapped_folders.py` — Swaps the whole folders of the image and video nodes for links during a quote or run: nothing private may move. <!--hash:2f5892e1-->
 - `test_unhost.py` — Tests the unhost node, which removes a hosted clip when the owner's display action matches its keep label. <!--hash:6c3ffd8f-->
-- `test_video_render.py` — Tests the paid video render node: pricing, single submission per approval and mocked provider calls. <!--hash:17ba9544-->
+- `test_video_render.py` — Tests the paid video render node: pricing, single submission per approval and mocked provider calls. <!--hash:caae5ab9-->
 - `test_webhook_input.py` — Tests the webhook input node, which outputs the sample body on a hand run and an empty object by default. <!--hash:9a0c80f6-->
 - `test_webhook_post.py` — Tests the webhook post node: signed POST delivery to an endpoint and post id handling. <!--hash:caa0ae83-->
 
@@ -844,7 +847,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/packager/
 
 - `__init__.py` — Empty package marker that makes the packager test folder importable. <!--hash:e69de29b-->
-- `test_build.py` — Tests that building a package produces the expected archive and refuses unsafe content such as secrets. <!--hash:9cb76abe-->
+- `test_build.py` — Tests that building a package produces the expected archive and refuses unsafe content such as secrets. <!--hash:6bfa084c-->
 - `test_check.py` — Tests the packager's pre-build checks for allowed node types, reserved names and owner-machine references. <!--hash:f5e9dd42-->
 - `test_health.py` — Tests that a deployed package's failures and silences open incidents and notify the owner once. <!--hash:85706ce1-->
 - `test_trim.py` — Tests removal of display nodes that feed nothing from a workflow before it is packaged. <!--hash:4e2362d7-->
@@ -873,8 +876,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/render/
 
-- `test_hosting.py` — Tests hosting of rendered images: same-content files share one hosted name and reuse the existing copy. <!--hash:5d2ee5da-->
-- `test_ledger.py` — Tests the render ledger's run id format, duplicate-number checks and spec file reading and writing. <!--hash:84b359b6-->
+- `test_hosting.py` — Tests hosting of rendered images: same-content files share one hosted name and reuse the existing copy. <!--hash:7f2562ce-->
+- `test_ledger.py` — Tests the render ledger's run id format, duplicate-number checks and spec file reading and writing. <!--hash:57b271cd-->
 - `test_providers.py` — Tests the render providers' request building for image and video models, including validation and rejections. <!--hash:14ade5cf-->
 
 ## backend/tests/sandbox/
@@ -886,7 +889,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:4b55be20-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:4d139eb3-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
-- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:6be88388-->
+- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:5c15d10b-->
 
 ## backend/tests/services/
 
@@ -949,7 +952,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## config/
 
 - `external-resources.yaml` — Shared, committed list of paid services and providers that workflows can use and price, with commented format notes. <!--hash:333b9569-->
-- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:60172727-->
+- `models.yaml` — Shared, committed list of LLM providers, their key names and addresses, and per-token model prices. <!--hash:5a44a927-->
 
 ## docs/guide/
 
@@ -1063,7 +1066,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-01-server-local-services-design.md` — Design spec for per-server service and folder lists so packages on deploy servers can reach their dependencies. <!--hash:9e62feb5-->
 - `2026-12-03-super-operator-supervisor-design.md` — Design spec for the super-operator as supervisor of all workflows, with run visibility and owner-delegated approvals. <!--hash:cea4c17f-->
 - `2026-12-06-mobile-app-design.md` — Design for the TeamAI phone app: Operator pane with voice, super-operator pane, proposals, tickets, files and settings. <!--hash:158237ba-->
-- `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:1c8ee5a4-->
+- `2026-12-11-tv-cast-design.md` — Design for casting the live, view-only canvas from the phone app to a Chromecast or Google TV, by phone relay or direct. <!--hash:f6fc0266-->
 - `2026-12-12-tv-camera-tools-design.md` — Design spec for the Operator tools that move the cast TV's camera: focus a node with its last run panel, zoom out, open a box, go back, and run from a node again. <!--hash:ed5b95f0-->
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
 - `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
@@ -1382,10 +1385,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `camera.ts` — Zustand store of the TV camera from the feed camera message: open box path, focus, boxes, ports. <!--hash:5e3ab640-->
 - `chunks.test.ts` — Tests the chunk codec: a 200 KB message in shuffled order, pieces under 64 KB, interleaved ids and pass-through. <!--hash:c27a9c0b-->
 - `chunks.ts` — Splits feed messages into Cast-sized pieces and joins them back, for the phone relay. <!--hash:ab1fd8c4-->
-- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:eeca7b15-->
+- `main.tsx` — Entry of the TV page: picks the direct feed from the URL or the Cast channel, and renders the TV app. <!--hash:46d9e890-->
 - `protocol.ts` — TV feed message types (hello, snapshot, run, workflow change, media, camera, keepalive, gone) and supported versions. <!--hash:ca6fe433-->
-- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:64d78f01-->
-- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:8a57a98c-->
+- `sources.test.ts` — Tests the direct and Cast message sources: URLs, media resolvers, backoff, the hello wait, the TV renewing its own token, direct_failed and direct_refused on a refused token. <!--hash:dd109ddc-->
+- `sources.ts` — Message sources of the TV page: the direct `/ws/tv` feed with backoff and its own token renewal, and the Cast channel with relayed chunks and control messages. <!--hash:272a81f9-->
 - `tv.css` — TV page styles: full-screen canvas, no input, the dimmed state, the edit glow and the last run panel. <!--hash:f8b33bfa-->
 - `tvData.ts` — What a Display window reads on the TV: the TV routes in direct mode, or last runs built from relayed run events. <!--hash:c0c98e3f-->
 

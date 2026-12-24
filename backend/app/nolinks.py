@@ -1,24 +1,27 @@
 """Files in folders that sandboxed code may write in, while it runs: a folder that was just looked at can be a link the
-moment after. Here a path is opened folder by folder and no link is followed, whenever it was put there; what comes
-after goes through the open folder, never by the path again.
+moment after, the Storage folder itself included. Here a path is opened folder by folder and no link is followed,
+whenever it was put there; what comes after goes through the open folder (Folder), never by the path again.
 
-Callers give a real path (os.path.realpath), which they checked: a link the owner made is resolved by then."""
+Callers give a real path (os.path.realpath), which they checked: a link the owner made is resolved by then.
+tests/test_storage_access.py fails when backend code reaches a Storage folder another way."""
 from __future__ import annotations
 
 import errno
 import os
 import secrets
+import shutil
 import stat
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-FOLDER = os.O_RDONLY | os.O_DIRECTORY
+FOLDER = os.O_RDONLY | os.O_DIRECTORY  # to list it: this needs the right to read it
+# To work in it by names: on Linux this needs no right to read it.
+SEARCH = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)
 PATH_MAX = 4096
-HELD = 32  # folders walk() keeps open at once, beside the one it started in
+HELD = 32  # folders a walk keeps open at once, beside the one it started in
 
 
 def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int | None = None) -> int:
@@ -50,76 +53,241 @@ def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int |
         raise
 
 
-@contextmanager
-def folder(path: Path | str) -> Iterator[int]:
-    """The open folder at `path`, for the calls that take a dir_fd."""
-    fd = open_unlinked(path, FOLDER)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
+class Folder:
+    """An open folder, and the one way the backend reaches what is in a Storage folder.
+
+    It is opened once, by a real path that was checked, with no link followed; from then on everything goes through the
+    open folder. What a run does to the path later (another folder or a link put there) changes nothing. The names
+    given to its methods are plain names in the folder itself; `rel` is a path below it, and a link on such a path is
+    followed only when it leads to something in the folder too."""
+
+    def __init__(self, path: Path | str):
+        self.path = Path(os.path.abspath(path))  # where it was when it was opened: for texts, and links that name it
+        self.fd = open_unlinked(self.path, SEARCH)
+
+    def __enter__(self) -> Folder:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def __str__(self) -> str:
+        return str(self.path)
+
+    def close(self) -> None:
+        fd, self.fd = getattr(self, "fd", -1), -1
+        if fd >= 0:
+            os.close(fd)
+
+    # --- paths below it
+
+    def resolve(self, rel: str) -> str:
+        """`rel` with its links resolved, as a path below the folder ("" for the folder itself). OSError when it leads
+        out. Only a name to open next: what is there may change at any moment."""
+        if "\0" in rel or rel.startswith("/"):
+            raise OSError(errno.EINVAL, "not a path below the folder", rel)
+        done: list[str] = []
+        todo, links = rel.split("/")[::-1], 0
+        while todo:
+            name = todo.pop()
+            if name in ("", "."):
+                continue
+            if name == "..":
+                if not done:
+                    raise OSError(errno.EXDEV, "it leads out of the folder", rel)
+                done.pop()
+                continue
+            target = self._link("/".join(done), name)
+            if target is None:
+                done.append(name)
+                continue
+            links += 1
+            if links > 40:
+                raise OSError(errno.ELOOP, "too many links", rel)
+            if target.startswith("/"):
+                if not Path(target).is_relative_to(self.path):  # it may name the folder by way of a link of the owner
+                    target = os.path.realpath(target)
+                if not Path(target).is_relative_to(self.path):
+                    raise OSError(errno.EXDEV, "it leads out of the folder", rel)
+                done, target = [], os.fspath(Path(target).relative_to(self.path))
+            todo += target.split("/")[::-1]
+        return "/".join(done)
+
+    def _link(self, parent: str, name: str) -> str | None:
+        """What the link `name` in the folder `parent` below this one holds; None when it is no link, or not there."""
+        try:
+            fd = open_unlinked(parent or ".", SEARCH, within=self.fd)
+        except FileNotFoundError:
+            return None
+        try:
+            return os.readlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if e.errno == errno.EINVAL:
+                return None
+            raise
+        finally:
+            os.close(fd)
+
+    def place(self, rel: str) -> str:
+        """Where a new or existing entry `rel` lies: the links of the folders on the way resolved, not its own."""
+        parent, _, name = rel.rstrip("/").rpartition("/")
+        if name in ("", ".", "..") or "\0" in rel or rel.startswith("/"):
+            raise OSError(errno.EINVAL, "not a path below the folder", rel)
+        return f"{found}/{name}" if (found := self.resolve(parent)) else name
+
+    def sub(self, rel: str, make: bool = False) -> Folder:
+        """The folder at `rel` (from resolve(): no link is followed), made when missing with `make`."""
+        found = Folder.__new__(Folder)
+        found.path, found.fd = self.path, open_unlinked(".", SEARCH, within=self.fd)
+        try:
+            for name in (p for p in rel.split("/") if p not in ("", ".")):
+                if make and found.look(name) is None:
+                    try:
+                        os.mkdir(name, dir_fd=found.fd)
+                    except FileExistsError:
+                        pass
+                fd = open_unlinked(name, SEARCH, within=found.fd)
+                found.close()
+                found.path, found.fd = found.path / name, fd
+        except BaseException:
+            found.close()
+            raise
+        return found
+
+    def open_file(self, rel: str) -> BinaryIO:
+        """The regular file at `rel` (from resolve(): no link is followed), for reading. OSError for anything else."""
+        fd = open_unlinked(rel or ".", os.O_RDONLY | os.O_NONBLOCK, within=self.fd)  # a FIFO would wait for a writer
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError(errno.EINVAL, "not a regular file", rel)
+        return os.fdopen(fd, "rb")
+
+    # --- the names right in it
+
+    def names(self) -> list[str]:
+        fd = open_unlinked(".", FOLDER, within=self.fd)
+        try:
+            return os.listdir(fd)
+        finally:
+            os.close(fd)
+
+    def look(self, name: str) -> os.stat_result | None:
+        """What `name` is, a link itself included; None when there is nothing."""
+        try:
+            return os.stat(_plain(name), dir_fd=self.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+    def new_file(self, prefix: str, suffix: str = "") -> tuple[BinaryIO, str]:
+        """A new file under a name of its own, for the owner's eyes only."""
+        name = f"{prefix}{secrets.token_hex(8)}{suffix}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        return os.fdopen(os.open(_plain(name), flags, 0o600, dir_fd=self.fd), "wb"), name
+
+    def append(self, name: str, data: bytes) -> None:
+        """Add to the file `name`, made when missing. OSError when it is a link."""
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+        with os.fdopen(os.open(_plain(name), flags, 0o644, dir_fd=self.fd), "ab") as f:
+            f.write(data)
+
+    def rename(self, old: str, new: str) -> None:
+        """`old` becomes `new`; a file or link of that name goes, never what the link leads to."""
+        os.replace(_plain(old), _plain(new), src_dir_fd=self.fd, dst_dir_fd=self.fd)
+
+    def write_file(self, name: str, data: bytes, prefix: str) -> None:
+        """Put `data` in place as `name`, whole: a link there is replaced, never written through."""
+        out, tmp = self.new_file(prefix)
+        try:
+            with out:
+                out.write(data)
+                os.fchmod(out.fileno(), 0o644)
+            self.rename(tmp, name)
+        except BaseException:
+            self.drop(tmp)
+            raise
+
+    def drop(self, name: str) -> bool:
+        """Remove `name`, a link itself and not what it leads to; False when there was nothing."""
+        try:
+            os.unlink(_plain(name), dir_fd=self.fd)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def drop_tree(self, name: str) -> None:
+        """Remove the folder `name` with all that is in it, following no link."""
+        shutil.rmtree(_plain(name), dir_fd=self.fd)
+
+    def touch(self, name: str) -> None:
+        os.utime(_plain(name), dir_fd=self.fd, follow_symlinks=False)
+
+    # --- all of it
+
+    def free(self) -> int:
+        """Bytes free on its disk."""
+        return shutil.disk_usage(self.fd).free
+
+    def walk(self, stop: threading.Event | None = None, others: bool = False) -> Iterator[tuple[str, os.stat_result]]:
+        """(path below it, stat) of every regular file, at any depth; with `others` also of links, sockets and such."""
+        yield from _walk(self.fd, stop, others)  # not returned: this keeps the folder open as long as it goes on
+
+    def size(self, stop: threading.Event | None = None) -> int:
+        """Bytes in the files below it; ends early once `stop` is set."""
+        return sum(st.st_size for _, st in self.walk(stop))
 
 
-def make_folders(path: Path) -> None:
-    """mkdir -p that goes through no link."""
-    try:
-        os.close(open_unlinked(path, FOLDER))
-    except FileNotFoundError:
-        make_folders(path.parent)
-        with folder(path.parent) as up:
-            try:
-                os.mkdir(path.name, dir_fd=up)
-            except FileExistsError:
-                pass
+def _plain(name: str) -> str:
+    """`name`, which must be one name and no path."""
+    if "/" in name or name in ("", ".", ".."):
+        raise OSError(errno.EINVAL, "not a plain name", name)
+    return name
 
 
-def open_file(path: Path | str) -> BinaryIO:
-    """The regular file at `path`, open for reading. OSError for anything else."""
-    fd = open_unlinked(path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO would wait for a writer
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise OSError(errno.EINVAL, "not a regular file", str(path))
-    return os.fdopen(fd, "rb")
+class StoragePath:
+    """Where a Storage folder is: a real path that was checked. It is no path to the os and pathlib functions on
+    purpose (they raise TypeError): between two uses of a path a run can put a link there, so open() it once, and do
+    everything through the Folder."""
 
+    __slots__ = ("_path",)
 
-def look(name: str, within: int) -> os.stat_result | None:
-    """What `name` in an open folder is, a link itself included; None when there is nothing."""
-    try:
-        return os.stat(name, dir_fd=within, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
+    def __init__(self, path: Path | str | StoragePath):
+        self._path = path._path if isinstance(path, StoragePath) else Path(path)
 
+    def open(self) -> Folder:
+        return Folder(self._path)
 
-def new_file(within: int, prefix: str, suffix: str = "") -> tuple[BinaryIO, str]:
-    """A new file under a name of its own in an open folder, for the owner's eyes only."""
-    name = f"{prefix}{secrets.token_hex(8)}{suffix}"
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=within)
-    return os.fdopen(fd, "wb"), name
+    def around(self, other: StoragePath) -> bool:
+        """Whether `other` is this folder or lies in it."""
+        return self._path == other._path or self._path in other._path.parents
 
+    def for_mount(self) -> Path:
+        """For a sandbox Mount only: the sandbox opens it with no link followed, as Folder does."""
+        return self._path
 
-def drop(name: str, within: int) -> None:
-    """Remove `name` from an open folder, if it is there: a link goes itself."""
-    try:
-        os.unlink(name, dir_fd=within)
-    except FileNotFoundError:
-        pass
+    def for_making(self) -> Path:
+        """To make a managed folder that is not there yet: no run can write in the folders above it."""
+        return self._path
 
+    def __str__(self) -> str:
+        return str(self._path)
 
-def write_file(within: int, name: str, data: bytes, prefix: str) -> None:
-    """Put `data` in place as `name` in an open folder, whole: a link there is replaced, never written through."""
-    out, tmp = new_file(within, prefix)
-    try:
-        with out:
-            out.write(data)
-            os.fchmod(out.fileno(), 0o644)
-        os.replace(tmp, name, src_dir_fd=within, dst_dir_fd=within)
-    except BaseException:
-        drop(tmp, within)
-        raise
+    def __repr__(self) -> str:
+        return f"StoragePath({str(self._path)!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return self._path == (other._path if isinstance(other, StoragePath) else other)
+
+    def __hash__(self) -> int:
+        return hash(self._path)
 
 
 class _Level:
-    """One folder on the way down in walk(): `fd` while it is open, `me` to know it again, `todo` still to enter."""
+    """One folder on the way down in _walk(): `fd` while it is open, `me` to know it again, `todo` still to enter."""
 
     __slots__ = ("rel", "fd", "me", "todo")
 
@@ -143,17 +311,17 @@ def _reopen(level: _Level, below: int, top: int) -> int:
     raise FileNotFoundError(errno.ENOENT, "the folder is gone", level.rel)
 
 
-def walk(root: Path | str, stop: threading.Event | None = None) -> Iterator[tuple[str, os.stat_result]]:
-    """(relative path, stat) of every regular file under `root`; what cannot be read, or lies deeper than a path can
-    name, is left out. Each folder is opened from the one above it, so a deep tree costs no more than a flat one; at
+def _walk(within: int, stop: threading.Event | None, others: bool) -> Iterator[tuple[str, os.stat_result]]:
+    """Folder.walk() of the open folder `within`. What cannot be read, or lies deeper than a path can name, is left
+    out. Each folder is opened from the one above it, so a deep tree costs no more than a flat one; at
     most HELD of them stay open, and the others are found again on the way up."""
     try:
-        levels = [_Level("", open_unlinked(root, FOLDER))]
+        levels = [_Level("", open_unlinked(".", FOLDER, within=within))]
     except OSError:
         return
     top = levels[0].fd
     try:
-        yield from _files(levels[0])
+        yield from _files(levels[0], others)
         while levels and not (stop is not None and stop.is_set()):
             here = levels[-1]
             if here.todo:
@@ -168,7 +336,7 @@ def walk(root: Path | str, stop: threading.Event | None = None) -> Iterator[tupl
                     if far.fd >= 0:
                         os.close(far.fd)
                         far.fd = -1
-                yield from _files(below)
+                yield from _files(below, others)
                 continue
             levels.pop()
             try:
@@ -187,7 +355,7 @@ def walk(root: Path | str, stop: threading.Event | None = None) -> Iterator[tupl
         os.close(top)
 
 
-def _files(level: _Level) -> Iterator[tuple[str, os.stat_result]]:
+def _files(level: _Level, others: bool) -> Iterator[tuple[str, os.stat_result]]:
     """The files right in the open folder of `level`; its folders go to `todo`."""
     try:
         with os.scandir(level.fd) as entries:
@@ -197,7 +365,7 @@ def _files(level: _Level) -> Iterator[tuple[str, os.stat_result]]:
                     if e.is_dir(follow_symlinks=False):
                         if len(os.fsencode(path)) < PATH_MAX:
                             level.todo.append(e.name)
-                    elif e.is_file(follow_symlinks=False):
+                    elif others or e.is_file(follow_symlinks=False):
                         yield path, e.stat(follow_symlinks=False)
                 except OSError:
                     pass

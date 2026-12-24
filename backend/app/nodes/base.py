@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
 
+from app.nolinks import Folder, StoragePath
 from app.engine.events import EventType
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
@@ -30,12 +32,35 @@ class StorageMount:
     """A wired Storage folder as the code that runs gets it."""
 
     port: str
-    host: Path  # the real path, never the configured one
+    host: StoragePath  # the real path, never the configured one; a Path given here becomes one
     inside: str  # f"/storage/{port}"
     writable: bool
     cap_bytes: int
     kind: str = "managed"  # managed: the total counts against the cap; folder: only the growth
     storage_id: str = ""  # the Storage node wired in
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "host", StoragePath(self.host))
+
+    def open(self) -> Folder:
+        """The folder, open: whoever opens it closes it, and does all its work there through it."""
+        try:
+            return self.host.open()
+        except OSError as exc:
+            raise NodeError(f"storage {self.port}: the folder cannot be opened ({exc.strerror})") from None
+
+
+@contextmanager
+def opened(mounts: Iterable[StorageMount]) -> Iterator[dict[str, Folder]]:
+    """The folder of each mount by its port, open for as long as the block runs."""
+    folders: dict[str, Folder] = {}
+    try:
+        for m in mounts:
+            folders[m.port] = m.open()
+        yield folders
+    finally:
+        for folder in folders.values():
+            folder.close()
 
 
 @dataclass(frozen=True)

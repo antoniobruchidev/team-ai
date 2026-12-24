@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from app import nolinks
+from app.nolinks import Folder
 from app.sandbox.paths import open_mount
 
 
@@ -21,36 +22,107 @@ def tree(tmp_path):
 
 
 def test_a_file_opens_only_with_no_link_on_the_way(tree):
-    with nolinks.open_file(tree / "a/b/f") as f:
-        assert f.read() == b"x"
-    for path in ("folder-link/b/f", "a/b/file-link"):
-        with pytest.raises(OSError) as e:
-            nolinks.open_file(tree / path)
-        assert e.value.errno == errno.ELOOP
-    for path in ("a", "a/fifo", "a/b/f/g", "nothing/f"):
+    with Folder(tree) as top:
+        with top.open_file("a/b/f") as f:
+            assert f.read() == b"x"
+        for path in ("folder-link/b/f", "a/b/file-link"):
+            with pytest.raises(OSError) as e:
+                top.open_file(path)
+            assert e.value.errno == errno.ELOOP
+            with top.open_file(top.resolve(path)) as f:  # a link that leads to something in the folder
+                assert f.read() == b"x"
+        for path in ("a", "a/fifo", "a/b/f/g", "nothing/f", "../top/a/b/f", ""):
+            with pytest.raises(OSError):
+                top.open_file(path)
+
+
+def test_a_folder_opens_only_with_no_link_on_the_way(tree):
+    for path in ("folder-link", "folder-link/b", "a/b/f", "nothing"):
         with pytest.raises(OSError):
-            nolinks.open_file(tree / path)
+            Folder(tree / path)
+    before = len(os.listdir("/dev/fd"))
+    with Folder(tree) as top, top.sub("a/b") as below:
+        assert below.names() and below.path == tree / "a/b"
+    Folder(tree)  # not closed: it goes with the object
+    assert len(os.listdir("/dev/fd")) == before
+
+
+def test_what_a_path_resolves_to(tree, tmp_path):
+    (tree / "up").symlink_to("a/b/../../a")
+    (tree / "whole").symlink_to(tree / "a")
+    (tree / "out").symlink_to("..")
+    (tree / "out-and-in").symlink_to("../top/a")
+    (tree / "etc").symlink_to("/etc")
+    (tree / "loop").symlink_to("loop")
+    (tree / "sly").symlink_to(f"{tree}/../secret")
+    top = Folder(tree)
+    for path, real in (("a//b/./f", "a/b/f"), ("up/b", "a/b"), ("whole/b/file-link", "a/b/f"), ("a/..", ""),
+                       ("not/there", "not/there"), ("a/b/../b", "a/b")):
+        assert top.resolve(path) == real, path
+    for path in ("..", "a/../..", "out", "etc/passwd", "loop", "/a", "sly", "a\0b"):
+        with pytest.raises(OSError):
+            top.resolve(path)
+    assert top.place("whole/b/file-link") == "a/b/file-link" and top.place("etc") == "etc"
+    for path in ("", "a/..", ".", "etc/new", "/a", "a\0b"):
+        with pytest.raises(OSError):
+            top.place(path)
+
+
+def test_an_open_folder_stays_the_one_that_was_opened(tree, tmp_path):
+    """The path leads somewhere else later: everything still happens in the folder that was opened."""
+    other = tmp_path / "other"
+    (other / "b").mkdir(parents=True)
+    (other / "b/f").write_text("private")
+    folder = Folder(tree / "a")
+    (tree / "a").rename(tree / "moved")
+    (tree / "a").symlink_to(other)
+    with folder.open_file(folder.resolve("b/f")) as f:
+        assert f.read() == b"x"
+    with folder.sub("b") as b:
+        b.write_file("new", b"new", ".tmp-")
+        assert b.look("f").st_size == 1 and b.drop("f")
+    assert sorted(p for p, _ in folder.walk()) == ["b/new"] and folder.size() == 3
+    assert (tree / "moved/b/new").exists() and os.listdir(other / "b") == ["f"]
+    with pytest.raises(OSError):
+        Folder(tree / "a")
+
+
+def test_the_names_given_to_a_folder_are_no_paths(tree):
+    top = Folder(tree)
+    for do in (top.look, top.drop, top.drop_tree, top.touch, top.new_file, lambda n: top.append(n, b""),
+               lambda n: top.rename("a", n), lambda n: top.rename(n, "x"), lambda n: top.write_file(n, b"", ".tmp-")):
+        for name in ("a/b", "../x", "/etc/x"):
+            with pytest.raises(OSError):
+                do(name)
+    for name in ("", ".", ".."):
+        with pytest.raises(OSError):
+            top.drop(name)
+    assert sorted(os.listdir(tree)) == ["a", "folder-link"]
 
 
 def test_folders_are_made_through_no_link(tree):
-    nolinks.make_folders(tree / "a/new/deep")
-    nolinks.make_folders(tree / "a/new/deep")
+    top = Folder(tree)
+    for _ in range(2):
+        assert top.sub("a/new/deep", make=True).path == tree / "a/new/deep"
     assert (tree / "a/new/deep").is_dir()
     with pytest.raises(OSError):
-        nolinks.make_folders(tree / "folder-link/other")
+        top.sub("folder-link/other", make=True)
     assert not (tree / "a/other").exists()
 
 
 def test_a_file_is_put_in_place_of_a_link_not_through_it(tree):
-    with nolinks.folder(tree / "a/b") as fd:
-        nolinks.write_file(fd, "file-link", b"new", ".tmp-")
+    with Folder(tree / "a/b") as folder:
+        with pytest.raises(OSError):
+            folder.append("file-link", b"more")
+        folder.write_file("file-link", b"new", ".tmp-")
     assert (tree / "a/b/f").read_text() == "x" and (tree / "a/b/file-link").read_text() == "new"
     assert sorted(os.listdir(tree / "a/b")) == ["f", "file-link"]
 
 
 def test_the_walk_gives_files_only_and_follows_no_link(tree):
-    assert [p for p, _ in nolinks.walk(tree)] == ["a/b/f"]
-    assert list(nolinks.walk(tree / "folder-link")) == [] == list(nolinks.walk(tree / "nothing"))
+    top = Folder(tree)
+    assert [p for p, _ in top.walk()] == ["a/b/f"] and top.size() == 1
+    assert sorted(p for p, _ in top.walk(others=True)) == ["a/b/f", "a/b/file-link", "a/fifo", "folder-link"]
 
 
 @pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="Linux only")
@@ -66,9 +138,9 @@ def test_a_mount_is_a_folder_or_a_file_with_no_link_on_the_way(tree):
 def test_no_descriptor_is_left_open(tree):
     before = len(os.listdir("/dev/fd"))
     test_a_file_opens_only_with_no_link_on_the_way(tree)
-    list(nolinks.walk(tree))
-    with pytest.raises(OSError):
-        nolinks.make_folders(tree / "folder-link/other")
+    list(Folder(tree).walk())
+    with Folder(tree) as top, pytest.raises(OSError):
+        top.sub("folder-link/other", make=True)
     assert len(os.listdir("/dev/fd")) == before
 
 
@@ -98,7 +170,7 @@ def test_a_deep_tree_is_walked_whole_with_few_folders_open(tmp_path):
     root = tmp_path.resolve() / "deep"
     _deep(root, 300)
     before, most, seen = len(os.listdir("/dev/fd")), 0, []
-    for path, _ in nolinks.walk(root):
+    for path, _ in Folder(root).walk():
         seen.append(path)
         most = max(most, len(os.listdir("/dev/fd")))
     assert len(seen) == len(set(seen)) == 600 and most - before <= nolinks.HELD + 5
@@ -118,7 +190,7 @@ def test_a_deep_tree_costs_no_more_opens_than_a_flat_one(tmp_path):
     counting = True
     sys.addaudithook(count)
     try:
-        assert sum(1 for _ in nolinks.walk(root)) == 1800
+        assert sum(1 for _ in Folder(root).walk()) == 1800
     finally:
         counting = False
     assert opened < 5 * (2000 + 1800)  # two or three for each folder; by the path from the top it is 900
@@ -135,7 +207,7 @@ def test_a_folder_moved_during_the_walk_leads_nowhere_else(tmp_path, monkeypatch
     (away / "folder/secret").write_text("x")
     seen, moved = [], False
     before = len(os.listdir("/dev/fd"))
-    for path, _ in nolinks.walk(root):
+    for path, _ in Folder(root).walk():
         seen.append(path)
         if not moved and path.count("/") > 8:
             os.rename(root / "d/d/d/d/d/d", away / "d")
@@ -148,7 +220,7 @@ def test_the_walk_can_be_left_halfway(tmp_path):
     root = tmp_path.resolve() / "deep"
     _deep(root, 50)
     before = len(os.listdir("/dev/fd"))
-    files = nolinks.walk(root)
+    files = Folder(root).walk()
     for _ in range(60):
         next(files)
     files.close()

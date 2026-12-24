@@ -361,7 +361,7 @@ async def test_refs_are_rejected_before_any_paid_call(ctx, di, make_cfg):
 
 
 async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatch):
-    def boom(data, source):
+    def boom(data, *_):
         raise ImportError("No module named 'PIL'")
     monkeypatch.setattr(ImageEdit, "_fit", staticmethod(boom))
     n, c = ImageEdit(), di_cfg()

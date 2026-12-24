@@ -18,7 +18,8 @@ from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
-from app.nodes.subprocess_runner import cap_text, run_python, tree_size
+from app.nolinks import Folder
+from app.nodes.subprocess_runner import cap_text, run_python
 from app.providers.catalog import Catalog
 from app.sandbox import Mount
 from app.store.runs import RunStore
@@ -286,7 +287,7 @@ async def test_read_only_mount_is_not_watched(tmp_path):
     assert await _run("import time\ntime.sleep(1.5)\nresult = 1", [m]) == {"result": 1}
 
 
-def test_tree_size_never_follows_symlinks(tmp_path):
+def test_the_size_never_follows_symlinks(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "big").write_bytes(b"x" * (5 * 1024 * 1024))
@@ -295,7 +296,8 @@ def test_tree_size_never_follows_symlinks(tmp_path):
     (root / "small").write_bytes(b"x" * 100)
     (root / "big-link").symlink_to(outside / "big")
     (root / "sub" / "dir-link").symlink_to(outside)
-    assert tree_size(root) == 100
+    with Folder(root) as folder:
+        assert folder.size() == 100
 
 
 async def test_overshoot_then_exit_fails(tmp_path):

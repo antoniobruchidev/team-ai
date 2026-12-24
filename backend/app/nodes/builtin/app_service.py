@@ -20,8 +20,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
-from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, cap_text, tree_size
+from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
+from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
@@ -100,9 +101,11 @@ class SandboxedApp:
 
     Both pipes are read from the start (see Output); stdout's event lines go to `lines()`."""
 
-    def __init__(self, spawned, address: str, watched: list[tuple[StorageMount, int]] = ()):
+    def __init__(self, spawned, address: str, watched: list[tuple[StorageMount, int]] = (),
+                 folders: dict[str, Folder] | None = None):
         self.spawned = spawned
         self.addresses = {"address": address}
+        self.folders = folders or {}  # of the watched mounts, open: closed by stop()
         self.failure: str | None = None  # why the app was ended from here (read by the manager)
         self._stop_scans = threading.Event()  # a scan running in its thread ends at its next folder
         self._caps = asyncio.create_task(self._watch_caps(list(watched))) if watched else None
@@ -114,8 +117,8 @@ class SandboxedApp:
         await asyncio.sleep(STORAGE_FIRST_CHECK_S)
         while self.spawned.proc.returncode is None:
             for sm, base in watched:
-                if await asyncio.to_thread(tree_size, sm.host, self._stop_scans) - base > sm.cap_bytes:
-                    self.failure = f"storage full (limit {cap_text(sm.cap_bytes)})"
+                if full := await folder_growth(self.folders[sm.port], sm, base, self._stop_scans):
+                    self.failure = full
                     await self.spawned.kill()
                     return
             await asyncio.sleep(STORAGE_CHECK_S)
@@ -134,6 +137,8 @@ class SandboxedApp:
         if self._caps is not None and self._caps is not asyncio.current_task():
             self._caps.cancel()
             await asyncio.gather(self._caps, return_exceptions=True)
+        for folder in self.folders.values():
+            folder.close()
         await self.spawned.kill()
         await self.output.drain(5)
 
@@ -204,24 +209,31 @@ class AppService(NodeType):
             raise NodeError(why)
         if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
             raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
-        mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host, s.inside, s.writable) for s in storage]
-        # A folder counts only what the app adds to it; a managed one counts everything in it.
+        mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host.for_mount(), s.inside, s.writable) for s in storage]
         watched = []
         for sm in storage:
             if sm.writable:
-                watched.append((sm, await asyncio.to_thread(tree_size, sm.host) if sm.kind == "folder" else 0))
+                with sm.open() as folder:
+                    watched.append((sm, await start_size(folder, sm)))
         loopback = free_port()
 
         async def launch() -> SandboxedApp:
             """The app spawned and listening on `loopback`; a restart launches it again the same way."""
+            folders: dict[str, Folder] = {}
             try:
+                for sm, _ in watched:  # opened again at each launch: the owner may have made the folder anew
+                    folders[sm.port] = sm.open()
                 spawned = await get_sandbox().spawn(
                     [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
                     network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),
                     inbound_ports=[(loopback, config.port)])
-            except SandboxUnavailable as e:
-                raise NodeError(f"sandbox unavailable: {e}") from None
-            app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched)
+            except BaseException as e:
+                for folder in folders.values():
+                    folder.close()
+                if isinstance(e, SandboxUnavailable):
+                    raise NodeError(f"sandbox unavailable: {e}") from None
+                raise
+            app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched, folders)
             try:
                 await self._wait_listening(app, loopback, config)
             except BaseException:

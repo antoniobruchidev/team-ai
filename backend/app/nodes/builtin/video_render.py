@@ -16,19 +16,19 @@ import hashlib
 import json
 import os
 import secrets as _random
-import stat
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from app import nolinks
-from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
+from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount, opened
+from app.nolinks import Folder
 from app.providers.base import Usage
 from app.render import hosting, ledger
 from app.render.providers import PROVIDERS, SEEDANCE, WAN, Ambiguous, Provider, Rejected, SpecError
@@ -65,9 +65,9 @@ class _Prep:
     spec: dict
     run_id: str
     provider: Provider
-    frames: list[tuple[str, Path]]  # (payload field, real path inside the frames folder)
+    frames: list[tuple[str, str]]  # (payload field, path in the frames folder)
     chain_from: str | None
-    pred_clip: Path | None
+    pred_clip: str | None
     estimate: float
     seconds: int
     resolution: str
@@ -75,6 +75,7 @@ class _Prep:
     mode: str  # "submit" | "poll" | "download"
     existing: dict | None
     mounts: dict[str, StorageMount]
+    folders: dict[str, Folder]  # of the mounts, by port: open for the whole work of the node
     lines: list[str] = field(default_factory=list)
     frame_names: dict[str, str] = field(default_factory=dict)  # field -> sha256 hex + suffix
     clip_name: str | None = None
@@ -99,19 +100,8 @@ class _DownloadError(Exception):
     pass
 
 
-def _inside(root: Path, path: Path) -> bool:
-    return path == root or root in path.parents
-
-
-def _regular(path: Path) -> bool:
-    try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except OSError:
-        return False
-
-
-def _frame(frames_root: Path, name: str, value: Any) -> Path:
-    """A frame field's value as a real file inside the frames folder, or NodeError naming it."""
+def _frame(frames: Folder, name: str, value: Any) -> str:
+    """A frame field's value as the path of a file in the frames folder, its links resolved, or NodeError naming it."""
     where = f"payload.{name}"
     if not isinstance(value, str) or not value:
         raise NodeError(f"{where}: must name a file in the frames folder")
@@ -123,21 +113,24 @@ def _frame(frames_root: Path, name: str, value: Any) -> Path:
         raise NodeError(f"{where}: {value!r} must be a relative path inside the frames folder (no '..', not absolute)")
     if p.suffix.lower() not in FRAME_TYPES:
         raise NodeError(f"{where}: {value!r} is not a hostable frame type ({', '.join(sorted(FRAME_TYPES))})")
-    root = Path(os.path.realpath(frames_root))
-    real = Path(os.path.realpath(root / value))
-    if not _inside(root, real) or real == root:
-        raise NodeError(f"{where}: {value!r} leads outside the frames folder")
-    if real.suffix.lower() not in FRAME_TYPES:
-        raise NodeError(f"{where}: {value!r} is not a hostable frame type")
-    if not _regular(real):
-        raise NodeError(f"{where}: {value!r} does not exist in the frames folder")
-    return real
-
-
-def _content_name(path: Path) -> str:
-    """sha256 hex + suffix of a regular file, read without following a link."""
     try:
-        f = nolinks.open_file(path)
+        rel = frames.resolve(value)
+    except OSError:
+        raise NodeError(f"{where}: {value!r} leads outside the frames folder") from None
+    if PurePosixPath(rel).suffix.lower() not in FRAME_TYPES:
+        raise NodeError(f"{where}: {value!r} is not a hostable frame type")
+    try:
+        frames.open_file(rel).close()
+    except OSError:
+        raise NodeError(f"{where}: {value!r} does not exist in the frames folder") from None
+    return rel
+
+
+def _content_name(folder: Folder, rel: str) -> str:
+    """sha256 hex + suffix of a regular file, read without following a link."""
+    path = PurePosixPath(rel)
+    try:
+        f = folder.open_file(rel)
     except OSError as e:
         raise NodeError(f"{path.name} cannot be read ({e.strerror})") from None
     h = hashlib.sha256()
@@ -147,20 +140,21 @@ def _content_name(path: Path) -> str:
     return h.hexdigest() + path.suffix.lower()
 
 
-def keep_take(folder: int, stem: str, suffix: str) -> None:
-    """Rename `<stem><suffix>` in an open folder to its next free `.takeN` name."""
+def keep_take(folder: Folder, stem: str, suffix: str) -> None:
+    """Rename `<stem><suffix>` in the folder to its next free `.takeN` name."""
     k = 1
-    while nolinks.look(f"{stem}.take{k}{suffix}", folder) is not None:
+    while folder.look(f"{stem}.take{k}{suffix}") is not None:
         k += 1
-    os.rename(f"{stem}{suffix}", f"{stem}.take{k}{suffix}", src_dir_fd=folder, dst_dir_fd=folder)
+    folder.rename(f"{stem}{suffix}", f"{stem}.take{k}{suffix}")
 
 
-def _clip(clips_root: Path, run_id: str) -> Path:
-    root = Path(os.path.realpath(clips_root))
-    real = Path(os.path.realpath(root / f"{run_id}.mp4"))
-    if not _inside(root, real) or not _regular(real):
-        raise NodeError(f"chain_from: the clip {run_id}.mp4 is not in the clips folder")
-    return real
+def _clip(clips: Folder, run_id: str) -> str:
+    try:
+        rel = clips.resolve(f"{run_id}.mp4")
+        clips.open_file(rel).close()
+    except OSError:
+        raise NodeError(f"chain_from: the clip {run_id}.mp4 is not in the clips folder") from None
+    return rel
 
 
 def _parse_spec(value: Any) -> dict:
@@ -258,21 +252,20 @@ class VideoRender(NodeType):
             if not mounts[port].writable:
                 raise NodeError(f"storage {port}: must be read-write")
         # The hosted folder is public: it must not be, hold or sit inside a private one.
-        hosted = Path(os.path.realpath(mounts["hosted"].host))
+        hosted = mounts["hosted"].host
         for port in ("runs", "clips", "frames"):
-            other = Path(os.path.realpath(mounts[port].host))
-            if _inside(hosted, other) or _inside(other, hosted):
+            if hosted.around(mounts[port].host) or mounts[port].host.around(hosted):
                 raise NodeError(f"storage hosted: the public folder overlaps the {port} folder")
         return mounts
 
-    def _prepare(self, ctx, inputs: dict, config: VideoRenderConfig) -> _Prep:
+    def _prepare(self, ctx, inputs: dict, config: VideoRenderConfig, mounts: dict[str, StorageMount],
+                 folders: dict[str, Folder]) -> _Prep:
         """Every free check, the price and the mode. Reads only: no network, no writes."""
         provider = PROVIDERS[config.provider]
         self._token(provider)
         if type(self).client_factory is None:
             raise NodeError("the network client is not available")
-        mounts = self._mounts(ctx, config)
-        runs = mounts["runs"].host
+        runs = folders["runs"]
         spec = _parse_spec(inputs.get("spec"))
         run_id = spec["id"]
         payload = spec["payload"]
@@ -287,12 +280,12 @@ class VideoRender(NodeType):
             raise NodeError(f"chain_from: {provider.name} cannot chain; only wan takes a first_clip")
         if chain_from == run_id:
             raise NodeError("chain_from: a run cannot chain from itself")
-        frames = [(name, _frame(mounts["frames"].host, name, value))
+        frames = [(name, _frame(folders["frames"], name, value))
                   for name, value in provider.frame_fields(payload)]
-        frame_names = {name: _content_name(real) for name, real in frames}
+        frame_names = {name: _content_name(folders["frames"], rel) for name, rel in frames}
         try:
             sent = provider.with_urls(payload, {
-                name: f"{PLACEHOLDER}{i}{real.suffix.lower()}" for i, (name, real) in enumerate(frames)})
+                name: f"{PLACEHOLDER}{i}{PurePosixPath(rel).suffix.lower()}" for i, (name, rel) in enumerate(frames)})
             if chain_from is not None:
                 sent["first_clip"] = f"{PLACEHOLDER}clip.mp4"
             provider.validate(sent)
@@ -310,8 +303,8 @@ class VideoRender(NodeType):
                 ledger.predecessor(runs, chain_from, seconds)
             except ledger.LedgerError as e:
                 raise NodeError(f"chain_from: {e}") from None
-            pred_clip = _clip(mounts["clips"].host, chain_from)
-        clip_name = _content_name(pred_clip) if pred_clip is not None else None
+            pred_clip = _clip(folders["clips"], chain_from)
+        clip_name = _content_name(folders["clips"], pred_clip) if pred_clip is not None else None
         try:
             existing = ledger.read_result(runs, run_id)
             stored = ledger.read_spec(runs, run_id)
@@ -339,10 +332,12 @@ class VideoRender(NodeType):
                 lines.append(f"an earlier attempt for this id ({status}) may already be billed; "
                              "this submits a new request")
         return _Prep(spec, run_id, provider, frames, chain_from, pred_clip, estimate, seconds,
-                     resolution, model, mode, existing, mounts, lines, frame_names, clip_name)
+                     resolution, model, mode, existing, mounts, folders, lines, frame_names, clip_name)
 
     async def quote(self, ctx, inputs, config) -> Quote:
-        prep = self._prepare(ctx, inputs, config)
+        mounts = self._mounts(ctx, config)
+        with opened(mounts.values()) as folders:
+            prep = self._prepare(ctx, inputs, config, mounts, folders)
         ctx.run_state()[_QUOTED] = prep.fingerprint(config)
         return Quote(prep.cost, tuple(prep.lines))
 
@@ -354,12 +349,11 @@ class VideoRender(NodeType):
         ctx.usage(Usage(seconds=prep.seconds, resolution=prep.resolution, reported_cost=reported),
                   prep.model, prep.provider.catalog_provider)
 
-    def _unspent(self, mounts: dict[str, StorageMount] | None, spec: Any, msg: str) -> NodeError:
+    def _unspent(self, runs: Folder | None, spec: Any, msg: str) -> NodeError:
         """Record a failure from before anything was sent (billed: false), unless the ledger
         already holds a success or a possibly billed attempt, which it keeps."""
         try:
             run_id = spec.get("id") if isinstance(spec, dict) else json.loads(spec).get("id")
-            runs = mounts["runs"].host
             ledger.check_id(runs, run_id)  # an id that would clash or is malformed: write nothing
             current = ledger.read_result(runs, run_id)
             if current is None or (current.get("ok") is not True and current.get("billed") is False):
@@ -371,12 +365,19 @@ class VideoRender(NodeType):
 
     async def run(self, ctx, inputs, config):
         quoted = ctx.run_state().pop(_QUOTED, None)
-        mounts = None
+        with ExitStack() as open_folders:
+            try:
+                mounts = self._mounts(ctx, config)
+                folders = open_folders.enter_context(opened(mounts.values()))
+            except NodeError as e:
+                raise NodeError(f"{e}; nothing was sent") from None
+            return await self._run(ctx, inputs, config, quoted, mounts, folders)
+
+    async def _run(self, ctx, inputs, config, quoted, mounts: dict[str, StorageMount], folders: dict[str, Folder]) -> dict:
         try:
-            mounts = self._mounts(ctx, config)
-            prep = self._prepare(ctx, inputs, config)
+            prep = self._prepare(ctx, inputs, config, mounts, folders)
         except NodeError as e:
-            raise self._unspent(mounts, inputs.get("spec"), f"{e}; nothing was sent") from None
+            raise self._unspent(folders["runs"], inputs.get("spec"), f"{e}; nothing was sent") from None
         if quoted is None:
             raise NodeError("no quote for this run's card; nothing was sent")
         if quoted != prep.fingerprint(config):  # leaves the ledger exactly as the card saw it
@@ -391,29 +392,29 @@ class VideoRender(NodeType):
             return await self._finish(prep, client)
 
     async def _submit(self, ctx, prep: _Prep, config, token: str, client: httpx.AsyncClient) -> None:
-        runs, hosted = prep.mounts["runs"].host, prep.mounts["hosted"].host
+        runs, hosted = prep.folders["runs"], prep.folders["hosted"]
         hosting.sweep(hosted, time.time())
         urls: dict[str, str] = {}
         clip_url = None
         try:
-            for name, real in prep.frames:
-                urls[name] = hosting.host(real, hosted, config.hosted_base_url)
+            for name, rel in prep.frames:
+                urls[name] = hosting.host(prep.folders["frames"], rel, hosted, config.hosted_base_url)
             if prep.pred_clip is not None:
-                clip_url = hosting.host(prep.pred_clip, hosted, config.hosted_base_url)
+                clip_url = hosting.host(prep.folders["clips"], prep.pred_clip, hosted, config.hosted_base_url)
         except (ValueError, OSError) as e:
-            raise self._unspent(prep.mounts, prep.spec, f"hosting failed: {e}; nothing was sent") from None
+            raise self._unspent(runs, prep.spec, f"hosting failed: {e}; nothing was sent") from None
         hosted_names = {name: url.rsplit("/", 1)[-1] for name, url in urls.items()}
         if hosted_names != prep.frame_names or (
                 clip_url is not None and clip_url.rsplit("/", 1)[-1] != prep.clip_name):
-            raise self._unspent(prep.mounts, prep.spec,
+            raise self._unspent(runs, prep.spec,
                                 "a frame or clip changed since the approved card; nothing was sent")
         for url in [*urls.values(), *([clip_url] if clip_url else [])]:
             try:
                 await hosting.check_served(url, client)
             except ValueError as e:
-                raise self._unspent(prep.mounts, prep.spec, f"hosted check failed: {e}; nothing was sent") from None
+                raise self._unspent(runs, prep.spec, f"hosted check failed: {e}; nothing was sent") from None
             except httpx.HTTPError as e:
-                raise self._unspent(prep.mounts, prep.spec,
+                raise self._unspent(runs, prep.spec,
                                     f"hosted check failed: {url} did not serve ({type(e).__name__}); "
                                     "nothing was sent") from None
         spec = copy.deepcopy(prep.spec)
@@ -425,7 +426,7 @@ class VideoRender(NodeType):
                 sent["first_clip"] = clip_url
             prep.provider.validate(sent)
         except SpecError as e:
-            raise self._unspent(prep.mounts, prep.spec, f"spec: {e}; nothing was sent") from None
+            raise self._unspent(runs, prep.spec, f"spec: {e}; nothing was sent") from None
         previous_spec = ledger.read_spec(runs, prep.run_id)
         previous = ledger.read_result(runs, prep.run_id)
         ledger.write_spec(runs, spec)
@@ -466,7 +467,7 @@ class VideoRender(NodeType):
             prep.existing = ledger.read_result(runs, prep.run_id)
 
     @staticmethod
-    def _restore(runs: Path, run_id: str, previous: dict | None, previous_spec: dict | None) -> None:
+    def _restore(runs: Folder, run_id: str, previous: dict | None, previous_spec: dict | None) -> None:
         """A refused re-spend cost nothing: an earlier success becomes the current entry again
         (the refused attempt and the archive line stay in .attempts.jsonl)."""
         if previous is None or previous.get("ok") is not True:
@@ -477,7 +478,7 @@ class VideoRender(NodeType):
 
     async def _poll(self, ctx, prep: _Prep, config, token: str, client: httpx.AsyncClient) -> None:
         """Poll a Seedance job until done. Polls cost nothing and may retry; never submits."""
-        runs = prep.mounts["runs"].host
+        runs = prep.folders["runs"]
         job = prep.existing["job_id"]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + config.poll_limit_s
@@ -506,7 +507,7 @@ class VideoRender(NodeType):
         prep.existing = ledger.read_result(runs, prep.run_id)
 
     async def _finish(self, prep: _Prep, client: httpx.AsyncClient) -> dict:
-        runs, clips = prep.mounts["runs"].host, prep.mounts["clips"].host
+        runs, clips = prep.folders["runs"], prep.folders["clips"]
         current = prep.existing or {}
         url = current.get("video_url")
         try:
@@ -539,7 +540,7 @@ class VideoRender(NodeType):
             "summary": _summary(prep, entry),
         }
 
-    async def _download(self, url: Any, clips: Path, run_id: str, client: httpx.AsyncClient) -> None:
+    async def _download(self, url: Any, clips: Folder, run_id: str, client: httpx.AsyncClient) -> None:
         """Fetch the clip to a temp name, then rename any existing clip to a take and move it in."""
         if not isinstance(url, str) or not url.startswith("https://"):
             raise _DownloadError("the provider's video_url is not an https URL")
@@ -547,23 +548,23 @@ class VideoRender(NodeType):
         for attempt in range(DOWNLOAD_TRIES):
             if attempt:
                 await asyncio.sleep(DOWNLOAD_BACKOFF_S * attempt)
-            with nolinks.folder(clips) as folder:
-                f, tmp = nolinks.new_file(folder, hosting.TMP_PREFIX, ".mp4")
-                try:
-                    with f:
-                        size = await self._fetch(url, f, client)
-                        os.fchmod(f.fileno(), 0o644)
-                    if size == 0:
-                        raise _DownloadError("the clip was empty")
-                    self._archive_clip(folder, run_id)
-                    os.replace(tmp, f"{run_id}.mp4", src_dir_fd=folder, dst_dir_fd=folder)
-                    return
-                except (_DownloadError, httpx.HTTPError, OSError) as e:
-                    nolinks.drop(tmp, folder)
-                    last = str(e) if isinstance(e, _DownloadError) else type(e).__name__
-                except BaseException:
-                    nolinks.drop(tmp, folder)
-                    raise
+            f, tmp = clips.new_file(hosting.TMP_PREFIX, ".mp4")
+            try:
+                with f:
+                    size = await self._fetch(url, f, client)
+                    os.fchmod(f.fileno(), 0o644)
+                if size == 0:
+                    raise _DownloadError("the clip was empty")
+                if clips.look(f"{run_id}.mp4") is not None:
+                    keep_take(clips, run_id, ".mp4")
+                clips.rename(tmp, f"{run_id}.mp4")
+                return
+            except (_DownloadError, httpx.HTTPError, OSError) as e:
+                clips.drop(tmp)
+                last = str(e) if isinstance(e, _DownloadError) else type(e).__name__
+            except BaseException:
+                clips.drop(tmp)
+                raise
         raise _DownloadError(last)
 
     @staticmethod
@@ -589,8 +590,3 @@ class VideoRender(NodeType):
                     f.write(chunk)
                 return size
         raise _DownloadError(f"more than {DOWNLOAD_MAX_HOPS} redirects")
-
-    @staticmethod
-    def _archive_clip(clips: int, run_id: str) -> None:
-        if nolinks.look(f"{run_id}.mp4", clips) is not None:
-            keep_take(clips, run_id, ".mp4")

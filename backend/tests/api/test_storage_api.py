@@ -1,4 +1,5 @@
 import os
+import shutil
 
 import pytest
 from runs_helpers import edge, save
@@ -317,7 +318,7 @@ def test_oversized_content_length_is_refused_up_front(client, monkeypatch):
 def test_disk_is_rechecked_while_streaming(client, monkeypatch):
     _make(client)
     monkeypatch.setattr(storage_api, "DISK_CHECK", 100)
-    real = storage_api.shutil.disk_usage
+    real = shutil.disk_usage
     calls = []
 
     def fake(path):
@@ -326,7 +327,7 @@ def test_disk_is_rechecked_while_streaming(client, monkeypatch):
         free = u.free if len(calls) == 1 else 0
         return type("U", (), {"total": u.total, "used": u.used, "free": free})()
 
-    monkeypatch.setattr(storage_api.shutil, "disk_usage", fake)
+    monkeypatch.setattr(shutil, "disk_usage", fake)
     r = _up(client, "a.bin", b"x" * 5000)
     assert r.status_code == 507
     assert list(_managed(client).iterdir()) == []
@@ -334,7 +335,7 @@ def test_disk_is_rechecked_while_streaming(client, monkeypatch):
 
 def test_known_length_must_leave_the_floor_free(client, monkeypatch):
     _make(client)
-    free = storage_api.shutil.disk_usage(client.app.state.settings.data_dir).free
+    free = shutil.disk_usage(client.app.state.settings.data_dir).free
     monkeypatch.setattr(storage_api, "MIN_FREE_BYTES", free - 1_000_000)
     assert _up(client, "a.bin", b"x" * 3_000_000).status_code == 507
 
