@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Installs TeamAI for real on a throwaway Mac in CI, through a terminal as a person would, and then looks at the
-Mac: refusals, a missing git, an install that is killed twice, running it again, the Operator, a release that does not
+Mac: refusals, a person who is no administrator, a missing git, an install that is killed twice, running it again, the Operator, a release that does not
 start, an upgrade that is killed, an upgrade with another Python, uninstalling with and without the data, starting it by
 hand, voice on another computer, a git of Homebrew, and all of it once more where sudo asks for a password.
 
@@ -285,6 +285,18 @@ def a_code_step(when: str) -> None:
           found["run"]["status"] == "completed" and "WORDS OF THE PERSON" in json.dumps(found), json.dumps(found))
 
 
+def runs_as(number: str) -> str:
+    """What runs as that user, by its real or its effective number: also when the user is gone."""
+    return out(f"ps -axww -o uid=,ruid=,pid=,ppid=,lstart=,command= | awk '$1 == {number} || $2 == {number}'")
+
+
+def nothing_runs_as(number: str, when: str) -> None:
+    for seconds in (0, 45):
+        time.sleep(seconds)
+        left = runs_as(number)
+        check(f"nothing runs as the Operator's removed user {seconds} s after {when}", number.isdigit() and not left, left or number)
+
+
 HERE_BEFORE: set[str] = set()  # such as a harness.go of the Go that GitHub's Macs have
 
 
@@ -325,6 +337,45 @@ def refusals() -> None:
         done = terminal("port", COMMAND, [])
         check("a taken port is refused", done.code == 1 and "Port 7440" in done.text, done)
     check("a refusal changed nothing", leftovers() == before and not ROOT.exists(), leftovers() - before)
+
+
+def no_administrator() -> None:
+    """The person of this Mac's desktop, without the right to administer it: out of the group admin, and out of GitHub's
+    own sudo rule. sudo asks for root's password here, as in with_a_password, so that it is the right one and the account
+    is what sudo refuses. A program of root's that started before gives the right back, also when this one ends early."""
+    user, back, script = os.environ["USER"], WORK / "give-back", WORK / "give-back.sh"
+    back.unlink(missing_ok=True)
+    script.write_text(f"""for i in $(seq 600); do [ -e {back} ] && break; sleep 1; done
+dseditgroup -o edit -a {user} -t user admin; mv {RULES_AWAY}/* /private/etc/sudoers.d/; rmdir {RULES_AWAY}
+rm -f {RULE}; dscacheutil -flushcache\n""")
+    (WORK / "rule").write_text("Defaults rootpw, timestamp_timeout=0\n")
+    before, files = leftovers(), set(HOME.iterdir()) | set((HOME / ".config").glob("*")) | set((HOME / "Library").iterdir())
+    root = subprocess.Popen(["sudo", "/bin/sh", str(script)], start_new_session=True)
+    time.sleep(1)
+    try:
+        out(f"sudo dscl . -passwd /Users/root {SECRET}; sudo install -m 440 -o root -g wheel {WORK}/rule {RULE}; sudo mkdir -p {RULES_AWAY}; "
+            f"sudo /bin/sh -c 'for f in $(grep -l NOPASSWD /private/etc/sudoers.d/*); do mv $f {RULES_AWAY}/; done; "
+            f"dseditgroup -o edit -d {user} -t user admin; dscacheutil -flushcache'; sudo -k")
+        shown = run("dseditgroup -o checkmember -m $USER admin; sudo -n true; echo; id -u")
+        if not check("the person is no administrator now, and may not use sudo", "NOT a member" in shown.stdout
+                     and run("sudo -n true").returncode != 0, shown):
+            return
+        done = terminal("no-administrator", COMMAND, [Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=3)])
+        said = " ".join(done.text.split())
+        check("without administrator rights the installer stops", done.code == 1 and "Traceback" not in said, done)
+        check("sudo itself refused the account, not the password", "not in the sudoers file" in said
+              or "not allowed to" in said, done.text)
+        check("it says that the account is no administrator, and where to change that", "your account is not an administrator of this Mac"
+              in said and "Users & Groups" in said, done.text)
+        check("and has asked for nothing else", all("assword" in one.text for one in done.asked), done.asked)
+        check("it left no folder of its own", not ROOT.exists())
+    finally:
+        back.touch()
+        root.wait(60)
+        back.unlink(missing_ok=True)
+    check("the person is an administrator again", run("sudo -k; sudo -n true").returncode == 0)
+    now = set(HOME.iterdir()) | set((HOME / ".config").glob("*")) | set((HOME / "Library").iterdir())
+    check("nothing is left behind", leftovers() == before and now == files, (leftovers() ^ before, now ^ files))
 
 
 def install() -> None:
@@ -476,10 +527,13 @@ def linked() -> None:
 def uninstall() -> None:
     scratch = Path("/private/tmp/teamai-sbx-left-by-a-crash")
     scratch.mkdir(exist_ok=True)
+    number = out(f"id -u {OPERATOR}")
+    note(f"what runs as the Operator before the uninstall: {runs_as(number)}")
     done = terminal("cut-uninstall", "teamai uninstall", KEEP, stop=killed_at("Removing the Operator's user"))
     check("the uninstall was killed", done.code == GONE, done.text[-1500:])
     time.sleep(3)
     done = terminal("uninstall", "teamai uninstall", KEEP)
+    nothing_runs_as(number, "the uninstall")
     check("the next one finishes it", done.code == 0 and "Your data is still here" in done.text, done.text)
     left = leftovers() - HERE_BEFORE
     named = {str(DATA), str(CONFIG), str(HOME / ".local/share/harness"), str(HOME / ".local/state/teamai"),
@@ -502,7 +556,9 @@ def come_back() -> None:
     check("the workflow and its runs are there", any(flow["slug"] == "has-a-history" for flow in api("GET", "api/workflows")))
     back = out(f"cd / && sudo -u {OPERATOR} -H /bin/ls /private/var/lib/harness/repos/demo; cat /private/var/lib/harness/operator/own/note.md")
     check("so are the Operator's files", "linked" in back and "note" in back, back)
+    number = out(f"id -u {OPERATOR}")
     done = terminal("delete", "teamai uninstall", DELETE)
+    nothing_runs_as(number, "an uninstall with `delete`")
     left = leftovers() - HERE_BEFORE
     check("with `delete` nothing is left", done.code == 0 and not left, (left, done.text))
     note(f"what else stays: {out('ls -ld /usr/local/bin /private/var/lib 2>&1')}")
@@ -695,7 +751,7 @@ def main() -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     make_releases(Path(sys.argv[1]).resolve())
     clean_mac()
-    for scenario in (refusals, install, again, operator, its_programs, upgrade_fails, upgrade, linked, uninstall, come_back, alone,
+    for scenario in (refusals, no_administrator, install, again, operator, its_programs, upgrade_fails, upgrade, linked, uninstall, come_back, alone,
                      with_a_password):
         print(f"\n===== {scenario.__name__}", flush=True)
         try:

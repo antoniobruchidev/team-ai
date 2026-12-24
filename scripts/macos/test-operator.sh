@@ -22,6 +22,13 @@ note() { echo "NOTE  $1"; }
 limit() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die' "$@"; } # limit SECONDS PROGRAM...: macOS has no timeout
 as_op() { (cd / && sudo -n -u $OP -H "$@"); }
 as_owner() { (cd / && sudo -n -u $OWNER -H "$@"); }
+# What runs as the user with the number UID, by its real or its effective one: also when that user is gone.
+of_uid() { ps -axww -o uid=,ruid=,pid=,ppid=,lstart=,command= | awk -v u="$1" '$1 == u || $2 == u'; }
+runs() { # runs WHEN [UID]: written down before anything ends it. The columns: user, real user, process, parent, start, command
+  local found; found="$(of_uid "${2:-$(id -u $OP)}" | cut -c1-230)"
+  if [ -n "$found" ]; then sed "s/^/NOTE  runs $1: /" <<<"$found"; else note "runs $1: nothing"; fi
+}
+nothing_runs() { local found; found="$(of_uid "$1")"; echo "$found"; [ -z "$found" ]; }
 setup() { sudo -n "$SETUP" --owner $OWNER --repo $APP --python "$PYTHON" "$@"; }
 
 echo "== a computer with TeamAI, and an owner who may not sudo"
@@ -264,6 +271,18 @@ refused "a link in place of a step's folder is refused" py "
 from pathlib import Path; from app.agents import definitions as d
 d.make_step_scratch(Path('$WORK'),'r2','judge')"
 untouched "a step's folder"
+
+echo "== what a normal Stop leaves running, before anything is cleaned up"
+runs "before a Start"
+as_owner /bin/bash -c "cd $APP/backend && TEAMAI_MAC_OPERATOR=1 $VENV/bin/python -m pytest -q -p no:cacheprovider tests/macos/test_operator_real.py -k 'codex_operator_starts or claude_session or dead_backend'" >/tmp/stops 2>&1; ENDED=$?
+runs "right after the Stops"
+works "Codex and Claude Code are started and stopped" test $ENDED = 0
+[ $ENDED = 0 ] || tail -40 /tmp/stops
+# TeamAI's own question, by the file of each program: what is there but the helpers that launchd starts for each user
+says "after them only macOS's own helpers run" "[]" py "
+import tempfile; from pathlib import Path; from app.installer import mac, system
+print(mac.programs_of(system.System(Path(tempfile.mkdtemp()) / 'log'), '$OP'))"
+sleep 60; runs "a minute after the Stops"
 
 echo "== the Operator against the person at this Mac's desktop"
 ME="$(id -u)"
@@ -538,6 +557,7 @@ rm -rf /tmp/ordinary.git; git init -q --bare /tmp/ordinary.git
 sudo install -m 755 "$SOURCE/scripts/macos/ordinary-work.sh" /opt/teamai/work.sh
 as_owner sudo -n -H -- $RUN claude /opt/teamai/work.sh "$NODE" "$PYTHON" "$(id -un)" >/tmp/work 2>&1 </dev/null; sed 's/^/      /' /tmp/work
 for WHAT in node npm-native-build pip-c-extension make-and-clang git-over-ssh playwright-install chromium-by-playwright swift-build-without-its-sandbox; do works "it works: $WHAT" grep -x "works $WHAT" /tmp/work; done
+runs "after the ordinary work, before anything is ended"
 # Homebrew is another user's, so some of it fails for the Operator anyway: the profile must change nothing.
 if BREW="$(command -v brew)"; then
   for WHAT in --version "list --versions" "info xz" config "search --formula wget" doctor; do
@@ -553,6 +573,14 @@ if BREW="$(command -v brew)"; then
     [ $PLAIN = $UNDER ] || { diff /tmp/brew-plain /tmp/brew-profile | head -20; }
   done
 fi
+# What starts the services of Xcode's simulator, which a run once found among the Operator's programs?
+for WHAT in "xcodebuild -version" "xcrun simctl list" "swift --version" "xcrun --find clang"; do
+  as_owner /usr/bin/perl -e 'alarm shift; exec @ARGV or die' 90 sudo -n -H -- $RUN claude /usr/bin/$WHAT >"$OUT" 2>&1 </dev/null; note "$WHAT with the profile: exit $?, $(tail -1 "$OUT" | cut -c1-160)"
+  sleep 3; refused "$WHAT under the profile leaves no service of Xcode's running" pgrep -U "$(id -u $OP)" -f CoreSimulator
+  plain /usr/bin/perl -e 'alarm shift; exec @ARGV or die' 90 /usr/bin/$WHAT >"$OUT" 2>&1 </dev/null; note "$WHAT without it: exit $?, $(tail -1 "$OUT" | cut -c1-160)"
+  sleep 3; runs "after $WHAT without the profile"
+  sudo pkill -9 -U "$(id -u $OP)"
+done
 # The guide names these: a program that makes a sandbox of its own.
 for WHAT in chromium-with-its-own-sandbox swift-build; do works "it fails, as the guide says: $WHAT" grep "^fails $WHAT:" /tmp/work; done
 echo "== what a hostile program still reaches through Codex's own sandbox, told to allow all that it can"
@@ -640,6 +668,8 @@ sudo sed -i '' "/$OP/d" /private/var/at/cron.deny; as_op /usr/bin/crontab /tmp/t
 works "it has a cron job from before" sudo test -e /private/var/at/tabs/$OP
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
+plain /usr/bin/perl -e 'alarm shift; exec @ARGV or die' 90 /usr/bin/xcrun simctl list >/dev/null 2>&1 </dev/null # may leave services that launchd runs
+runs "before the uninstall"
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"
 FOLDERS="$(cd "$TMP_OP/../.." && pwd -P)"; note "the folder of its temporary files is in $(ls -lde "$FOLDERS")"
 as_op /usr/bin/perl -e 'mkdir "$ARGV[0]/many"; for (1..30000) { open my $f, ">", "$ARGV[0]/many/$_" }' "$TMP_OP"
@@ -650,6 +680,10 @@ for _ in $(seq 3000); do ls -d "$FOLDERS"/.teamai-gone.*/ 2>/dev/null | grep -v 
 sudo pkill -9 -f '[s]etup-operator-user-macos.sh --uninstall|[t]eamai-gone'; wait $KILLED 2>/dev/null
 works "an uninstall was killed while it removed the temporary files" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
 works "uninstall" sudo "$SETUP" --uninstall --delete-work
+runs "right after the uninstall" "$UID_OP"
+works "nothing runs as the removed user" nothing_runs "$UID_OP"
+sleep 45; runs "45 seconds after the uninstall" "$UID_OP"
+works "nor 45 seconds later" nothing_runs "$UID_OP"
 refused "nothing is left of the killed one" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
 works "and a link of that name was not followed" sudo test -f /opt/victim2/f -a -L "$FOLDERS/.teamai-gone.link00"
 sudo rm -f "$FOLDERS/.teamai-gone.link00"
@@ -700,7 +734,9 @@ for STATE in "no lists" "an empty cron.deny" "an empty at.deny" "lists with some
   refused "the Operator makes no cron job: $STATE" as_op /usr/bin/crontab /tmp/tab
   refused "nor one of at: $STATE" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
   note "$(as_op /usr/bin/at -l 2>&1)"
+  UID_OP="$(id -u $OP)"
   works "uninstall with $STATE" sudo "$SETUP" --uninstall --delete-work
+  works "and nothing runs as the removed user" nothing_runs "$UID_OP"
   works "the lists are as they were: $STATE" test "$AT_BEFORE" = "$(at_state)"
 done
 exit $FAILED

@@ -1008,7 +1008,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `routine-prompt.md` — Saved prompt text for the scheduled build routine that TeamAI fires, with notes on why it is worded that way. <!--hash:95a600fd-->
 - `runpod.md` — User guide for renting RunPod GPU pods from nodes: provider and service setup, price ceilings and the node functions. <!--hash:16e35087-->
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
-- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:c1d55f1e-->
+- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:7c2d92c1-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
 - `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:02a70bf3-->
 - `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:8bca83c6-->
@@ -1637,8 +1637,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ordinary-work.sh` — Tries an agent's ordinary work under the Operator's Mac profile: native builds, git over ssh, brew, Chromium, Swift; run by test-operator.sh. <!--hash:2388f7ac-->
 - `probe.sh` — Checks on a throwaway CI Mac what TeamAI needs from macOS: sandbox, Operator user and background service. <!--hash:02db6f60-->
 - `stand-in-service.py` — Stands in for the services of Claude Code and Codex in the Mac Operator test, so the real programs run one command without an account. <!--hash:e8514fc1-->
-- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, also where sudo asks for a password, and checks the Mac. <!--hash:6ab7e7c7-->
-- `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:a3e77cc6-->
+- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, also where sudo asks for a password, and checks the Mac. <!--hash:5fa0e1c0-->
+- `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:0ad0575b-->
 
 ## scripts/macos/planted/
 
