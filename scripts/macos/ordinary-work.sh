@@ -19,7 +19,6 @@ C
 try npm-native-build "answer 42" "cd n && npm install --foreground-scripts && node -e 'console.log(\"answer\", require(\"./build/Release/addon.node\").answer)'"
 try pip-c-extension "built" "\"\$PY\" -m venv v && v/bin/pip install -q --no-binary :all: markupsafe && v/bin/python -c 'import markupsafe._speedups; print(\"built\")'"
 try make-and-clang "ran" "printf 'int main(void){return 0;}' >a.c; printf 'a: a.c\n\tclang -g -o a a.c\n' >Makefile; make && ./a && echo ran"
-if command -v brew >/dev/null; then try brew-reading "CLT:" "brew --version && brew list --versions; brew config"; fi
 try git-over-ssh "refs/heads/pushed" "git clone -q ssh://\$WHO@localhost/tmp/ordinary.git g; cd g && git -c user.name=x -c user.email=x@x commit -q --allow-empty -m x && git push -q -f origin HEAD:refs/heads/pushed && git ls-remote origin"
 mkdir p; cat >p/page.js <<'J'
 const { chromium } = require('playwright');

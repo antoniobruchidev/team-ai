@@ -532,7 +532,17 @@ rm -rf /tmp/ordinary.git; git init -q --bare /tmp/ordinary.git
 sudo install -m 755 "$SOURCE/scripts/macos/ordinary-work.sh" /opt/teamai/work.sh
 as_owner sudo -n -H -- $RUN claude /opt/teamai/work.sh "$NODE" "$PYTHON" "$(id -un)" >/tmp/work 2>&1 </dev/null; sed 's/^/      /' /tmp/work
 for WHAT in node npm-native-build pip-c-extension make-and-clang git-over-ssh playwright-install chromium-by-playwright swift-build-without-its-sandbox; do works "it works: $WHAT" grep -x "works $WHAT" /tmp/work; done
-if command -v brew >/dev/null; then works "it works: brew-reading" grep -x "works brew-reading" /tmp/work; fi
+# Homebrew is another user's, so some of it fails for the Operator anyway: the profile must change nothing.
+if BREW="$(command -v brew)"; then
+  for WHAT in --version "list --versions" "info xz" config "search --formula wget" doctor; do
+    B=(/usr/bin/env HOMEBREW_NO_AUTO_UPDATE=1 TERM=dumb PATH="$(dirname "$BREW"):/usr/bin:/bin:/usr/sbin:/sbin" "$BREW" $WHAT)
+    plain "${B[@]}" >/tmp/brew-plain 2>&1 </dev/null; PLAIN=$?
+    as_owner sudo -n -H -- $RUN claude "${B[@]}" >/tmp/brew-profile 2>&1 </dev/null; UNDER=$?
+    note "brew $WHAT: exit $PLAIN without the profile, $UNDER with it; $(grep -m1 -i 'error' /tmp/brew-profile | cut -c1-200)"
+    works "brew $WHAT ends the same with the profile as without it" test $PLAIN = $UNDER
+    [ $PLAIN = $UNDER ] || { diff /tmp/brew-plain /tmp/brew-profile | head -20; }
+  done
+fi
 # The guide names these: a program that makes a sandbox of its own.
 for WHAT in chromium-with-its-own-sandbox swift-build; do works "it fails, as the guide says: $WHAT" grep "^fails $WHAT:" /tmp/work; done
 echo "== what a hostile program still reaches through Codex's own sandbox, told to allow all that it can"
