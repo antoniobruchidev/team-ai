@@ -166,7 +166,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
 - `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:ca450782-->
-- `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:135365c5-->
+- `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:06241b6b-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
 - `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
@@ -225,7 +225,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `waits.py` — Route that lists the nodes of a workflow's live runs waiting for the owner, for the phone. <!--hash:04cfa5af-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
-- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:f89d6288-->
+- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:052e7cb3-->
 - `ws.py` — WebSocket that streams a run's events to a client, answers pings, and limits operators to their own runs. <!--hash:928f9966-->
 
 ## backend/app/build/
@@ -272,7 +272,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
 - `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:94349c50-->
 - `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:2444525c-->
-- `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:de3ff05d-->
+- `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:cf8b3f64-->
 
 ## backend/app/github/
 
@@ -451,17 +451,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Entry point for the sandbox that runs workflow code: starts the Linux or the Mac one and holds the current sandbox. <!--hash:9aaee33d-->
 - `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:e8c0aa4a-->
-- `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:eed98155-->
+- `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:d87bd19d-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:97a82304-->
 - `interpreter.py` — Shared check of which Python may run in a sandbox and the folders it needs, plus the helper-command runner. <!--hash:44de82f5-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:f08eb43f-->
 - `macnet.py` — Reads a Mac's own addresses and networks from ifconfig and holds an App's port on every address but loopback. <!--hash:822c666f-->
-- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:5a88eb44-->
+- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:d4e4369f-->
 - `macprocs.py` — macOS process calls that find, measure and kill a run's processes, scratch cleanup, and the guard for a dead backend. <!--hash:f3abc533-->
 - `macprofile.py` — Builds the Seatbelt profile and sandbox-exec command line of one sandboxed run on a Mac. <!--hash:18bb3ba2-->
 - `macwatch.py` — Watcher thread that enforces the Mac sandbox's memory, process, CPU, scratch and time limits. <!--hash:ab2d5c8e-->
 - `netproxy.py` — Filtering HTTP proxy that is the only way out of a Mac sandbox with network, judging every address itself. <!--hash:3021fad9-->
-- `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:a24edea9-->
+- `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:1a73877d-->
 - `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:f55f3133-->
 
 ## backend/app/services/
@@ -555,8 +555,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_health.py` — Tests the health endpoint and the single-page app fallback that serves the built frontend. <!--hash:f5220dfc-->
 - `test_hooks_common.py` — Tests shared webhook helpers that parse JSON bodies strictly and read the post identifier header. <!--hash:e3a374f4-->
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
-- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:7ed8b746-->
-- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:af682a2e-->
+- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:42ffb7fc-->
+- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:a26dc01e-->
 - `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
 
@@ -586,7 +586,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_deployer_servers.py` — Tests the Deployer servers API: adding, preparing, host-key pinning and connecting, with fake host binaries. <!--hash:4705212c-->
 - `test_destinations_api.py` — Tests the destinations API: storing, listing and deleting destinations, keeping secrets out of reads. <!--hash:766d10f0-->
 - `test_devices.py` — Tests device approval, so an owner sign-in from a new device is pending until the owner allows it. <!--hash:9b407ff4-->
-- `test_folder_approval.py` — Tests which folders a save, import, first start or proposal approves when a link takes the place of one. <!--hash:4504ea44-->
+- `test_folder_approval.py` — Tests which folders a save, import, first start or proposal approves when a link takes the place of one. <!--hash:ac1f47da-->
 - `test_github_api.py` — Tests the GitHub token API: saving, validating, refusing bad tokens and keeping them away from operators. <!--hash:7292e236-->
 - `test_handed_api.py` — Tests the handed-file API, where an Operator hands a file to the owner with size, type and ownership checks. <!--hash:e99ce5d2-->
 - `test_hooks.py` — Tests that a signed POST to a webhook path starts the matching workflow with the posted body. <!--hash:bb12ba2b-->
@@ -917,8 +917,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_hostproxy.py` — Tests the sandbox host proxy: which destinations it connects to, its socket permissions and reached-site reporting. <!--hash:b68d58e1-->
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
-- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:6572e0c0-->
-- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:cee90426-->
+- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:253620a7-->
+- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:723dcad2-->
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:4b55be20-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:4d139eb3-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->

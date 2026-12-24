@@ -23,6 +23,7 @@ import pytest
 
 import app.sandbox
 from app.config import Settings
+from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable
 
 pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform != "darwin", reason="needs a Mac")]
@@ -331,6 +332,23 @@ async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
     assert sorted(str(p) for p in outside.rglob("*")) == before
     # the swaps were really met, and the folder was really used
     assert sum(a.get("PermissionError", 0) for a in answers[-2:]) and all(a.get("read given") for a in answers[-2:]), answers[-2:]
+    assert _left(sb) == ([], [])
+
+
+async def test_a_folder_replaced_by_another_run_ends_the_run_that_writes_there(sb, tmp_path):
+    """No link this time: a real folder of the other run, put at the path of the given one."""
+    top = tmp_path.resolve()
+    (top / "store").mkdir()
+    (top / "mine").mkdir()
+    with Folder(top / "store") as opened:
+        mount = Mount(top / "store", "/s", True, opened)
+        victim = await _spawn(sb, "import time; time.sleep(50)", mounts=[mount])
+        _, _, err = await _run(sb, f"import os; os.chdir({str(top)!r}); os.rename('store', 'aside'); os.rename('mine', 'store')",
+                               mounts=[Mount(top, "/top", writable=True)])
+        assert err == b"", err
+        assert "was moved or replaced" in await asyncio.wait_for(victim.outcome(), 20)
+        with pytest.raises(SandboxUnavailable, match="another folder"):
+            await _spawn(sb, "print(1)", mounts=[mount])
     assert _left(sb) == ([], [])
 
 

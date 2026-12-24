@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.nolinks import real_path
+from app.nolinks import name_of, real_path
 
 from . import macnet, macprocs
 from .command import _inbound_forwards
@@ -30,7 +30,7 @@ from .macprocs import scratch_folders, wipe
 from .macprofile import PATH, SANDBOX_EXEC, command, links, profile
 from .macwatch import Run, Watcher
 from .netproxy import NetProxy
-from .paths import unlinked
+from .paths import open_mount
 from .systemd import RUNTIME_SLACK_S, _memory_mb
 
 if TYPE_CHECKING:
@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 SCRATCH_ROOT = Path("/private/tmp")  # short: a socket's path may have 104 characters on a Mac
 EXIT_POLL_S = 0.02
+FOLDER_POLL_S = 0.25  # between two looks whether a run's writable Storage folders are still in their place
 OPEN_FILES = 4096  # a service of launchd starts with 256, too few for the proxies' connections
 SPARE_PROCESSES = 512  # what the owner may start besides, before a long run may start no more
 INBOUND_CONNECTIONS = 256
@@ -99,6 +100,18 @@ def _taken(port: int) -> bool:
         except OSError as e:
             return e.errno != errno.EACCES
     return False
+
+
+def moved(held: list[tuple[str, tuple[int, int]]]) -> str | None:
+    """The first of a run's folders whose path no longer leads to the folder that was given; `held`: path -> which one."""
+    for path, given in held:
+        try:
+            st = os.stat(path, follow_symlinks=False)
+        except OSError:
+            return path
+        if (st.st_dev, st.st_ino) != given:
+            return path
+    return None
 
 
 async def _close(closers: list) -> None:
@@ -232,21 +245,33 @@ class MacSandbox(InterpreterFolders):
         except OSError as e:
             raise SandboxUnavailable(f"the sandbox's guard failed: {e}") from None
 
-    def _folders(self, mounts: list[Mount]) -> tuple[list[str], list[str]]:
-        reads, writes = [], []
+    def _folders(self, mounts: list[Mount]) -> tuple[list[str], list[str], list[tuple[str, tuple[int, int]]]]:
+        """The paths to read and to write, and which folder each one is that the caller holds open.
+
+        The profile names paths, not open folders: see MacSpawned._watch_folders for what can happen to them later."""
+        reads, writes, held = [], [], []
         for m in mounts:
             try:
                 # Callers give the real path they checked. A link there now came later, perhaps from another run
                 # that may write in a folder above.
-                path = unlinked(m.host)
+                fd = open_mount(m.host)
+                try:
+                    path, st = Path(name_of(fd)), os.fstat(fd)
+                finally:
+                    os.close(fd)
             except OSError as e:
                 why = {errno.ENOENT: "does not exist", errno.ELOOP: "leads through a link"}.get(
                     e.errno, f"cannot be opened ({e.strerror})")
                 raise SandboxUnavailable(f"{m.host} {why}") from None
+            if m.folder is not None:
+                opened = os.fstat(m.folder.fd)
+                if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                    raise SandboxUnavailable(f"another folder was put at {m.host} just now")
+                held.append((str(path), (st.st_dev, st.st_ino)))
             if self.scratch_root.is_relative_to(path):
                 raise SandboxUnavailable(f"{m.host} holds the scratch folders of every run")
             (writes if m.writable else reads).append(str(path))
-        return reads, writes
+        return reads, writes, held
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
                     timeout_s: float | None, env: dict[str, str] | None = None, lan: bool = False,
@@ -266,7 +291,7 @@ class MacSandbox(InterpreterFolders):
             raise SandboxUnavailable(f"memory limit {mb_text(limits.memory_mb)} is above the limit of all "
                                      f"sandboxes together ({mb_text(self.memory_max_mb)})")
         paths = await self.python_paths(python)
-        reads, writes = self._folders(mounts)
+        reads, writes, held = self._folders(mounts)
         inside = sorted({i for _, i in forwards})
         for port in inside:
             if port in self._ports or _taken(port):
@@ -319,7 +344,7 @@ class MacSandbox(InterpreterFolders):
             if isinstance(e, OSError):
                 raise SandboxUnavailable(f"the run did not start: {e}") from None
             raise
-        return MacSpawned(self, proc, run, closers, ports)
+        return MacSpawned(self, proc, run, closers, ports, held)
 
     def _process_ceiling(self, limits: Limits) -> int:
         """The user's processes at which a run can start no more; 0 when the system's own limit comes first."""
@@ -354,7 +379,8 @@ class MacSandbox(InterpreterFolders):
 class MacSpawned:
     """One run: its first process, and the end of everything it started once that one is gone."""
 
-    def __init__(self, sandbox: MacSandbox, proc: asyncio.subprocess.Process, run: Run, closers: list, ports: set[int]):
+    def __init__(self, sandbox: MacSandbox, proc: asyncio.subprocess.Process, run: Run, closers: list, ports: set[int],
+                 held: list[tuple[str, tuple[int, int]]]):
         run.pid = proc.pid
         self.sandbox = sandbox
         self.proc = proc
@@ -363,11 +389,27 @@ class MacSpawned:
         self._ports = ports
         sandbox.watch(run)
         self._done = asyncio.ensure_future(self._finish())
+        self._folder_watch = asyncio.ensure_future(self._watch_folders(held)) if held else None
+
+    async def _watch_folders(self, held: list[tuple[str, tuple[int, int]]]) -> None:
+        """End the run when another folder is at the path of a writable Storage. On Linux a run has the opened folder
+        itself; here only another run, one that may write in a folder above, can put one of its own folders there. It
+        gains and gives nothing but that folder, yet the size limit is measured on the one that was opened."""
+        while self.proc.returncode is None:
+            # Not in the watcher's thread: a network disk that does not answer must not stop the other limits.
+            if path := await asyncio.to_thread(moved, held):
+                if not self.run.ending:
+                    self.run.hit = f"the folder {path} was moved or replaced while the run used it"
+                await self.kill()
+                return
+            await asyncio.sleep(FOLDER_POLL_S)
 
     async def _finish(self) -> None:
         # proc.wait() also waits for the pipes, which a child left behind would hold open: look at returncode.
         while self.proc.returncode is None:
             await asyncio.sleep(EXIT_POLL_S)
+        if self._folder_watch is not None:
+            self._folder_watch.cancel()
         try:
             for _ in range(3):
                 if await asyncio.to_thread(self.sandbox._procs.kill_all, self.run.mark, 10):

@@ -80,16 +80,21 @@ def _true_spelling(path: str) -> str:
 
 def _name_on_disk(path: str) -> str:
     """macOS's own name for what is there, opened with no link followed."""
-    import fcntl
-
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | NOFOLLOW_ANY)
     try:
         found = os.fstat(fd)
         if found.st_nlink > 1 and not stat.S_ISDIR(found.st_mode):  # macOS would give any one of its names
             raise OSError(errno.EMLINK, "a file with several names", path)
-        return os.fsdecode(fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+        return name_of(fd)
     finally:
         os.close(fd)
+
+
+def name_of(fd: int) -> str:
+    """On a Mac: where what is open as `fd` is now, in its true spelling."""
+    import fcntl
+
+    return os.fsdecode(fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
 
 
 def other_spelling(path: Path | str, real: Path | str) -> bool:

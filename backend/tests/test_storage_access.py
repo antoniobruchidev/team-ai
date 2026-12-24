@@ -162,12 +162,15 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "nameserver": ".read_text", "SystemdSandbox.__init__": "os.path.realpath", "SystemdSandbox.start": ".exists",
             "SystemdSandbox._check_network": ".mkdir .write_text",
             "SystemdSandbox.spawn": "asyncio.create_subprocess_exec", "SystemdSpawned._watch_cgroup": ".exists"}.items()}},
-    "sandbox/macos.py": {name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
+    "sandbox/macos.py": {
+        "moved": ("os.stat", "only which folder is there, nothing is opened"),
+        "MacSandbox._folders": ("open_mount", "opens with no link followed, and compares it with the open folder"),
+        **{name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
         "MacSandbox.__init__": "real_path subprocess.Popen", "MacSandbox.start": "os.path.exists",
         "MacSandbox._self_test": ".mkdir .write_text", "MacSandbox._start_guard": "subprocess.Popen",
-        "MacSandbox.spawn": "asyncio.create_subprocess_exec os.mkdir real_path"}.items()},
+        "MacSandbox.spawn": "asyncio.create_subprocess_exec os.mkdir real_path"}.items()}},
     "sandbox/paths.py": {
-        "unlinked": ("getattr.os os.open", "opens with no link followed"),
+        "": ("getattr.os", "a constant: O_PATH"),
         "open_mount": ("open_unlinked*2", "opens with no link followed: this is what the sandbox mounts"),
         "managed_storage": ("real_path*2", DATA),
         "_run_or_served": ("real_path", TEXT),

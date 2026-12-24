@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, set_sandbox
-from app.sandbox import core, macprocs, paths
+from app.sandbox import core, macos, macprocs, paths
 from app.sandbox.macnet import Here, parse_ifconfig
 from app.sandbox.macprofile import SANDBOX_EXEC, ancestors, command, links, profile
 from app.sandbox.macprocs import Usage, folder_bytes, scratch_folders, wipe
@@ -520,6 +521,61 @@ def test_a_failing_watch_stops_the_runs(watch):
         __import__("time").sleep(0.02)
     watcher.remove(a)
     assert a.hit == "the sandbox could not watch its limits" and not procs.table
+
+
+# --- the folders of a run
+
+@pytest.fixture
+def mac(settings, tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    if sys.platform != "darwin":
+        monkeypatch.setattr(macos, "name_of", lambda fd: os.readlink(f"/proc/self/fd/{fd}"))
+    return macos.MacSandbox(settings, procs=FakeProcs(), scratch_root=scratch.resolve())
+
+
+def test_the_very_folder_that_was_opened_is_given(mac, tmp_path):
+    """The sandbox goes by paths. Another real folder at the path, with no link, must not pass for the one checked."""
+    top = tmp_path.resolve()
+    (top / "store").mkdir()
+    (top / "other").mkdir()
+    with Folder(top / "store") as opened:
+        mount = Mount(top / "store", "/storage/s", True, opened)
+        reads, writes, held = mac._folders([mount, Mount(top / "other", "/o")])
+        assert (reads, writes) == ([str(top / "other")], [str(top / "store")])
+        assert [path for path, _ in held] == [str(top / "store")] and not macos.moved(held)
+        (top / "store").rename(top / "aside")
+        for put_there in (lambda: None, lambda: (top / "other").rename(top / "store")):
+            put_there()
+            assert macos.moved(held) == str(top / "store")
+            with pytest.raises(SandboxUnavailable, match="does not exist|another folder"):
+                mac._folders([mount])
+        (top / "store").rename(top / "other")
+        (top / "store").symlink_to(top / "other")
+        assert macos.moved(held) == str(top / "store")
+        with pytest.raises(SandboxUnavailable, match="leads through a link"):
+            mac._folders([mount])
+        (top / "store").unlink()
+        (top / "aside").rename(top / "store")
+        assert not macos.moved(held) and mac._folders([mount])[1] == writes
+
+
+async def test_a_run_whose_folder_is_replaced_ends_and_says_so(mac, tmp_path, monkeypatch):
+    monkeypatch.setattr(macos, "FOLDER_POLL_S", 0.01)
+    monkeypatch.setattr(mac._procs, "kill_all", lambda mark, seconds: True, raising=False)
+    top = tmp_path.resolve()
+    (top / "store").mkdir()
+    (tmp_path / "scratch/run").mkdir()
+    st = (top / "store").stat()
+    proc = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    run = Run("m.run", Limits(), tmp_path / "scratch/run")
+    spawned = macos.MacSpawned(mac, proc, run, [], set(), [(str(top / "store"), (st.st_dev, st.st_ino))])
+    await asyncio.sleep(0.1)
+    assert proc.returncode is None
+    (top / "store").rename(top / "aside")
+    (top / "store").mkdir()
+    assert "was moved or replaced" in await asyncio.wait_for(spawned.outcome(), 5)
+    await spawned.kill()
 
 
 # --- cleanup and paths
