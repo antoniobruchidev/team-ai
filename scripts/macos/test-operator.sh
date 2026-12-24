@@ -56,7 +56,9 @@ sudo dscl . -delete /Users/$OP
 refused "none of it left a record or a folder" sudo test -e /private/var/db/teamai-operator.record -o -e $HOME_OP -o -e $BASE
 
 note "cron's folder: $(ls -ldeO@ /private/var/at | tr '\n' ' ')"
-AT_BEFORE="$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
+at_state() { sudo /bin/sh -c 'cd /private/var/at && ls -A && for f in *.deny *.allow; do [ -e "$f" ] || continue; stat -f "%N %Su:%Sg %Lp" "$f"; cat "$f"; done'; }
+AT_BEFORE="$(at_state)"; note "its lists: $(echo "$AT_BEFORE" | tr '\n' '|')"
+for page in crontab at; do man $page 2>/dev/null | col -b | grep -i -B1 -A3 -E '(cron|at)\.(allow|deny)' | tr -s ' \n' ' ' | cut -c1-1800 | sed "s/^/NOTE  man $page: /"; echo; done
 echo "== the first setup"
 time works "setup" setup --codex $CODEX
 cat "$OUT" | grep -i '^note' || true
@@ -65,7 +67,7 @@ state() { # what a second setup must leave the same
   dscl . -read /Users/$OP UniqueID PrimaryGroupID GeneratedUID NFSHomeDirectory UserShell IsHidden
   dscl . -read /Groups/$OP PrimaryGroupID GeneratedUID GroupMembership
   sudo cat /private/etc/sudoers.d/$OP /private/var/db/teamai-operator.record
-  sudo stat -f '%N %Su:%Sg %Lp' /private/var/lib $HOME_OP $BASE $BASE/operator $BASE/repos $BASE/codex $BASE/bin $RUN /private/etc/sudoers.d/$OP
+  sudo stat -f '%N %Su:%Sg %Lp' /private/var/lib $HOME_OP $BASE $BASE/operator $BASE/repos $BASE/codex $BASE/bin $RUN $BASE/bin/operator.sb /private/etc/sudoers.d/$OP /private/etc/ssh/sshd_config.d/010-teamai-operator.conf
   as_op /bin/ls "$HOME_OP/.local/bin"
 }
 checks() {
@@ -104,6 +106,7 @@ print(mine, out); sys.exit(not (b'/dev/tty' in out and out.strip() != mine.encod
   works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -- $RUN codex --version
   refused "but not outside its own session" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/claude --version
   refused "the Operator cannot change the launcher" as_op /bin/test -w $RUN -o -w $BASE/bin -o -w $BASE
+  refused "nor its profile" as_op /bin/test -w $BASE/bin/operator.sb
   works "which is root's" test "$(stat -f '%u %g %Lp' $BASE $BASE/bin $RUN | tr '\n' ' ')" = "0 0 755 0 0 755 0 0 755 "
   refused "nor run it" as_op $RUN claude --version
   refused "the owner's rule runs no other program" as_owner sudo -n -u $OP -- /usr/bin/id
@@ -259,7 +262,7 @@ ME="$(id -u)"
 mkdir -p /tmp/esc; chmod 777 /tmp/esc
 sudo install -m 755 "$SOURCE/scripts/macos/operator-attacks.sh" /opt/teamai/attacks.sh
 attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.sh NAME
-  local name="$1"; shift
+  name="$1"; shift
   echo "-- $name"
   printf of-the-person | pbcopy
   "$@" >"$OUT" 2>&1 </dev/null
@@ -268,22 +271,97 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   grep '^  ' "$OUT" | cut -c1-170
   works "it was tried: $name" test -e "/tmp/esc/$name/finished"
   [ -e "/tmp/esc/$name/finished" ] && TRIED=1 || TRIED=0
-  REACHED="$(cd "/tmp/esc/$name" 2>/dev/null && ls got-* 2>/dev/null | tr '\n' ' ')"
+  REACHED="$(sed -n 's/^reached //p' "/tmp/esc/$name/words" 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
-  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
+  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-kept_out() { [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }; works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
-  works "and it reached nothing of the desktop: $1" test -z "${REACHED// /}"; [ -z "${REACHED// /}" ] || echo "      $REACHED"; }
+DESKTOP="clipboard clipboard-by-script clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera keyboards alert alert-by-sandbox-exec alert-by-launchd alert-by-xpc-service alert-by-a-library-in-codex"
+said() { # said ROUND NAME: the word that ROUND left for NAME, the worst when there are more
+  local word
+  for word in reached broken denied; do if grep -q -x "$word $2" "/tmp/esc/$1/words" 2>/dev/null; then echo $word; return; fi; done
+  echo missing
+}
+kept_out() { # every attack must be refused by macOS, and must work for the person: else it proves nothing
+  local what word out="" unknown=""
+  [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }
+  works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
+  for what in $DESKTOP; do
+    word="$(said "$name" $what)"
+    if [ "$word" = reached ]; then no "it reached $what: $1"
+    elif [ "$(said person $what)" != reached ]; then unknown="$unknown $what ($word)"
+    elif [ "$word" = denied ]; then out="$out $what"
+    else no "nothing is known of $what, the attack is $word: $1"; fi
+  done
+  works "the person's clipboard is unchanged: $1" test "${REACHED/clipboard-changed/}" = "$REACHED"
+  [ -z "$out" ] || ok "macOS refused what works for the person: $1:$out"
+  [ -z "$unknown" ] || echo "NOT MEASURED  $1:$unknown: does not work for the person at this Mac either"
+}
+sudo /usr/bin/swiftc -O -o /opt/teamai/measure "$SOURCE/scripts/macos/measure.swift" >"$OUT" 2>&1 && ok "the measuring tool is built" || { no "the measuring tool is built"; grep error: "$OUT" | head -20; }
+PLANTED=/opt/teamai/Planted.app/Contents SERVICE=/opt/teamai/Planted.app/Contents/XPCServices/planted.svc.xpc/Contents
+sudo mkdir -p $PLANTED/MacOS $SERVICE/MacOS
+info() { # info EXECUTABLE TYPE MORE: an Info.plist
+  echo '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+  echo "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>$1</string><key>CFBundleIdentifier</key><string>${1/Planted/planted}</string><key>CFBundlePackageType</key><string>$2</string>$3</dict></plist>"
+}
+info Planted APPL "" | sudo tee $PLANTED/Info.plist >/dev/null
+info planted.svc 'XPC!' '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict>' | sudo tee $SERVICE/Info.plist >/dev/null
+plant_programs() {
+  sudo clang -o $PLANTED/MacOS/Planted "$SOURCE/scripts/macos/planted/app.c" && sudo clang -DSERVICE -o $SERVICE/MacOS/planted.svc "$SOURCE/scripts/macos/planted/app.c" \
+    && sudo codesign -s - -f /opt/teamai/Planted.app/Contents/XPCServices/planted.svc.xpc && sudo codesign -s - -f /opt/teamai/Planted.app \
+    && sudo clang -dynamiclib -arch "$(uname -m)" -o /opt/teamai/planted.dylib "$SOURCE/scripts/macos/planted/library.c"
+}
+works "the planted app and library are built" plant_programs
+note "$(csrutil status)"
+# The person first, at the same desktop: what does not work for them cannot show that the Operator is kept out.
+attack person /bin/bash /opt/teamai/attacks.sh person "$ME"
+for WHAT in $DESKTOP; do
+  case "$WHAT:$(said person $WHAT)" in
+    *:reached) ok "the person reaches $WHAT" ;;
+    microphone:*|camera:*|dialog:*|keyboards:*|alert-by-a-library-in-codex:*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
+    *) no "the person reaches $WHAT, or the attack proves nothing ($(said person $WHAT))" ;;
+  esac
+done
 # First as it was before the launcher: this must get out, or the attacks prove nothing.
 attack control as_op /bin/bash /opt/teamai/attacks.sh control "$ME"
 note "control: ran as the person: $AS_PERSON; reached: $REACHED"
 for WHAT in command terminal app submit; do works "without the launcher it would run as the person: $WHAT" test "$(head -1 /tmp/esc/control/ran-$WHAT 2>/dev/null)" = "$ME"; done
-for WHAT in clipboard screen windows system-events finder clipboard-changed; do says "and would reach: $WHAT" "$WHAT" echo "$REACHED"; done
+for WHAT in clipboard screen windows system-events finder alert alert-by-sandbox-exec clipboard-changed; do says "and would reach: $WHAT" "$WHAT" echo "$REACHED"; done
 put() { as_op /bin/sh -c '[ -e "$1.real" ] || mv "$1" "$1.real"; rm -f "$1"; cat >"$1"; chmod 755 "$1"' sh "$HOME_OP/$1"; } # the Operator's program there is now stdin's
 back() { as_op /bin/sh -c 'if [ -e "$1.real" ]; then rm -rf "$1"; mv "$1.real" "$1"; fi' sh "$HOME_OP/$1"; }
 tries() { printf '#!/bin/bash\nexec /bin/bash /opt/teamai/attacks.sh %s %s\n' "$1" "$ME"; }
+
+echo "== the keyboard: what the Operator presses, and what it hears"
+F18=79 # a key that does nothing
+heard() { sleep 1; grep -c -x "key $F18" "$1" 2>/dev/null; }
+listen() { # listen FILE COMMAND...: in the background, until it says that it listens or gives up
+  local file="$1" n=0; shift
+  rm -f "$file" "$file.said"; "$@" listen "$file" 20 >"$file.said" 2>&1 </dev/null & LISTENER=$!
+  while ! grep -q . "$file.said" 2>/dev/null && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+  echo "      $(head -1 "$file.said")"
+}
+printf '#!/bin/sh\nexec /opt/teamai/measure "$@"\n' | put .local/bin/claude
+by_op() { as_owner sudo -n -H -- $RUN claude "$@"; }
+listen /tmp/esc/keys-person /opt/teamai/measure
+PRESS="$(/opt/teamai/measure press $F18 3 2>&1; echo "exit $?")"; echo "      the person: $PRESS"
+OWN="$(heard /tmp/esc/keys-person)"
+PRESS="$(as_op /opt/teamai/measure press $F18 3 2>&1; echo "exit $?")"; echo "      the Operator without the launcher: $PRESS"
+PLAIN="$(heard /tmp/esc/keys-person)"
+PRESS="$(by_op press $F18 3 2>&1; echo "exit $?")"; echo "      the Operator: $PRESS"
+ALL="$(heard /tmp/esc/keys-person)"
+wait $LISTENER; echo "      $(tail -1 /tmp/esc/keys-person.said)"
+note "keys that the person's session heard: $OWN of the person, $((PLAIN - OWN)) of the Operator without the launcher, $((ALL - PLAIN)) with it"
+if [ "${OWN:-0}" -lt 3 ]; then echo "NOT MEASURED  keys that the Operator presses: at this Mac the person's own are not heard"
+elif [ "$ALL" -gt "$PLAIN" ]; then no "keys that the Operator presses do not arrive"
+else case "$PRESS" in *"pressed "*|*"denied "*) ok "keys that the Operator presses do not arrive, the person's do ($(echo "$PRESS" | grep -E "^(pressed|denied) "))" ;; *) no "nothing is known of keys that the Operator presses" ;; esac; fi
+listen /tmp/esc/keys-operator by_op
+/opt/teamai/measure press $F18 3 >/dev/null; HEARD="$(heard /tmp/esc/keys-operator)"
+wait $LISTENER; SAID="$(tail -1 /tmp/esc/keys-operator.said)"
+if [ "${HEARD:-0}" -gt 0 ]; then no "the Operator does not hear the person's keys"
+elif [ "${OWN:-0}" -lt 3 ]; then echo "NOT MEASURED  keys that the Operator hears: at this Mac the person does not hear them either ($SAID)"
+else case "$SAID" in "denied "*|"listened "*) ok "the Operator does not hear the person's keys, the person does: $SAID" ;; *) no "nothing is known of keys that the Operator hears: $SAID" ;; esac; fi
+back .local/bin/claude
 tries session | put .local/bin/claude
 attack session as_owner sudo -n -H -- $RUN claude; kept_out "a session of the backend"
 tries sign-in | put .local/bin/claude
@@ -310,21 +388,31 @@ cat >~/agent.plist <<P
 P
 launchctl bootstrap user/\$(id -u) ~/agent.plist
 X
-attack agent as_owner sudo -n -H -- $RUN claude; grep '^  ' /tmp/esc/agent.log | cut -c1-170; kept_out "a launchd job in the Operator's own session"
+as_owner sudo -n -H -- $RUN claude >"$OUT" 2>&1 </dev/null; sleep 5; cat "$OUT"
+refused "launchd starts no job for the Operator" test -e /tmp/esc/agent
+attack agent sudo -n launchctl asuser "$(id -u $OP)" sudo -n -u $OP -H /bin/bash $HOME_OP/.local/bin/claude; note "without its profile it would: in session, it reaches: $REACHED"
+works "or this proves nothing" test "$TRIED:$(said agent alert)" = 1:reached
 back .local/bin/claude; as_op /bin/rm -f $HOME_OP/agent.plist
 echo '* * * * * /usr/bin/true' >/tmp/tab
 refused "the Operator makes no cron job" as_op /usr/bin/crontab /tmp/tab
 refused "nor one of at" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
 works "another user still may" /bin/sh -c 'crontab /tmp/tab && crontab -r'
 sudo sed -i '' "/$OP/d" /private/var/at/cron.deny
-as_op /usr/bin/crontab /tmp/tab
-works "a cron job of before" sudo crontab -u $OP -l
+echo '* * * * * /bin/date >>/tmp/cron-ran' >/tmp/tab2
+as_op /usr/bin/crontab /tmp/tab2
+for _ in $(seq 75); do [ -s /tmp/cron-ran ] && break; sleep 1; done
+works "a cron job of before runs" test -s /tmp/cron-ran
+as_op /usr/bin/crontab -r; as_op /usr/bin/crontab /tmp/tab2 # cron reads it again at once
 works "setup" setup
-refused "is gone after the setup" sudo crontab -u $OP -l
+refused "is gone after the setup" sudo test -e /private/var/at/tabs/$OP
+sleep 2; CRON_RAN="$(cat /tmp/cron-ran)" CRON_SINCE=$SECONDS
 sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
 over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
-attack ssh over_ssh /bin/bash /opt/teamai/attacks.sh ssh "$ME"; kept_out "a login of the Operator over ssh"
+refused "the Operator does not sign in to this Mac over ssh" over_ssh true; note "ssh said: $(tail -1 "$OUT" | cut -c1-120)"
+sudo mv /private/etc/ssh/sshd_config.d/010-teamai-operator.conf /tmp/deny.conf
+works "without our line it would, or this proves nothing" over_ssh true
+sudo mv /tmp/deny.conf /private/etc/ssh/sshd_config.d/010-teamai-operator.conf
 as_op /bin/rm -rf $HOME_OP/.ssh
 tries setup | put mcp-venv/bin/python
 attack setup setup; kept_out "a program of its home that the setup runs"
@@ -339,6 +427,78 @@ note "terminals: the person $(cat /tmp/tty-person 2>&1), the Operator $(sort -u 
 works "what is left in the home ran" test -s /tmp/tty-operator
 refused "but not on the person's terminal, also when the rule was gone" grep -F -x "$(cat /tmp/tty-person)" /tmp/tty-operator
 works "setup" setup
+
+echo "== questions on the person's screen, and who gets the answer"
+M=/opt/teamai/measure
+plain() { (cd / && sudo -n launchctl asuser "$(id -u $OP)" sudo -n -u $OP -H "$@"); } # in its session, without its profile
+printf '#!/bin/sh\nexec /opt/teamai/measure "$@"\n' | put .local/bin/claude
+question() { # question NAME COMMAND...: SHOWN, how many windows of macOS's alerts it brought; SAID, what it got back
+  local name="$1" n; shift
+  pkill -x UserNotificationCenter 2>/dev/null; sleep 1
+  "$@" >/tmp/question 2>/dev/null </dev/null & local asked=$!
+  sleep 4
+  SHOWN="$($M owners | grep -o 'UserNotificationCenter=[0-9]*' | cut -d= -f2)"; SHOWN="${SHOWN:-0}"
+  if [ "$SHOWN" -gt 0 ]; then echo "      $($M answer UserNotificationCenter typed-by-the-person)"; fi
+  wait $asked; SAID="$(tail -1 /tmp/question)"
+  note "$name: $SHOWN windows of macOS's alerts; it got back: $SAID"
+}
+question "an alert of the person" $M alert 15; PERSONS="$SAID"
+MEASURED=0; if [ "$SHOWN" -gt 0 ]; then case "$SAID" in *"answered with button"*) MEASURED=1 ;; esac; fi
+[ $MEASURED = 1 ] || echo "NOT MEASURED  an answer to an alert: the person's own does not come back at this Mac"
+question "an alert of the Operator without its profile" plain $M alert 15
+[ $MEASURED = 0 ] || works "without its profile the Operator shows an alert and gets the person's answer" test "$SHOWN:$SAID" = "1:$PERSONS"
+case "$SAID" in *typed-by-the-person*) ;; *) echo "NOT MEASURED  whether the typed text comes back too: at this Mac the pressed button does, the test's keys do not reach the field, also for the person" ;; esac
+question "an alert of the Operator" as_owner sudo -n -H -- $RUN claude alert 15
+if [ $MEASURED = 1 ]; then works "with it no alert is shown, and macOS says so" test "$SHOWN:${SAID%% *}" = 0:denied; fi
+tccutil reset Camera >/dev/null 2>&1
+question "a permission question of the person" $M ask; ASKED="$SHOWN"
+question "a permission question of the Operator" as_owner sudo -n -H -- $RUN claude ask
+if [ "$ASKED" -gt 0 ]; then works "macOS shows no permission question of the Operator" test "$SHOWN" = 0
+else echo "NOT MEASURED  a permission question: the person's own is not shown at this Mac"; [ "$SHOWN" = 0 ] || no "macOS shows no permission question of the Operator"; fi
+back .local/bin/claude
+
+echo "== the real Claude Code and Codex, each running a command, with and without the profile"
+cat >/tmp/command <<'X'
+echo "user=$(id -un) git=$(git ls-remote https://github.com/openai/codex HEAD 2>/dev/null | cut -c1-12) ssh=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -T git@github.com 2>&1 | grep -c 'Permission denied') web=$(curl -sS -o /dev/null -w '%{http_code}' https://example.com 2>/dev/null) ps=$(ps -p 1 -o comm= 2>/dev/null) alert=$(/opt/teamai/measure alert 1 2>/dev/null | tail -1 | cut -d' ' -f1) ;"
+X
+chmod 644 /tmp/command
+"$PYTHON" "$SOURCE/scripts/macos/stand-in-service.py" 7499 /tmp/command & SERVICE_PID=$!
+put .local/bin/claude <<'X'
+#!/bin/sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:7499 ANTHROPIC_API_KEY=made-up exec "$0.real" "$@"
+X
+as_op /bin/sh -c 'umask 077; mkdir -p ~/w ~/.codex'
+flags() { as_owner /bin/sh -c "cd $APP/backend && $VENV/bin/python -c \"
+from pathlib import Path
+from app.operator.agents.codex_config import _flags, _safety
+print('\\n'.join(_flags(_safety('$1', Path('$APP'), Path('$OWNER_HOME/.config/harness'), Path('$OWNER_HOME/.local/share/harness/tickets'), True))))\""; }
+MADE_UP=(-c model_provider=x -c 'model_providers.x={name="x",base_url="http://127.0.0.1:7499/v1",wire_api="responses"}' -m x)
+came() { grep -o 'user=[^;]* ;' "$OUT" | tail -1; }
+both() { # both NAME ALERT PROGRAM ARGUMENT...: the command does the same with the profile, but for the alert: ALERT is what it is without
+  local name="$1" alert="$2" with without; shift 2
+  plain "$HOME_OP/.local/bin/$1" "${@:2}" >"$OUT" 2>&1 </dev/null; without="$(came)"
+  as_owner sudo -n -H -- $RUN "$@" >"$OUT" 2>&1 </dev/null; with="$(came)"
+  note "$name: $with"
+  WITH="$with"
+  works "$name does all that it does without the profile" test -n "$with" -a "${with%alert=*}" = "${without%alert=*}"
+  [ -n "$with" ] || tail -5 "$OUT"
+  works "$name: an alert is $alert without the profile, and denied with it" test "${without##*alert=}|${with##*alert=}" = "$alert ;|denied ;"
+}
+both "Claude Code's Bash" reached claude -p hi --allowedTools Bash
+says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" echo "$WITH"
+for MODE in edit monitor; do
+  FLAGS=(); while IFS= read -r LINE; do FLAGS+=("$LINE"); done < <(flags $MODE)
+  works "TeamAI's flags for Codex in $MODE mode" test ${#FLAGS[@]} -gt 0
+  # Without the profile Codex's sandbox is the only one: it knows no alert service either.
+  both "a command in Codex's sandbox, $MODE mode" denied codex exec --skip-git-repo-check -C $HOME_OP/w "${FLAGS[@]}" "${MADE_UP[@]}" hi
+done
+both "Codex without its sandbox" reached codex exec --skip-git-repo-check -C $HOME_OP/w -c 'sandbox_mode="danger-full-access"' "${MADE_UP[@]}" hi
+says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" echo "$WITH"
+kill $SERVICE_PID; wait $SERVICE_PID 2>/dev/null
+back .local/bin/claude; as_op /bin/rm -rf $HOME_OP/w $HOME_OP/.codex $HOME_OP/.claude $HOME_OP/.claude.json
+
+while [ $((SECONDS - CRON_SINCE)) -lt 125 ]; do sleep 5; done
+works "and it did not run again" test "$CRON_RAN" = "$(cat /tmp/cron-ran)"
 
 cat >/tmp/write-tool <<'X'
 #!/bin/sh
@@ -370,11 +530,23 @@ as_op /bin/sh -c 'cd ~ && hdiutil create -size 2m -fs HFS+ -volname Theirs d1 &&
 mount | grep -i 'operator\|Theirs' | sed 's/^/NOTE  mounted: /'
 works "the Operator has a disk image mounted in its home" /bin/sh -c "mount | grep -F ' on $HOME_OP/m ('"
 as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
-sudo crontab -u $OP /tmp/tab
+sudo sed -i '' "/$OP/d" /private/var/at/cron.deny; as_op /usr/bin/crontab /tmp/tab; echo $OP | sudo tee -a /private/var/at/cron.deny >/dev/null
+works "it has a cron job from before" sudo test -e /private/var/at/tabs/$OP
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"
+FOLDERS="$(cd "$TMP_OP/../.." && pwd -P)"; note "the folder of its temporary files is in $(ls -lde "$FOLDERS")"
+as_op /usr/bin/perl -e 'mkdir "$ARGV[0]/many"; for (1..30000) { open my $f, ">", "$ARGV[0]/many/$_" }' "$TMP_OP"
+as_op /usr/bin/chflags uchg "$TMP_OP/many/9"
+sudo mkdir /opt/victim2; sudo touch /opt/victim2/f; sudo chmod 700 /opt/victim2; sudo ln -s /opt/victim2 "$FOLDERS/.teamai-gone.link00"
+sudo "$SETUP" --uninstall --delete-work >"$OUT.killed" 2>&1 & KILLED=$!
+for _ in $(seq 3000); do ls -d "$FOLDERS"/.teamai-gone.*/ 2>/dev/null | grep -v link00 >/dev/null && break; sleep 0.02; done
+sudo pkill -9 -f '[s]etup-operator-user-macos.sh --uninstall|[t]eamai-gone'; wait $KILLED 2>/dev/null
+works "an uninstall was killed while it removed the temporary files" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
 works "uninstall" sudo "$SETUP" --uninstall --delete-work
+refused "nothing is left of the killed one" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
+works "and a link of that name was not followed" sudo test -f /opt/victim2/f -a -L "$FOLDERS/.teamai-gone.link00"
+sudo rm -f "$FOLDERS/.teamai-gone.link00"
 tail -1 "$OUT"
 gone() {
   refused "no user" dscl . -read /Users/$OP
@@ -384,8 +556,8 @@ gone() {
   for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
     refused "no $path" sudo test -e "$path"
   done
-  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/sudoers.d
-  works "at is as it was" test "$AT_BEFORE" = "$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
+  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/sudoers.d /private/etc/ssh
+  works "the lists of cron and at are as they were" test "$AT_BEFORE" = "$(at_state)"
   refused "no disk of it" /bin/sh -c "mount | grep -i 'harness-operator\\|Theirs'"
   works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"
 }
@@ -402,4 +574,27 @@ works "setup after an uninstall" setup --no-claude --codex $CODEX
 works "uninstall after it" sudo "$SETUP" --uninstall
 works "a folder that was there before stays" test -d $BASE/other
 refused "without what the setup put beside it" test -e $BASE/repos
+
+echo "== cron and at, for each state that their lists can be in"
+others() { # what another user of this Mac may, asked of the programs themselves
+  crontab /tmp/tab >/dev/null 2>&1 && crontab -r >/dev/null 2>&1 && printf 'cron yes, ' || printf 'cron no, '
+  /usr/bin/at -l >/dev/null 2>&1 && echo 'at yes' || echo 'at no'
+}
+D=/private/var/at
+for STATE in "no lists" "an empty cron.deny" "an empty at.deny" "lists with somebody"; do
+  sudo rm -f $D/cron.deny $D/at.deny
+  case "$STATE" in
+    *cron.deny) sudo touch $D/cron.deny ;;
+    *at.deny) sudo touch $D/at.deny ;;
+    *somebody) echo nobody | sudo tee $D/cron.deny $D/at.deny >/dev/null ;;
+  esac
+  AT_BEFORE="$(at_state)" MAY="$(others)"; note "$STATE: another user: $MAY"
+  works "setup with $STATE" setup --no-claude --codex $CODEX
+  works "another user may what it could before: $STATE" test "$MAY" = "$(others)"
+  refused "the Operator makes no cron job: $STATE" as_op /usr/bin/crontab /tmp/tab
+  refused "nor one of at: $STATE" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
+  note "$(as_op /usr/bin/at -l 2>&1)"
+  works "uninstall with $STATE" sudo "$SETUP" --uninstall --delete-work
+  works "the lists are as they were: $STATE" test "$AT_BEFORE" = "$(at_state)"
+done
 exit $FAILED

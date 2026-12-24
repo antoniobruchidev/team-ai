@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,7 +107,8 @@ def _os_user_settings(**kw):
     return Settings(operator_os_user="harness-operator", operator_claude=Path("/x/claude"), **kw)
 
 
-def test_argv_with_and_without_session():
+def test_argv_with_and_without_session(monkeypatch):
+    monkeypatch.setattr(files, "_MAC", False)
     s = _os_user_settings()
     # Claude Code 2.1.310 drops a non-plugin server's channel notifications unless the
     # session names it as a development channel: `server:<name>`.
@@ -122,7 +125,8 @@ def test_settings_defaults():
     assert s.operator_dir is None  # Start refuses until setup 2b sets it
 
 
-def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
+def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "_MAC", False)
     s = Settings(tokens_dir=tmp_path, operator_os_user="harness-operator", operator_claude=Path("/x/claude"))
     assert files.argv(s, Path("m.json"), Path("s.json"), "p", None)[:7] == \
         ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
@@ -139,6 +143,72 @@ def test_on_a_mac_the_operator_is_started_by_the_launcher_of_its_own_session(mon
         ["sudo", "-n", "-H", "--preserve-env=A,B", "--", run, "codex"]
     with pytest.raises(RuntimeError, match="harness-operator"):  # the launcher knows no other
         files.start_as(s, "somebody", "codex", None)
+
+
+OWN = {"operator_claude": Path("/x/claude"), "operator_codex": Path("/x/codex"), "operator_opencode": Path("/x/opencode"),
+       "operator_sudo": ["sudo", "-n", "-u", "harness-operator"]}
+
+
+def _every_command(s):
+    """What starts a program of the Operator, for each agent, as the agents themselves build it."""
+    from app.operator.agents.codex import CodexAgent
+    from app.operator.agents.opencode import OpenCodeAgent
+
+    return {"claude": lambda: files.argv(s, Path("/m.json"), Path("/s.json"), "P", None),
+            "codex": lambda: CodexAgent(s)._command(s.operator_os_user, ["A"]),
+            "opencode": lambda: OpenCodeAgent(s, None, None)._command(s.operator_os_user, ["A"])}
+
+
+@pytest.mark.parametrize("name", ["claude", "codex", "opencode"])
+def test_on_a_mac_every_agent_goes_through_the_launcher(monkeypatch, name):
+    monkeypatch.setattr(files, "_MAC", True)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    argv = _every_command(Settings(operator_os_user="harness-operator"))[name]()
+    at = argv.index("--")
+    assert "-u" not in argv[:at] and argv[at + 1:at + 3] == [files.RUN_AS_OPERATOR, name]
+    assert files.sign_in(name) == f"sudo {files.RUN_AS_OPERATOR} {name}"
+
+
+@pytest.mark.parametrize("name", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("setting", OWN)
+def test_on_a_mac_a_setting_that_goes_around_the_launcher_is_refused_by_its_name(monkeypatch, name, setting):
+    monkeypatch.setattr(files, "_MAC", True)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    s = Settings(operator_os_user="harness-operator", **{setting: OWN[setting]})
+    with pytest.raises(RuntimeError, match=f"remove HARNESS_{setting.upper()} from"):
+        _every_command(s)[name]()
+
+
+def test_on_a_mac_all_such_settings_are_named_at_once(monkeypatch):
+    monkeypatch.setattr(files, "_MAC", True)
+    with pytest.raises(RuntimeError, match="HARNESS_OPERATOR_CLAUDE, HARNESS_OPERATOR_CODEX, HARNESS_OPERATOR_OPENCODE, HARNESS_OPERATOR_SUDO"):
+        files.require_launcher(Settings(**OWN))
+    files.require_launcher(Settings())
+    monkeypatch.setattr(files, "_MAC", False)
+    files.require_launcher(Settings(**OWN))
+
+
+def test_no_other_place_starts_a_program_as_the_operators_user():
+    """A new `sudo -u harness-operator` would go around the launcher on a Mac: only these are known. In files.py: the
+    sign-in and the start on Linux, and the signal, which starts nothing. The clone script refuses a Mac."""
+    repo = files.BACKEND.parent
+    as_it = re.compile(r"-i?u['\"]?,? *['\"]?(harness-operator|\$\{?OP_USER|\{?(files\.)?OPERATOR_USER|os_user|[\w.]*operator_os_user)")
+    found = {}
+    for path in [*(repo / "backend/app").rglob("*.py"), *(repo / "scripts").glob("*.sh")]:
+        name = str(path.relative_to(repo))
+        if name.startswith(("backend/app/installer/", "scripts/setup-operator-user")):  # with tests of their own
+            continue
+        if n := sum(bool(as_it.search(line)) for line in path.read_text().splitlines()):
+            found[name] = n
+    assert found == {"backend/app/operator/files.py": 3, "scripts/clone-operator-repo.sh": 1}
+
+
+def test_the_clone_script_refuses_a_mac(tmp_path):
+    (tmp_path / "uname").write_text("#!/bin/sh\necho Darwin\n")
+    (tmp_path / "uname").chmod(0o755)
+    r = subprocess.run(["bash", str(files.BACKEND.parent / "scripts/clone-operator-repo.sh"), "demo"], capture_output=True,
+                       text=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert r.returncode == 1 and "only for Linux" in r.stderr and "setup-operator-user-macos.sh" in r.stderr
 
 
 def test_elsewhere_it_is_started_as_its_user(monkeypatch):
@@ -199,10 +269,11 @@ def test_system_prompt_names_the_repos_folder():
     )
 
 
-def test_the_repos_folder_is_in_the_settings_file_never_a_flag(tmp_path):
+def test_the_repos_folder_is_in_the_settings_file_never_a_flag(tmp_path, monkeypatch):
     """--add-dir asks "Adding a new directory ... trust?" in every new conversation, and an unattended
     start waits there. A folder named in the settings file is part of the workspace without a question
     (checked against the real CLI as the Operators' user, 2026-12-03)."""
+    monkeypatch.setattr(files, "_MAC", False)
     repos = Path("/var/lib/harness/repos")
     s = _os_user_settings(operator_repos=repos)
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)

@@ -98,20 +98,34 @@ def sign_in(name: str) -> str:
     return f"sudo {RUN_AS_OPERATOR} {name}" if _MAC else f"sudo -iu {OPERATOR_USER} {OPERATOR_HOME}/.local/bin/{name}"
 
 
+def require_launcher(settings: Settings) -> None:
+    """On a Mac only root's launcher may start a program of the Operator: a program or a sudo command of the settings'
+    own would start it in the owner's desktop session, where what it opens runs as the owner."""
+    if not _MAC:
+        return
+    own = [name for name in ("operator_claude", "operator_codex", "operator_opencode") if getattr(settings, name) is not None]
+    if settings.operator_sudo != Settings.model_fields["operator_sudo"].default:
+        own.append("operator_sudo")
+    if own:
+        names = ", ".join(f"HARNESS_{name.upper()}" for name in own)
+        raise RuntimeError(f"On a Mac the Operator's programs start only through {RUN_AS_OPERATOR}, away from your "
+                           f"desktop: remove {names} from .env and restart TeamAI.")
+
+
 def start_as(settings: Settings, os_user: str | None, name: str, path: Path | None,
              preserve: list[str] | None = None) -> list[str]:
     """`name` as the operator's OS user, through the sudo rule; `path` when the settings name another copy than the
     one in that user's home. sudo resets the environment, so the variables it needs are named in `preserve`."""
+    require_launcher(settings)
     if not os_user:  # Start refuses first; never the owner's own copy
         raise RuntimeError(f"operator_os_user is not set: run {SETUP_SCRIPT}")
     sudo = [*settings.operator_sudo, *([f"--preserve-env={','.join(preserve)}"] if preserve else [])]
-    if path is None:
+    if path is None or _MAC:
         try:
             home = pwd.getpwnam(os_user).pw_dir
         except KeyError:
             raise RuntimeError(f"OS user {os_user} does not exist: run {SETUP_SCRIPT}") from None
-        if _MAC:
-            # Not `sudo -u`: that stays in the owner's desktop session, where what it opens runs as the owner.
+        if _MAC:  # never `sudo -u` (require_launcher says why)
             if os_user != OPERATOR_USER:
                 raise RuntimeError(f"on a Mac the Operator's OS user is {OPERATOR_USER}: run {SETUP_SCRIPT}")
             return [*sudo, "--", RUN_AS_OPERATOR, name]

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.operator import files
 from app.operator.service import NO_2B
 from conftest import OperatorClient
 from op_user import as_operator_user
@@ -810,6 +811,20 @@ def test_start_refuses_without_setup_2b(settings, update):
         assert _status(c)["state"] == "stopped"
         assert _last_session(c) is None  # nothing was launched or recorded
         assert not (settings.tokens_dir / "operators" / "flow").exists()  # no operator token issued
+
+
+def test_on_a_mac_start_refuses_a_setting_that_goes_around_the_launcher(settings, tmp_path, monkeypatch):
+    s = as_operator_user(settings, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
+    monkeypatch.setattr(files, "_MAC", True)
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        r = c.post("/api/workflows/flow/operator/start")
+        assert r.status_code == 409
+        assert "remove HARNESS_OPERATOR_CLAUDE, HARNESS_OPERATOR_SUDO from" in r.json()["detail"]
+        assert _status(c)["state"] == "stopped"
+        assert _last_session(c) is None  # nothing was launched or recorded
+        assert not (settings.tokens_dir / "operators" / "flow").exists()  # no operator token issued
+        assert not (s.operator_dir / "flow").exists()
 
 
 def test_start_with_a_missing_os_user_is_a_clear_409(settings, tmp_path):

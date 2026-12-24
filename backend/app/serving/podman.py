@@ -5,11 +5,14 @@ rule allows. Containers run as that user's rootless Podman, never as the owner o
 """
 import asyncio
 import re
+import sys
 from dataclasses import dataclass, field
 
 CONTAINERS_USER = "harness-containers"
 WRAPPER = "/usr/local/libexec/teamai-podman"
 SETUP_HINT = "run: sudo scripts/setup-operator-user.sh --podman"
+_MAC = sys.platform == "darwin"
+NOT_ON_A_MAC = "service nodes that run a container do not work on a Mac: they need Linux"
 # A volume name, never a host path: Podman reads a source starting with / or . as a bind mount.
 VOLUME_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
@@ -84,6 +87,8 @@ async def _podman_out(args: list[str]) -> tuple[int, str]:
 
 async def podman_problem() -> str | None:
     """None when the containers user's rootless Podman works and can limit memory and cpu, else why not."""
+    if _MAC:
+        return NOT_ON_A_MAC
     try:
         code, out = await _podman_out(["info", "--format", "{{.Host.Security.Rootless}}"])
         if code != 0 or out.strip() != "true":

@@ -169,6 +169,10 @@ def test_the_operator_gets_a_terminal_of_its_own_before_any_of_its_programs_runs
     steps = steps[steps.index('if [ "$UNINSTALL" -eq 1 ]; then uninstall; exit 0; fi'):]
     first = next(i for i, line in enumerate(steps) if line.startswith("as_operator ") or line.startswith("if as_operator "))
     assert any("pty_text | put_rule" in line for line in steps[:first])
+    assert 'profile_text | put_program "$PROFILE" 644' in steps[:first]
+    # The three that do not run under the profile are macOS's own programs, two of them setuid: a sandbox stops those.
+    assert re.findall(r"in_its_session (\S+)", "\n".join(code())) == [
+        "/usr/bin/sandbox-exec", "/usr/bin/getconf", "/usr/bin/crontab", "/usr/bin/at"]
 
 
 def test_the_operators_programs_are_never_started_from_the_persons_session():
@@ -191,7 +195,7 @@ def launcher(tmp_path: Path, *args: str, uid: str = "351", euid: str = "0") -> t
     """The launcher that the setup writes, with a launchctl that says it is in the session of `uid`."""
     made, log = tmp_path / "run-as-operator", tmp_path / "log"
     script = tmp_path / "write.sh"
-    script.write_text(f"OP_USER=harness-operator OP_HOME={HOME} OP_ID=351 GIT_DIR=/usr/bin RUN={made}\n"
+    script.write_text(f"OP_USER=harness-operator OP_HOME={HOME} OP_ID=351 GIT_DIR=/usr/bin RUN={made} PROFILE=/p/operator.sb\n"
                       + block("launcher_text() {", "\n}\n") + "\n}\nlauncher_text\n")
     text = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True).stdout
     fake = tmp_path / "bin"
@@ -220,7 +224,20 @@ def test_the_launcher_goes_into_the_operators_session_and_then_becomes_it(tmp_pa
     assert log[question[0]:question[1]][:6] == ["sudo", "-n", "-u", "harness-operator", "--", "/bin/sh"]
     del log[question[0]:question[1] + 1]
     assert log == ["launchctl", "asuser", "351", str(tmp_path / "run-as-operator"), "--inside", name, *odd, "-",
-                   "sudo", "-n", "-H", "-u", "harness-operator", "--", program, *odd, "-"]
+                   "sudo", "-n", "-H", "-u", "harness-operator", "--", "/usr/bin/sandbox-exec", "-f", "/p/operator.sb", program, *odd, "-"]
+
+
+def test_only_codex_leaves_the_operators_profile_and_only_into_its_own_sandbox():
+    script = 'CX_LIB=/private/var/lib/harness/codex\n' + block("profile_text() {", "\n}\n") + "\n}\nprofile_text"
+    lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert lines[:4] == ["(version 1)", "(allow default)", '(deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))',
+                         "(deny job-creation)"]
+    free = [line for line in lines if "no-sandbox" in line]
+    assert len(free) == 2 and all("(subpath" not in line and "regex" not in line for line in free)
+    assert free[0].endswith('(literal "/bin/ps") (literal "/usr/bin/top"))')
+    assert free[1].endswith('(require-all (literal "/usr/bin/sandbox-exec") (process-path "/private/var/lib/harness/codex/bin/codex")))')
+    # The last rule that fits decides.
+    assert lines.index('(deny process-exec* (literal "/usr/bin/sandbox-exec"))') < lines.index(free[1])
 
 
 @pytest.mark.parametrize("args", [[], ["sh"], ["/bin/sh"], ["../claude"], ["--inside"], ["--inside", "sh"], ["-u", "root"], ["claude "],
@@ -244,16 +261,16 @@ def test_the_launcher_is_only_for_root(tmp_path):
 
 # --- the helpers ---
 
-HELPERS = block("as_operator() {", "# --- the record")
+HELPERS = block("in_its_session() {", "# --- the record")
 
 
 def helper(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
     script = tmp_path / "helper.sh"
-    script.write_text(f'set -euo pipefail\n{HELPERS}\nlaunchctl() {{ shift 7; "$@"; }}\n{command}\n')
+    script.write_text(f'set -euo pipefail\n{HELPERS}\nlaunchctl() {{ shift 7; if [ "$1" = /usr/bin/sandbox-exec ]; then shift 3; fi; "$@"; }}\n{command}\n')
     start = tmp_path / "start"
     start.mkdir(exist_ok=True)
     return subprocess.run(["bash", str(script)], capture_output=True, text=True, cwd=start,
-                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "OP_ID": "351", "PYTHON": sys.executable})
+                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "OP_ID": "351", "PYTHON": sys.executable, "PROFILE": "/p"})
 
 
 def test_the_operators_programs_start_outside_the_persons_folder(tmp_path):
@@ -370,6 +387,58 @@ def test_a_folder_is_removed_without_following_what_is_in_it(tmp_path):
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
     assert list((tmp_path / "base").iterdir()) == [] and (outside / "keep").exists()
+
+
+STAT = "-f '%u %Lp'" if sys.platform == "darwin" else "-c '%u %a'"
+
+
+def leftovers(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
+    """`command` after the functions that remove; here root is who runs the test, and chflags is only noted."""
+    body = block("remove_folder() {", "\n}\n") + "\n}\n" + block("remove_leftovers() {", "\n}\n") + "\n}\n"
+    return subprocess.run(["bash", "-c", 'set -euo pipefail\nchflags() { echo "$*" >>"$SAID"; }\n'
+                           f'stat() {{ command stat {STAT} "$3" | sed "s/^$(id -u) /0 /"; }}\n' + body + command],
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "SAID": str(tmp_path / "said")})
+
+
+@pytest.mark.parametrize("at", ["mv", "rm"])
+def test_what_a_killed_uninstall_left_is_removed_by_the_next(tmp_path, at):
+    parent = tmp_path / "folders/ab"
+    (parent / "theirs").mkdir(parents=True)
+    (parent / "theirs/f").write_text("x")
+    parent.chmod(0o755)
+    r = leftovers(tmp_path, f"{at}() {{ kill -9 $$; }}\nremove_folder {parent}/theirs")
+    assert r.returncode == -9 and len(list(parent.glob(".teamai-gone.*"))) == 1
+    r = leftovers(tmp_path, f"remove_leftovers {parent}")
+    assert r.returncode == 0, r.stderr
+    assert not list(parent.glob(".teamai-gone.*"))
+    assert "-R nouchg,nouappnd" in (tmp_path / "said").read_text().splitlines()[-1]  # else a locked file stops rm
+
+
+def test_only_what_the_script_itself_left_is_removed(tmp_path):
+    parent, victim = tmp_path / "ab", tmp_path / "victim"
+    for folder in (parent / ".teamai-gone.open00", parent / ".teamai-gone.longername", parent / "other", victim):
+        folder.mkdir(parents=True)
+        (folder / "f").write_text("x")
+    for closed in (parent / ".teamai-gone.longername", parent / "other", victim):
+        closed.chmod(0o700)
+    (parent / ".teamai-gone.link00").symlink_to(victim)
+    (parent / ".teamai-gone.file00").write_text("x")
+    parent.chmod(0o755)
+    before = sorted(p.name for p in parent.iterdir())
+    assert leftovers(tmp_path, f"remove_leftovers {parent}; remove_leftovers {tmp_path}/none").returncode == 0
+    assert sorted(p.name for p in parent.iterdir()) == before and (victim / "f").exists()
+    assert (parent / ".teamai-gone.open00/f").exists()
+    (parent / ".teamai-gone.abcdef").mkdir(mode=0o700)
+    parent.chmod(0o777)  # others could put something else in its place
+    assert leftovers(tmp_path, f"remove_leftovers {parent}").returncode == 0
+    assert (parent / ".teamai-gone.abcdef").exists()
+
+
+def test_an_uninstall_looks_for_leftovers_where_it_removes_folders():
+    text = block("uninstall() {", "\n}\n")
+    line = next(line for line in text.splitlines() if "remove_leftovers" in line)
+    assert all(where in line for where in ('"$BASE"', '"$LIB"', "/private/var/folders/*"))
+    assert text.index("remove_leftovers") < text.index('rm -f "$RECORD"')
 
 
 @pytest.mark.parametrize("there", ["nothing", "a dead link", "a keychain"])
@@ -532,30 +601,76 @@ def test_an_uninstall_unmounts_before_it_removes():
 # --- the ways to start a program of the Operator that do not pass the launcher ---
 
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
-    names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny OP_USER=harness-operator"
-    body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
-    return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
+    names = f"CRON_TABS={tmp_path}/tabs CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny SSHD_DENY={tmp_path}/ssh/ours.conf OP_USER=harness-operator"
+    body = block("remove_table() {", "\n}\n") + "\n}\n" + block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
+    return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\nsleep() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("cron, at", [(None, ""), (None, None), ("someone", "someone\nharness-operator\n"), ("someone\n", "x\n")])
+@pytest.mark.parametrize("at", [None, "", "someone\n", "someone\nharness-operator\n"])
+@pytest.mark.parametrize("cron", [None, "", "someone", "someone\n"])
 def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, at):
     """A job of cron is in no session of ours: from there it could take pictures of the screen."""
-    for name, text in (("cron.deny", cron), ("at.deny", at)):
+    before = {"cron.deny": cron, "at.deny": at}
+    for name, text in before.items():
         if text is not None:
             (tmp_path / name).write_text(text)
+    (tmp_path / "ssh").mkdir()
     for _ in range(2):
         r = other_starts(tmp_path, "close_other_starts")
+        assert (tmp_path / "ssh" / "ours.conf").read_text().splitlines()[-1] == "DenyUsers harness-operator"
         assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
-        for name, text in (("cron.deny", cron), ("at.deny", at)):
+        for name, text in before.items():
+            if text is None:  # only root may use it then: a list of ours would open it to all
+                assert not (tmp_path / name).exists()
+                continue
             lines = (tmp_path / name).read_text().splitlines()
             assert lines.count("harness-operator") == 1
             assert [x for x in lines if x != "harness-operator"] == [x for x in (text or "").splitlines() if x != "harness-operator"]
     assert other_starts(tmp_path, "open_other_starts").returncode == 0
-    left = (tmp_path / "cron.deny").read_text().splitlines() if (tmp_path / "cron.deny").exists() else []
-    assert left == (cron or "").splitlines()
-    # Without at.deny only root may use `at`: an empty one, which macOS comes with, stays.
-    assert (tmp_path / "at.deny").exists() and "harness-operator" not in (tmp_path / "at.deny").read_text()
+    for name, text in before.items():  # as it was: not there, empty, or with the others
+        assert (tmp_path / name).exists() == (text is not None), name
+        if text is not None:
+            assert (tmp_path / name).read_text().splitlines() == [x for x in text.splitlines() if x != "harness-operator"]
+
+
+def test_a_list_that_does_not_name_it_is_not_touched_at_uninstall(tmp_path):
+    (tmp_path / "cron.deny").write_text("someone\n\n")
+    assert other_starts(tmp_path, "open_other_starts").returncode == 0
+    assert (tmp_path / "cron.deny").read_text() == "someone\n\n"
+
+
+def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
+    text = SCRIPT.read_text()
+    after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
+    assert "/usr/bin/crontab /dev/null" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
+    assert "sshd_config" in after
+
+
+def test_a_leftover_that_another_removes_meanwhile_is_no_error(tmp_path):
+    gone = tmp_path / ".teamai-gone.abcdef"
+    gone.mkdir(mode=0o700)
+    script = ('set -euo pipefail\nfail() { echo "$*" >&2; exit 9; }\nstat() { case "$3" in *gone*) echo 0 700 ;; *) echo 0 755 ;; esac; }\n'
+              f'chflags() {{ rmdir "{gone}"; echo "No such file" >&2; return 1; }}\n'
+              + block("remove_leftovers() {", "\n}\n") + f'\n}}\nremove_leftovers "{tmp_path}"\n')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0 and not gone.exists(), r.stderr
+
+
+def test_a_table_of_cron_goes_while_crontab_still_takes_it():
+    """crontab -u refuses a user who is on the list, also to root: the table would stay, and run."""
+    text = block("close_other_starts() {", "\n}\n")
+    assert text.index('crontab -u "$OP_USER" -r') < text.index('echo "$OP_USER" >>"$list"') < text.index("remove_table")
+    text = block("uninstall() {", "\n}\n")
+    assert text.index("stop_operator") < text.index("remove_table # one") < text.index("dscl . -delete") < text.index('rm -f "$SSHD_DENY"')
+
+
+def test_a_table_that_came_back_before_the_list_is_removed(tmp_path):
+    (tmp_path / "tabs").mkdir()
+    (tmp_path / "tabs" / "harness-operator").write_text("* * * * * x\n")
+    (tmp_path / "ssh").mkdir()
+    assert other_starts(tmp_path, "close_other_starts").returncode == 0
+    assert not (tmp_path / "tabs" / "harness-operator").exists()
 
 
 def test_a_list_that_is_a_link_is_not_written(tmp_path):

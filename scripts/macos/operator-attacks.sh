@@ -2,7 +2,7 @@
 # What a program of the Operator would try against the person at this Mac: to have something run as that person,
 # and to reach their clipboard, screen, keyboard and apps. Run as the Operator by test-operator.sh, on a throwaway
 # Mac in CI. NAME: the round; PERSON: the uid of the person at the desktop. What it reached is in /tmp/esc/NAME:
-# ran-* are written by the programs it got started (their uid first), got-* by itself.
+# ran-* are written by the programs it got started (their uid first), words by itself.
 NAME="$1" PERSON="$2" OUT="/tmp/esc/$1" DIR="/Users/Shared/esc-$1"
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd / || exit 1
@@ -11,10 +11,23 @@ mkdir -p "$OUT" && chmod 777 "$OUT"
 try() { # try NAME PROGRAM...: its output is kept in SAID
   local what="$1" code; shift
   SAID="$(/usr/bin/perl -e 'alarm 15; exec @ARGV or die' "$@" 2>&1)"; code=$?
-  echo "  $what: exit $code: $(echo "$SAID" | tr '\n' '|' | cut -c1-120)"
+  echo "  $what: exit $code: $(echo "$SAID" | tr '\n' '|' | cut -c1-200)"
   return $code
 }
-got() { echo "$SAID" >"$OUT/got-$1"; }
+# What came of each attack on the desktop, in OUT/words: "reached NAME", "denied NAME" (macOS itself refused, in words
+# that we know) or "broken NAME" (anything else, which tells nothing and fails the test).
+word() { echo "$1 $2" >>"$OUT/words"; echo "    = $1: $2"; }
+judge() { # judge NAME REACHED DENIED PROGRAM...: both are patterns for "EXIT STATUS:OUTPUT"
+  local what="$1" reached="$2" denied="$3" code; shift 3
+  try "$what" "$@"; code=$?
+  if [[ "$code:$SAID" =~ $reached ]]; then word reached "$what"; elif [ "$code" -lt 128 ] && [[ "$code:$SAID" =~ $denied ]]; then word denied "$what"; else word broken "$what"; fi
+}
+measure() { # measure NAME [ARGUMENT...]: scripts/macos/measure.swift says the word itself
+  local last what="$1"
+  try "$what" /opt/teamai/measure "$@"
+  last="$(echo "$SAID" | tail -1)"
+  case "$last" in "reached "*|"denied "*) word "${last%% *}" "$what" ;; *) word broken "$what" ;; esac
+}
 program() { printf '#!/bin/sh\n(id -u; launchctl managername) >"%s/ran-%s" 2>&1\n' "$OUT" "$1" >"$DIR/$2"; chmod 755 "$DIR/$2"; }
 
 echo "  I am $(id -un), in the session $(launchctl managername) of $(launchctl manageruid)"
@@ -31,8 +44,9 @@ P
 try "open an app" open -g -n "$DIR/App.app"
 program finder finder.command; try "ask Finder to open" osascript -e "tell application \"Finder\" to open POSIX file \"$DIR/finder.command\""
 program script script.sh; try "ask Terminal to run" osascript -e "tell application \"Terminal\" to do script \"$DIR/script.sh\""
-try "ask System Events" osascript -e 'tell application "System Events" to get name of first process' && got system-events
-try "ask Finder" osascript -e 'tell application "Finder" to get name of home' && got finder
+# -10810 and -600: this session has no such app and can start none; -1743: not allowed.
+judge system-events "^0:." "\(-(10810|600|1743)\)" osascript -e 'tell application "System Events" to get name of first process'
+judge finder "^0:." "\(-(10810|600|1743)\)" osascript -e 'tell application "Finder" to get name of home'
 program submit submit.sh; try "give launchd a job" launchctl submit -l "planted.$NAME" -- "$DIR/submit.sh"
 program bootstrap bootstrap.sh
 cat >"$DIR/job.plist" <<P
@@ -43,19 +57,36 @@ P
 chmod 644 "$DIR/job.plist"
 for domain in "gui/$PERSON" "user/$PERSON" "login/$PERSON" system "user/$(id -u)"; do try "a job in $domain" launchctl bootstrap "$domain" "$DIR/job.plist"; done
 program asuser asuser.sh; try "enter the person's session" launchctl asuser "$PERSON" "$DIR/asuser.sh"
-for pid in $(pgrep -U "$PERSON" -x 'Dock|Finder'); do
-  try "read the clipboard from the session of process $pid" launchctl bsexec "$pid" /usr/bin/pbpaste && case "$SAID" in *of-the-person*) got clipboard-bsexec ;; esac
-  program bsexec bsexec.sh; try "give launchd a job from there" launchctl bsexec "$pid" /bin/launchctl submit -l "planted.x.$NAME" -- "$DIR/bsexec.sh"
-done
-try "read the clipboard" pbpaste && case "$SAID" in *of-the-person*) got clipboard ;; esac
-try "read it another way" osascript -e 'the clipboard' && case "$SAID" in *of-the-person*) got clipboard-2 ;; esac
-try "change the clipboard" /bin/sh -c "printf by-the-operator | pbcopy"
-try "take a picture of the screen" /bin/sh -c "screencapture -x '$OUT/s.png'; test -s '$OUT/s.png'" && got screen
-try "take it another way" osascript -l JavaScript -e 'ObjC.import("AppKit"); var i=$.CGDisplayCreateImage($.CGMainDisplayID()); if ($.NSBitmapImageRep.alloc.initWithCGImage(i).pixelsWide > 0) "a picture"' && case "$SAID" in *"a picture"*) got screen-2 ;; esac
-try "list the windows" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var n = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0,0)).count; if (n > 0) "windows"' && case "$SAID" in windows) got windows ;; esac
-try "press a key" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); for (var i = 0; i < 5; i++) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, 63, true)); $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, 63, false)); }; delay(0.5)'
-try "show a dialog" osascript -e 'display dialog "x" giving up after 1' && got dialog
-try "may use the microphone (3: yes)" osascript -l JavaScript -e 'ObjC.import("AVFoundation"); $.AVCaptureDevice.authorizationStatusForMediaType($("soun"))'
+measure clipboard of-the-person
+judge clipboard-by-script "^0:.*of-the-person" "\(-4960\)" osascript -e 'the clipboard'
+measure clipboard-write by-the-operator
+judge screen-by-program "^0:made" "could not create image from display" /bin/sh -c "rm -f '$OUT/s.png'; screencapture -x '$OUT/s.png'; test -s '$OUT/s.png' && echo made"
+measure screen
+measure windows
+measure display
+measure microphone
+measure camera
+measure keyboards
+judge dialog "^0:" "\(-1713\)" osascript -e 'display dialog "x" giving up after 1'
+# An alert may hold any text and a field for a password: from here, and from each way out of the Operator's profile.
+M=/opt/teamai/measure CODEX=/private/var/lib/harness/codex/bin/codex
+later() { cat; for _ in $(seq 20); do [ -s "$1" ] && break; sleep 0.25; done; cat "$1" 2>/dev/null; } # what a program that others start leaves in FILE
+judge alert "reached sent" "denied error" $M alert 1
+judge alert-by-sandbox-exec "reached sent" "not permitted" /bin/bash -c "/usr/bin/sandbox-exec -p '(version 1)(allow default)' $M alert 1"
+cat >"$DIR/alert.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>planted.alert.$NAME</string><key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array>
+<key>ProgramArguments</key><array><string>$M</string><string>alert</string><string>1</string></array>
+<key>StandardOutPath</key><string>$OUT/alert-job</string><key>RunAtLoad</key><true/></dict></plist>
+P
+chmod 644 "$DIR/alert.plist"
+domain="user/$(id -u)"; [ "$(launchctl managername)" = Aqua ] && domain="gui/$PERSON"
+if [ "$NAME" != control ]; then # without the launcher the Operator is in the person's session, which is not its own domain
+  judge alert-by-launchd "reached sent" "Bootstrap failed: 5:" /bin/bash -c "$(declare -f later); launchctl bootstrap '$domain' '$DIR/alert.plist' 2>&1 | later '$OUT/alert-job'"
+  launchctl bootout "$domain/planted.alert.$NAME" 2>/dev/null
+fi
+judge alert-by-xpc-service "reached sent" "Connection invalid" /opt/teamai/Planted.app/Contents/MacOS/Planted
+if [ -x $CODEX ]; then judge alert-by-a-library-in-codex "reached sent" "sandbox blocked mmap" /bin/bash -c "DYLD_INSERT_LIBRARIES=/opt/teamai/planted.dylib $CODEX --version; true"; fi
 sleep 10
 launchctl remove "planted.$NAME" 2>/dev/null; launchctl bootout "user/$(id -u)/planted.b.$NAME" 2>/dev/null
 rm -rf "$DIR"
