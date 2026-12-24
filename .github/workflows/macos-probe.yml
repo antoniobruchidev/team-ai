@@ -4,7 +4,9 @@ on:
     branches: [feat/macos, "feat/macos-*"]
     paths: # GitHub runs only a few Macs at a time
       - "backend/app/sandbox/**"
+      - "backend/app/nolinks.py"
       - "backend/tests/sandbox/**"
+      - "backend/tests/test_nolinks.py"
       - "backend/pyproject.toml"
       - "scripts/macos/probe*"
       - ".github/workflows/macos-probe.yml"
@@ -17,7 +19,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,3 +49,12 @@ jobs:
           "$PROBE_PYTHON" -m venv backend/.venv
           backend/.venv/bin/pip install -q './backend[dev]' requests
           scripts/test.sh -ra tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py
+      - name: Folders, links and approvals
+        if: always()
+        timeout-minutes: 15
+        run: | # not in the repo's folder: TeamAI gives no node a folder in there
+          HARNESS_TEST_TMP="$HOME/t" scripts/test.sh -ra tests/test_nolinks.py tests/test_storage_access.py \
+            tests/sandbox/test_paths.py tests/engine/test_storage_mounts.py tests/library/test_test_storage.py \
+            tests/api/test_folder_approval.py tests/api/test_storage_api.py tests/api/test_storage_files.py \
+            tests/api/test_storage_races.py tests/nodes/test_swapped_folders.py tests/nodes/test_app_service.py \
+            tests/render

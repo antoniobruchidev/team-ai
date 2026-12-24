@@ -13,7 +13,7 @@
 # Questions use the terminal, because the pipe takes standard input.
 set -euo pipefail
 
-VERSION="0.3.3"
+VERSION="0.4.0"
 SOURCE="https://github.com/antoniobruchidev/team-ai"
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2 dbus-user-session)
