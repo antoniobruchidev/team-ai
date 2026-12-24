@@ -451,7 +451,7 @@ def _look(sys: System, agent: str, argv: list[str], *, private: bool = False) ->
            f"These commands only read, as the Operator's user, {USER}, not as root:")
     sys.approve("The installer has to check whether the Operator's Claude or Codex is installed, signed in and safely "
                 f"sandboxed. {how}", LOOK_UPS)
-    return sys.run_approved(_look_up(agent, argv), cwd=_ANYWHERE, private=private)
+    return sys.run_approved(_look_up(agent, argv), timeout=60, cwd=_ANYWHERE, private=private)
 
 
 def _is_missing(sys: System, agent: str) -> bool:

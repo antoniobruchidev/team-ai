@@ -28,7 +28,7 @@ The installer does not touch a TeamAI that was set up another way. If it finds o
 Run the same command in the Terminal app, logged in at the Mac's own screen, with an administrator account. What differs from Linux:
 
 - **git.** A new Mac has none. The installer opens Apple's own window that installs the "command line tools", waits until they are there, and goes on by itself. The download can take from a few minutes to an hour. If you closed that window, press Enter in the Terminal to open it again. If you have a working git from Homebrew, that is enough.
-- **Disk space.** Besides the 2 GB for TeamAI, Apple's tools take about 3 GB if they are missing, and Codex about 420 MB.
+- **Disk space.** Besides the 2 GB for TeamAI, Apple's tools take about 2 GB if they are missing, and Codex about 420 MB.
 - **Your password.** `sudo` asks for the password that you log in to this Mac with. Nothing shows while you type it. It can ask again after some minutes.
 - **Python.** TeamAI brings its own, into `/opt/teamai/python`. A Python that you have is not used or changed. You do not need Homebrew.
 - **When it runs.** TeamAI starts when you log in to the Mac, not before, and rests while the Mac sleeps. After a restart, log in once. macOS may tell you that a program can run in the background: that is TeamAI. If you switch it off in System Settings (General, Login Items & Extensions), it does not start any more.

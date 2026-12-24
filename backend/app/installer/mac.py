@@ -321,6 +321,14 @@ def has_record(kind: str, name: str) -> bool:
                           timeout=60).returncode == 0
 
 
+def programs_of(sys: System, user: str) -> list[str]:
+    """What runs as that user, without macOS's own helpers. launchd starts those again at once for as long as the user
+    has a session, which ends with the user. They touch none of its files that TeamAI keeps."""
+    shown = sys.run([program("ps"), "-U", user, "-o", "comm="])  # an error when there is none
+    return [line for line in map(str.strip, shown.out.splitlines())
+            if line and not line.startswith(("/System/", "/usr/libexec/", "/usr/sbin/"))]
+
+
 def group_number(name: str) -> int:
     shown = subprocess.run(["/usr/bin/dscl", ".", "-read", f"/Groups/{name}", "PrimaryGroupID"], capture_output=True,
                            text=True, timeout=60)

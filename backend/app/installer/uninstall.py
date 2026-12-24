@@ -796,8 +796,11 @@ def _change_folders(sys: System, plan: _Plan) -> None:
 def _end_processes(sys: System, plan: _Plan) -> None:
     if "timers" in plan.commands:
         sys.run_approved(plan.commands["timers"], cwd=_ANYWHERE)  # without any it is an error, which is fine
-    end = time.monotonic() + WAIT_S
+    end = None
     while (done := sys.run_approved(plan.commands["stop"], cwd=_ANYWHERE)).code == 0:  # it found some
+        if mac.HERE and not mac.programs_of(sys, USER):
+            return
+        end = end or time.monotonic() + WAIT_S  # not before: the person may have typed a password first
         if time.monotonic() >= end:
             raise StepFailed(f"Programs of the user {USER} do not end. To see them, run: ps -u {USER}")
         time.sleep(POLL_S)

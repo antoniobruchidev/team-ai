@@ -593,7 +593,7 @@ def homebrews_git() -> None:
     apples, brew = f"{TOOLS}/usr/bin", "/opt/homebrew/bin"
     (WORK / "git").write_text("#!/bin/sh\necho You have not agreed to the Xcode license agreements >&2\nexit 69\n")
     out(f"sudo cp -p {apples}/git {apples}/git-real; sudo install -m 755 {WORK}/git {apples}/git; sudo mkdir -p {brew}; "
-        f"sudo ln -s {apples}/git-real {brew}/git; sudo ln -s {apples}/git-upload-pack {brew}/")
+        f"sudo ln -s {apples}/git-real {brew}/git; sudo ln -s {apples}/git-real {brew}/git-upload-pack")
     refuses = run("/usr/bin/git --version")
     check("Apple's git refuses", refuses.returncode == 69, refuses)
     site_has(NEWER)
@@ -620,11 +620,12 @@ def with_a_password() -> None:
     try:
         if not check("sudo now needs a password", run("sudo -n true").returncode != 0):
             return
+        asks = lambda one: one.text.lower().endswith("password:")  # noqa: E731
         password = lambda: Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=80)  # noqa: E731
         site_has(OLD)
         done = terminal("p1-install", COMMAND, [password(), *PLAIN])
         check("an install with a password ends well", done.code == 0 and wait(answers), done.text)
-        first = next((one.text for one in done.asked if one.reply == SECRET), "")
+        first = next((one.text for one in done.asked if asks(one)), "")
         explained = "the one you log in to this Mac with. Nothing shows while you type"
         check("before the first question for it, it says which password and that nothing shows", explained in " ".join(first.split()), first)
         make_claude()
@@ -639,9 +640,9 @@ def with_a_password() -> None:
         done = terminal("p3-upgrade", COMMAND, [password(), *UPGRADE])
         check("an upgrade with a password ends well", done.code == 0 and "was upgraded from 0.4.0 to 0.4.1" in done.text and wait(answers),
               done.text)
-        asked = [sum(one.reply == SECRET for one in done.asked)]
+        asked = [sum(map(asks, done.asked))]
         done = terminal("p4-uninstall", "teamai uninstall", [password(), *KEEP])
-        asked.append(sum(one.reply == SECRET for one in done.asked))
+        asked.append(sum(map(asks, done.asked)))
         check("an uninstall with a password ends well", done.code == 0 and "Your data is still here" in done.text, done.text)
         note(f"how often the upgrade and the uninstall asked for the password: {asked}")
         tars = sorted((DATA / "operator-archive").glob("*.tar"))

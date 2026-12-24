@@ -18,7 +18,7 @@ SOURCE="https://github.com/antoniobruchidev/team-ai"
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2 dbus-user-session)
 NEEDED_GB=2
-TOOLS_GB=3 # Apple's command line tools
+TOOLS_GB=2 # Apple's command line tools
 
 # For a Mac, which has no Python that TeamAI could use: the self-contained one that uv uses too.
 PYTHON_VERSION="3.13.18"

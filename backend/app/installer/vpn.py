@@ -362,7 +362,7 @@ def _read(sys: System, argv: list[str]) -> tuple[dict | None, str]:
     if shown.code and "denied" in f"{shown.err}{shown.out}".lower():
         look_ups = [["sudo", "-n", *_cli(), *words] for words in (_STATUS, _SERVE_STATUS)] if mac.HERE else LOOK_UPS
         sys.approve("Your account may not ask Tailscale how it is set up. These commands only read, as root:", look_ups)
-        shown = sys.run_approved(["sudo", "-n", *_cli(), *argv], private=True)
+        shown = sys.run_approved(["sudo", "-n", *_cli(), *argv], private=True, timeout=60)
     return _parse(shown)
 
 
