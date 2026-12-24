@@ -13,6 +13,9 @@ on:
       - "scripts/setup-operator-user-macos.sh"
       - "scripts/macos/*operator*"
       - ".github/workflows/macos-operator.yml"
+concurrency: # a newer push ends the runs of the one before
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

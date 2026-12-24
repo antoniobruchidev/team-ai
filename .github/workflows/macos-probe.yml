@@ -19,6 +19,9 @@ on:
       - "backend/pyproject.toml"
       - "scripts/macos/probe*"
       - ".github/workflows/macos-probe.yml"
+concurrency: # a newer push ends the runs of the one before
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -28,7 +31,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,8 +63,10 @@ jobs:
           scripts/test.sh -ra tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py
       - name: Folders, links and approvals
         if: always()
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: | # not in the repo's folder: TeamAI gives no node a folder in there
+          command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg # the previews of videos
+          ffmpeg -version | head -1
           HARNESS_TEST_TMP="$HOME/t" scripts/test.sh -ra tests/test_nolinks.py tests/test_storage_access.py \
             tests/sandbox/test_paths.py tests/engine/test_storage_mounts.py tests/library/test_test_storage.py \
             tests/api/test_folder_approval.py tests/api/test_storage_api.py tests/api/test_storage_files.py \

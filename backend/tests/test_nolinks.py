@@ -1,5 +1,6 @@
 """Opening files with no link on the way."""
 import errno
+import gc
 import os
 import stat
 import sys
@@ -170,6 +171,7 @@ def _deep(root, depth, leaves=0):
 def test_a_deep_tree_is_walked_whole_with_few_folders_open(tmp_path):
     root = tmp_path.resolve() / "deep"
     _deep(root, 300)
+    gc.collect()  # what earlier tests left open closes now, not while this one counts
     before, most, seen = len(os.listdir("/dev/fd")), 0, []
     for path, _ in Folder(root).walk():
         seen.append(path)
