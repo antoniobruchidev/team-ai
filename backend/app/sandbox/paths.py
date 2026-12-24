@@ -22,31 +22,6 @@ MAC_HOME_DIRS = ["Library", "Applications"]  # keychains, app data, programs tha
 F_GETPATH = 50
 
 
-def canonical(path: Path | str) -> Path:
-    """The real path. A Mac's disk takes ~/library for ~/Library and shows the home folder a second time under
-    /System/Volumes/Data, so there the system is asked for the path's one true spelling."""
-    real = os.path.realpath(path)
-    if sys.platform != "darwin":
-        return Path(real)
-    import fcntl
-
-    at, rest = real, []
-    while True:
-        try:
-            fd = os.open(at, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        except OSError:  # not there yet, or not to be opened: its folder's spelling, and the name as given
-            if at == "/":
-                return Path(real)
-            at, name = os.path.split(at)
-            rest.append(name)
-            continue
-        try:
-            true = fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
-        finally:
-            os.close(fd)
-        return Path(os.fsdecode(true), *reversed(rest))
-
-
 def unlinked(path: Path | str) -> Path:
     """On a Mac: the true spelling of a path that leads through no link, as the system finds it in one step, so
     nobody can put a link in between. OSError (ELOOP) when there is one."""

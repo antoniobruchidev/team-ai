@@ -159,7 +159,7 @@ def package_folder_refusal(real: str, settings: Settings) -> str | None:
         for name in {folder, os.path.realpath(folder)}:
             if _within(real, name) or _within(name, real):
                 return "a system folder"
-    own = [os.path.realpath(p) for p in (settings.data_dir, settings.tokens_dir)]
+    own = [str(real_path(p)) for p in (settings.data_dir, settings.tokens_dir)]
     if any(_within(real, o) or _within(o, real) for o in own):
         return "it holds this package's secrets"
     for home in _homes():
@@ -177,9 +177,9 @@ def _package_folder_mount(w: StorageWire, folders: dict[str, str], settings: Set
         raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
     try:
         real = str(real_path(path))  # resolved once: this is the string judged and the one mounted
+        why = package_folder_refusal(real, settings)
     except PathChanged as exc:
         raise NodeError(f"storage {w.port}: {exc}") from None
-    why = package_folder_refusal(real, settings)
     if why:
         raise NodeError(f"storage {w.port}: folder {w.folder} may not be mounted: {why}")
     if not os.path.isdir(real) or not os.access(real, os.R_OK | os.X_OK):

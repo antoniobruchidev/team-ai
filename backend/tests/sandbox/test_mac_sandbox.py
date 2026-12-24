@@ -344,16 +344,17 @@ async def test_mounts_that_cannot_be_given_are_refused(sb, tmp_path):
 
 
 def test_a_path_has_one_spelling(tmp_path):
-    from app.sandbox.paths import canonical, refused_reason
+    from app.nolinks import real_path
+    from app.sandbox.paths import refused_reason
 
     home, settings = Path.home(), Settings(data_dir=tmp_path / "data")
     lib = home / "Library"
     for other in (Path(str(lib).lower()), Path(str(lib).upper()), Path("/System/Volumes/Data" + str(lib))):
         if other.exists():
-            assert canonical(other) == lib, other
+            assert real_path(other) == lib, other
         assert refused_reason(other / "LaunchAgents", settings), other
     assert refused_reason(Path(str(home).upper()) / ".ssh", settings)
-    assert canonical(lib / "no" / "such") == lib / "no" / "such"
+    assert real_path(lib / "no" / "such") == lib / "no" / "such"
 
 
 async def test_an_env_with_another_interpreter_is_refused_and_never_run(sb, tmp_path):

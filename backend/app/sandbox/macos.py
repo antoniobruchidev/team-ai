@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.nolinks import real_path
+
 from . import macnet, macprocs
 from .command import _inbound_forwards
 from .core import Limits, Mount, SandboxUnavailable, mb_text
@@ -28,7 +30,7 @@ from .macprocs import scratch_folders, wipe
 from .macprofile import PATH, SANDBOX_EXEC, command, links, profile
 from .macwatch import Run, Watcher
 from .netproxy import NetProxy
-from .paths import canonical, unlinked
+from .paths import unlinked
 from .systemd import RUNTIME_SLACK_S, _memory_mb
 
 if TYPE_CHECKING:
@@ -122,7 +124,7 @@ class MacSandbox(InterpreterFolders):
         self.scratch_root = scratch_root
         self.network = False
         self.network_reason: str = "not checked"
-        self.base_python = os.path.realpath(sys.executable)
+        self.base_python = str(real_path(sys.executable))
         self._python_paths: dict[str, list[Path]] = {}
         self._procs = procs
         self._guard: subprocess.Popen | None = None
@@ -213,8 +215,8 @@ class MacSandbox(InterpreterFolders):
         return await macnet.host_addresses()
 
     def path_inside(self, mount: Mount) -> str:
-        """macOS cannot show a folder at another path: the code sees the host's own."""
-        return str(canonical(mount.host))
+        """macOS cannot show a folder at another path: the code sees the host's own, the real path that was checked."""
+        return str(mount.host)
 
     def _start_guard(self) -> None:
         """The process that ends this backend's runs should the backend die; no run starts without it."""
@@ -303,7 +305,7 @@ class MacSandbox(InterpreterFolders):
                 closers.append(relay.close)
                 await relay.listen([h for h, _ in pairs])
             text, params = profile(marks=[self._mark(self.prefix), self._mark(self.instance), run.mark],
-                                   reads=[*(str(canonical(p)) for p in paths), *reads], writes=writes,
+                                   reads=[*(str(real_path(p)) for p in paths), *reads], writes=writes,
                                    scratch=str(run.scratch), seen=sorted({k for p in (python, *paths) for k in links(str(p))}),
                                    connect=sorted(set(connect)), listen=inside)
             proc = await asyncio.create_subprocess_exec(

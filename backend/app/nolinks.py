@@ -14,6 +14,7 @@ import stat
 import sys
 import threading
 import unicodedata
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -24,6 +25,9 @@ FOLDER = os.O_RDONLY | os.O_DIRECTORY  # to list it: this needs the right to rea
 # To work in it by names: on Linux this needs no right to read it.
 SEARCH = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)
 PATH_MAX = 4096
+MAC = sys.platform == "darwin"
+F_GETPATH = 50
+NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0x20000000)  # a Mac's: no link anywhere on the path
 TRIES = 16  # of real_path, while what it looks at changes
 HELD = 32  # folders a walk keeps open at once, beside the one it started in
 
@@ -41,7 +45,10 @@ class PathChanged(OSError):
 def real_path(path: Path | str) -> Path:
     """Where `path` leads, its links resolved, for a path on which a run may change something meanwhile. PathChanged
     when that cannot be told. os.path.realpath alone is not enough there: when a link becomes a folder during the call,
-    it raises on Python 3.11 and 3.12, and later ones take the name as it is, link or not."""
+    it raises on Python 3.11 and 3.12, and later ones take the name as it is, link or not.
+
+    On a Mac it is the path's one true spelling too. A Mac's disk takes ~/library for ~/Library, and shows the home
+    folder a second time under /System/Volumes/Data: what is judged, approved and given to a run must be one text."""
     return (_looking.get() or _look)(path)
 
 
@@ -50,10 +57,48 @@ def _look(path: Path | str) -> Path:
         try:
             found = os.path.realpath(path)
             if os.path.realpath(found) == found:  # no link is left on it
-                return Path(found)
+                return Path(_true_spelling(found) if MAC else found)
         except OSError:
             pass
     raise PathChanged(path)
+
+
+def _true_spelling(path: str) -> str:
+    """`path`, which has no link on it, as the Mac's disk names it. What is not there yet, or may not be opened, keeps
+    the name given, below its folder's true one. OSError (ELOOP) when a link was put there since."""
+    at, rest = path, []
+    while at != "/":
+        try:
+            return os.path.join(_name_on_disk(at), *reversed(rest))
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise
+            at, name = os.path.split(at)
+            rest.append(name)
+    return path
+
+
+def _name_on_disk(path: str) -> str:
+    """macOS's own name for what is there, opened with no link followed."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | NOFOLLOW_ANY)
+    try:
+        found = os.fstat(fd)
+        if found.st_nlink > 1 and not stat.S_ISDIR(found.st_mode):  # macOS would give any one of its names
+            raise OSError(errno.EMLINK, "a file with several names", path)
+        return os.fsdecode(fcntl.fcntl(fd, F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+    finally:
+        os.close(fd)
+
+
+def other_spelling(path: Path | str, real: Path | str) -> bool:
+    """Whether on a Mac these two may be the same name in other letters. No proof: a disk that tells capitals apart can
+    have a link from one to the other. For words to the owner only."""
+    def plain(p: Path | str) -> str:
+        return unicodedata.normalize("NFD", os.path.normpath(p)).casefold().removeprefix("/system/volumes/data/").strip("/")
+
+    return MAC and plain(path) == plain(real)
 
 
 _looking: ContextVar[Callable[[Path | str], Path] | None] = ContextVar("looking", default=None)
@@ -95,7 +140,11 @@ def _look_with(how: Callable[[Path | str], Path]) -> Iterator[None]:
 def as_written(path: Path | str) -> Path:
     """`path` as it is written, links and all. Only the system's own links are resolved, such as /home -> /var/home or
     macOS's /tmp: they lie where only root may write, in folders that only root may write in, so no run can have put
-    them there, before or after an update. real_path() gives the same exactly when no other link lies on the path."""
+    them there, before or after an update. real_path() gives the same exactly when no other link lies on the path.
+
+    On a Mac the names in those folders get their true spelling, and real_path() gives the same when the rest is spelled
+    as on the disk too. The rest is not looked up: a run can change the capitals of a name, and what the owner wrote must
+    stay one text whatever a run does."""
     if not os.path.isabs(path):
         return Path(os.path.normpath(path))
     left = [p for p in os.path.normpath(path).split("/") if p][::-1]
@@ -104,6 +153,8 @@ def as_written(path: Path | str) -> Path:
         name = left.pop()
         try:
             found = os.path.dirname(at) if name == ".." else os.path.join(at, name)
+            if MAC:
+                found = _own_name(found)
             if not stat.S_ISLNK(os.lstat(found).st_mode):
                 at = found
                 continue
@@ -124,6 +175,13 @@ def path_problem(*paths: Path | str) -> str | None:
     if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for p in paths for c in os.fspath(p)):
         return "the folder's path has a line break or another control character in it; rename the folder or choose another"
     return None
+
+
+def _own_name(path: str) -> str:
+    try:
+        return _name_on_disk(path)
+    except OSError:  # not ours to open: real_path() leaves it as given too
+        return path
 
 
 def _only_root_writes(folder: str) -> bool:
@@ -147,7 +205,7 @@ def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int |
     if within is None:
         path = os.path.abspath(path)
     if sys.platform == "darwin":
-        return os.open(path, flags | os.O_NOFOLLOW_ANY, mode, dir_fd=within)
+        return os.open(path, flags | NOFOLLOW_ANY, mode, dir_fd=within)
     step = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
     parts = [p for p in str(path).split("/") if p not in ("", ".")]
     if ".." in parts:

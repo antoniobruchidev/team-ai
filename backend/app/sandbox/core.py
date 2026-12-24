@@ -20,7 +20,7 @@ INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")  # python, python3, python3.13
 def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     """Why a virtualenv's interpreters cannot be trusted, or None: every bin/python* must resolve to
     the interpreter it was made from. Installs write the env folder, so setup code could swap one."""
-    base = os.path.realpath(base_python)
+    base = str(real_path(base_python))
     folder = venv / "bin"
     if folder.is_symlink() or not folder.is_dir():
         return "environment has no interpreter"

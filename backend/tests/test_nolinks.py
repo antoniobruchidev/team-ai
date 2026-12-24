@@ -271,3 +271,81 @@ def test_who_may_write_in_a_folder(tmp_path, monkeypatch):
     assert not any(map(nolinks._only_root_writes, ("/tmp", str(tmp_path), "/none")))
     monkeypatch.setattr(os, "geteuid", lambda: 0)  # a run is root too then
     assert not nolinks._only_root_writes("/")
+
+
+# --- a Mac's disk: one folder has several spellings ---
+
+DATA = "/System/Volumes/Data"
+
+
+@pytest.fixture
+def mac_disk(monkeypatch):
+    """A disk like a Mac's: it does not tell capitals apart, and shows everything a second time under DATA."""
+    def name_on_disk(path):
+        at = "/"
+        for name in [p for p in path.removeprefix(DATA).split("/") if p]:
+            found = next((e for e in sorted(os.listdir(at)) if e.lower() == name.lower()), None)
+            if found is None:
+                raise FileNotFoundError(errno.ENOENT, "nothing there", path)
+            at = os.path.join(at, found)
+            if os.path.islink(at):
+                raise OSError(errno.ELOOP, "a link", path)
+        return at
+
+    monkeypatch.setattr(nolinks, "MAC", True)
+    monkeypatch.setattr(nolinks, "_name_on_disk", name_on_disk)
+    return name_on_disk
+
+
+def test_a_folder_has_one_spelling_on_a_mac(tmp_path, mac_disk):
+    top = tmp_path.resolve()
+    (top / "Work/Films").mkdir(parents=True)
+    for other in (f"{top}/work/FILMS", str(top).upper() + "/WORK/films", f"{DATA}{top}/work/films", f"{top}/Work/Films"):
+        assert nolinks.real_path(other) == top / "Work/Films", other
+    assert nolinks.real_path(f"{top}/work/New/Folder") == top / "Work/New/Folder"  # not there yet: as given
+    assert nolinks.real_path("/no/such") == nolinks.Path("/no/such")
+
+
+def test_a_link_put_there_during_the_look_is_not_followed_on_a_mac(tmp_path, mac_disk, monkeypatch):
+    top, looks = tmp_path.resolve(), []
+    (top / "store").mkdir()
+    (top / "other").mkdir()
+
+    def name_on_disk(path):
+        looks.append(path)
+        if len(looks) == 1:
+            (top / "store").rmdir()
+            (top / "store").symlink_to("other")
+        return mac_disk(path)
+
+    monkeypatch.setattr(nolinks, "_name_on_disk", name_on_disk)
+    assert nolinks.real_path(top / "store") == top / "other" and len(looks) == 2
+
+
+def test_as_written_never_asks_the_disk_where_a_run_may_write(tmp_path, mac_disk, monkeypatch):
+    """A run can give a folder's name other capitals. What the owner wrote must stay the same text then."""
+    top = tmp_path.resolve()
+    (top / "Users/me/Films").mkdir(parents=True)
+    root = {"/", *map(str, top.parents), str(top), str(top / "Users")}
+    monkeypatch.setattr(nolinks, "_only_root_writes", lambda f: f in root)
+    for given, found in {"users/ME/films": "Users/me/films", "Users/me/Films": "Users/me/Films", "users/you/x": "Users/you/x"}.items():
+        assert nolinks.as_written(top / given) == top / found, given
+    assert nolinks.as_written(top / "Users/me/Films") == nolinks.real_path(top / "users/me/films")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS itself")
+def test_a_folder_has_one_spelling_on_a_real_mac(tmp_path):
+    lib = nolinks.Path.home() / "Library"
+    for other in (str(lib).lower(), str(lib).upper(), DATA + str(lib)):
+        if os.path.exists(other):
+            assert nolinks.real_path(other) == lib, other
+            assert nolinks.real_path(other + "/no/such") == lib / "no/such", other
+    for other in (DATA + "/Users", "/USERS", "/users"):
+        if os.path.exists(other):
+            assert nolinks.as_written(other) == nolinks.Path("/Users"), other
+    assert nolinks.as_written("/tmp/x") == nolinks.real_path("/tmp/x") == nolinks.Path("/private/tmp/x")
+    # A file with two names has no one name: it keeps the one it was asked by.
+    (tmp_path / "one").write_text("x")
+    os.link(tmp_path / "one", tmp_path / "two")
+    for name in ("one", "two"):
+        assert nolinks.real_path(tmp_path / name).name == name

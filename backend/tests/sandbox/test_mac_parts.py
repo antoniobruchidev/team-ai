@@ -563,7 +563,6 @@ def test_the_owners_library_is_refused_on_a_mac(monkeypatch, settings, tmp_path)
     (home / "stuff").mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(paths, "REPO", tmp_path / "repo")  # the tests' folder may be in the real one
-    monkeypatch.setattr(paths, "canonical", lambda p: Path(os.path.realpath(p)))
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "apps" in paths.refused_reason(home / "Library" / "LaunchAgents", settings)
     assert paths.refused_reason(Path("/opt/homebrew/bin"), settings) == "/opt is a system folder"

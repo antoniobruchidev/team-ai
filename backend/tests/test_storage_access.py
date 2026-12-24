@@ -86,7 +86,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "wire_mount": (".mkdir .open", DATA),
         "_server_mount": ("os.path.realpath", OWN),
         "_homes": ("os.path.realpath", TEXT),
-        "package_folder_refusal": ("os.path.realpath*2", TEXT),
+        "package_folder_refusal": ("os.path.realpath real_path", TEXT),
         "_package_folder_mount": ("os.access os.path.isdir real_path",
                                   "a package has no folder Storage, so none of its runs can write near it"),
     },
@@ -151,7 +151,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "_write_archive": ".mkdir .open .read_bytes .unlink"}.items()},
     "render/hosting.py": {"host": (".touch", FOLDER)},
     "sandbox/command.py": {"_top_dir": (".is_symlink .readlink", "the system's /bin, /lib and such")},
-    "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir os.path.realpath real_path",
+    "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir real_path*2",
                                                     OWN + ", but for the one environment a build of it writes in")},
     "sandbox/systemd.py": {
         "_sweep_hand_overs": ("open_unlinked", "below the open runtime folder, following no link"),
@@ -163,11 +163,10 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "SystemdSandbox._check_network": ".mkdir .write_text",
             "SystemdSandbox.spawn": "asyncio.create_subprocess_exec", "SystemdSpawned._watch_cgroup": ".exists"}.items()}},
     "sandbox/macos.py": {name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
-        "MacSandbox.__init__": "os.path.realpath subprocess.Popen", "MacSandbox.start": "os.path.exists",
+        "MacSandbox.__init__": "real_path subprocess.Popen", "MacSandbox.start": "os.path.exists",
         "MacSandbox._self_test": ".mkdir .write_text", "MacSandbox._start_guard": "subprocess.Popen",
-        "MacSandbox.spawn": "asyncio.create_subprocess_exec os.mkdir"}.items()},
+        "MacSandbox.spawn": "asyncio.create_subprocess_exec os.mkdir real_path"}.items()},
     "sandbox/paths.py": {
-        "canonical": ("os.open os.path.realpath", TEXT),
         "unlinked": ("getattr.os os.open", "opens with no link followed"),
         "open_mount": ("open_unlinked*2", "opens with no link followed: this is what the sandbox mounts"),
         "managed_storage": ("real_path*2", DATA),
