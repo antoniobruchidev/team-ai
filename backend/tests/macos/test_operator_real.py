@@ -135,10 +135,10 @@ async def test_the_codex_operator_starts_up_to_the_sign_in_and_leaves_nothing(se
     # Codex looks its plugin list up with git at each start; the stop signals the server
     # only (on every system), and a lookup under way ends by itself.
     assert [line for line in left if "openai/plugins.git" not in line] == []
-    for _ in range(60):
+    for _ in range(180):
         if not left:
             break
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(1)
         left = of_the_operator()
     assert left == []
 

@@ -536,8 +536,12 @@ for WHAT in node npm-native-build pip-c-extension make-and-clang git-over-ssh pl
 if BREW="$(command -v brew)"; then
   for WHAT in --version "list --versions" "info xz" config "search --formula wget" doctor; do
     B=(/usr/bin/env HOMEBREW_NO_AUTO_UPDATE=1 TERM=dumb PATH="$(dirname "$BREW"):/usr/bin:/bin:/usr/sbin:/sbin" "$BREW" $WHAT)
-    plain "${B[@]}" >/tmp/brew-plain 2>&1 </dev/null; PLAIN=$?
     as_owner sudo -n -H -- $RUN claude "${B[@]}" >/tmp/brew-profile 2>&1 </dev/null; UNDER=$?
+    # Xcode's tools start services of the simulator, which stay: not under the profile, and the plain run's own are ended.
+    refused "brew $WHAT under the profile leaves no service of Xcode's running" pgrep -U "$(id -u $OP)" -f CoreSimulator
+    plain "${B[@]}" >/tmp/brew-plain 2>&1 </dev/null; PLAIN=$?
+    pgrep -U "$(id -u $OP)" -f CoreSimulator >/dev/null && note "brew $WHAT without the profile left services of Xcode's running"
+    sudo pkill -9 -U "$(id -u $OP)"
     note "brew $WHAT: exit $PLAIN without the profile, $UNDER with it; $(grep -m1 -i 'error' /tmp/brew-profile | cut -c1-200)"
     works "brew $WHAT ends the same with the profile as without it" test $PLAIN = $UNDER
     [ $PLAIN = $UNDER ] || { diff /tmp/brew-plain /tmp/brew-profile | head -20; }

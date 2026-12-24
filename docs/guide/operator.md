@@ -155,9 +155,10 @@ macOS allows no sandbox inside another one, so under the profile a program that 
 | Chromium with its own sandbox (Playwright's `chromiumSandbox: true`) | Playwright's default, which leaves it out |
 | Claude Code's own `/sandbox` | leave it off |
 | `sudo`, `su`, `crontab` and other programs that change the user, except `ps` and `top` | do that step yourself |
+| Most `brew` commands (also `info` and `list`): Homebrew belongs to your user, so they end with a permission error, with or without the profile | run them yourself; the Operator can use the programs that you installed |
 | `say`, `afplay`, `lp`, `open` | they would reach you, not the work |
 
-Node with native modules, Python packages with C extensions, `make`, `clang`, reading with `brew`, `git` over SSH with a key, and Chromium through Playwright work there. One gap is left: a program that starts Codex's own sandbox, and tells it to allow all that it can, can still play sound.
+Node with native modules, Python packages with C extensions, `make`, `clang`, `git` over SSH with a key, and Chromium through Playwright work there. One gap is left: a program that starts Codex's own sandbox, and tells it to allow all that it can, can still play sound.
 
 ### The Operator's own repos
 
