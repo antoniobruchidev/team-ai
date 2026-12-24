@@ -2,6 +2,7 @@ name: Mac probe
 on:
   push:
     branches: [feat/macos, "feat/macos-*"]
+    paths: ["backend/app/sandbox/**", "backend/tests/sandbox/**", "scripts/macos/probe*", ".github/workflows/macos-probe.yml"]
 permissions:
   contents: read
 jobs:

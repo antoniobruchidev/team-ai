@@ -297,16 +297,11 @@ GUID = "0A1B2C3D-0000-4000-8000-0123456789AB"
 
 
 def test_a_record_is_read_as_it_was_written(tmp_path):
-    r = record(tmp_path, f'USER_GUID={GUID} GROUP_GUID={GUID} MADE_LIB=1 MADE_BASE=0 MADE_CRON=1\nwrite_record\n'
-                         'USER_GUID= GROUP_GUID= MADE_LIB=0 MADE_BASE=1 MADE_CRON=0\nread_record\n'
-                         'echo "$USER_GUID $GROUP_GUID $MADE_LIB $MADE_BASE $MADE_CRON"')
-    assert r.stdout == f"{GUID} {GUID} 1 0 1\n", r.stderr
+    r = record(tmp_path, f'USER_GUID={GUID} GROUP_GUID={GUID} MADE_LIB=1 MADE_BASE=0\nwrite_record\n'
+                         'USER_GUID= GROUP_GUID= MADE_LIB=0 MADE_BASE=1\nread_record\n'
+                         'echo "$USER_GUID $GROUP_GUID $MADE_LIB $MADE_BASE"')
+    assert r.stdout == f"{GUID} {GUID} 1 0\n", r.stderr
     assert (tmp_path / "record").stat().st_mode & 0o777 == 0o600
-
-
-def test_a_first_record_which_says_nothing_of_cron_is_still_read(tmp_path):
-    (tmp_path / "record").write_text(f"USER_GUID={GUID}\nGROUP_GUID={GUID}\nMADE_LIB=0\nMADE_BASE=1\n")
-    assert record(tmp_path, 'read_record; echo "$MADE_LIB $MADE_BASE $MADE_CRON"').stdout == "0 1 1\n"
 
 
 def test_there_may_be_no_record(tmp_path):
@@ -375,6 +370,55 @@ def test_a_folder_is_removed_without_following_what_is_in_it(tmp_path):
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
     assert list((tmp_path / "base").iterdir()) == [] and (outside / "keep").exists()
+
+
+def leftovers(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
+    """`command` after the functions that remove; here root is who runs the test, and chflags is only noted."""
+    body = block("remove_folder() {", "\n}\n") + "\n}\n" + block("remove_leftovers() {", "\n}\n") + "\n}\n"
+    return subprocess.run(["bash", "-c", 'set -euo pipefail\nchflags() { echo "$*" >>"$SAID"; }\n'
+                           'stat() { command stat -c "%u %a" "$3" | sed "s/^$(id -u) /0 /"; }\n' + body + command],
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "SAID": str(tmp_path / "said")})
+
+
+@pytest.mark.parametrize("at", ["mv", "rm"])
+def test_what_a_killed_uninstall_left_is_removed_by_the_next(tmp_path, at):
+    parent = tmp_path / "folders/ab"
+    (parent / "theirs").mkdir(parents=True)
+    (parent / "theirs/f").write_text("x")
+    parent.chmod(0o755)
+    r = leftovers(tmp_path, f"{at}() {{ kill -9 $$; }}\nremove_folder {parent}/theirs")
+    assert r.returncode == -9 and len(list(parent.glob(".teamai-gone.*"))) == 1
+    r = leftovers(tmp_path, f"remove_leftovers {parent}")
+    assert r.returncode == 0, r.stderr
+    assert not list(parent.glob(".teamai-gone.*"))
+    assert "-R nouchg,nouappnd" in (tmp_path / "said").read_text().splitlines()[-1]  # else a locked file stops rm
+
+
+def test_only_what_the_script_itself_left_is_removed(tmp_path):
+    parent, victim = tmp_path / "ab", tmp_path / "victim"
+    for folder in (parent / ".teamai-gone.open00", parent / ".teamai-gone.longername", parent / "other", victim):
+        folder.mkdir(parents=True)
+        (folder / "f").write_text("x")
+    for closed in (parent / ".teamai-gone.longername", parent / "other", victim):
+        closed.chmod(0o700)
+    (parent / ".teamai-gone.link00").symlink_to(victim)
+    (parent / ".teamai-gone.file00").write_text("x")
+    parent.chmod(0o755)
+    before = sorted(p.name for p in parent.iterdir())
+    assert leftovers(tmp_path, f"remove_leftovers {parent}; remove_leftovers {tmp_path}/none").returncode == 0
+    assert sorted(p.name for p in parent.iterdir()) == before and (victim / "f").exists()
+    assert (parent / ".teamai-gone.open00/f").exists()
+    (parent / ".teamai-gone.abcdef").mkdir(mode=0o700)
+    parent.chmod(0o777)  # others could put something else in its place
+    assert leftovers(tmp_path, f"remove_leftovers {parent}").returncode == 0
+    assert (parent / ".teamai-gone.abcdef").exists()
+
+
+def test_an_uninstall_looks_for_leftovers_where_it_removes_folders():
+    text = block("uninstall() {", "\n}\n")
+    line = next(line for line in text.splitlines() if "remove_leftovers" in line)
+    assert all(where in line for where in ('"$BASE"', '"$LIB"', "/private/var/folders/*"))
+    assert text.index("remove_leftovers") < text.index('rm -f "$RECORD"')
 
 
 @pytest.mark.parametrize("there", ["nothing", "a dead link", "a keychain"])
@@ -537,12 +581,9 @@ def test_an_uninstall_unmounts_before_it_removes():
 # --- the ways to start a program of the Operator that do not pass the launcher ---
 
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
-    """`command` after the two functions, with the record kept in the file `made`."""
     names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny OP_USER=harness-operator"
     body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
     return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
-                           f'MADE_CRON="$(cat {tmp_path}/made 2>/dev/null || echo 0)"\n'
-                           f'write_record() {{ [ ! -e "$CRON_DENY" ] || exit 8; echo "$MADE_CRON" >{tmp_path}/made; }}\n'
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
 
 
@@ -558,7 +599,7 @@ def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, a
         r = other_starts(tmp_path, "close_other_starts")
         assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
         for name, text in before.items():
-            if name == "at.deny" and text is None:  # only root may use `at` then: a list of ours would open it to all
+            if text is None:  # only root may use it then: a list of ours would open it to all
                 assert not (tmp_path / name).exists()
                 continue
             lines = (tmp_path / name).read_text().splitlines()

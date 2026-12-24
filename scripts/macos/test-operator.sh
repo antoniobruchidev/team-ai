@@ -261,7 +261,7 @@ ME="$(id -u)"
 mkdir -p /tmp/esc; chmod 777 /tmp/esc
 sudo install -m 755 "$SOURCE/scripts/macos/operator-attacks.sh" /opt/teamai/attacks.sh
 attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.sh NAME
-  local name="$1"; shift
+  name="$1"; shift
   echo "-- $name"
   printf of-the-person | pbcopy
   "$@" >"$OUT" 2>&1 </dev/null
@@ -270,14 +270,48 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   grep '^  ' "$OUT" | cut -c1-170
   works "it was tried: $name" test -e "/tmp/esc/$name/finished"
   [ -e "/tmp/esc/$name/finished" ] && TRIED=1 || TRIED=0
-  REACHED="$(cd "/tmp/esc/$name" 2>/dev/null && ls got-* 2>/dev/null | tr '\n' ' ')"
+  REACHED="$(sed -n 's/^reached //p' "/tmp/esc/$name/words" 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
   killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-kept_out() { [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }; works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
-  works "and it reached nothing of the desktop: $1" test -z "${REACHED// /}"; [ -z "${REACHED// /}" ] || echo "      $REACHED"; }
+DESKTOP="clipboard clipboard-by-script clipboard-from-Dock clipboard-from-Finder clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera"
+said() { # said ROUND NAME: the word that ROUND left for NAME, the worst when there are more
+  local word
+  for word in reached broken denied; do if grep -q -x "$word $2" "/tmp/esc/$1/words" 2>/dev/null; then echo $word; return; fi; done
+  echo missing
+}
+kept_out() { # every attack must be refused by macOS, and must work for the person: else it proves nothing
+  local what word out="" unknown=""
+  [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }
+  works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
+  for what in $DESKTOP; do
+    word="$(said "$name" $what)"
+    if [ "$word" = reached ]; then no "it reached $what: $1"
+    elif [ "$(said person $what)" != reached ]; then unknown="$unknown $what ($word)"
+    elif [ "$word" = denied ]; then out="$out $what"
+    else no "nothing is known of $what, the attack is $word: $1"; fi
+  done
+  works "the person's clipboard is unchanged: $1" test "${REACHED/clipboard-changed/}" = "$REACHED"
+  [ -z "$out" ] || ok "macOS refused what works for the person: $1:$out"
+  [ -z "$unknown" ] || echo "NOT MEASURED  $1:$unknown: does not work for the person at this Mac either"
+}
+sudo /usr/bin/swiftc -O -o /opt/teamai/measure "$SOURCE/scripts/macos/measure.swift" >"$OUT" 2>&1 && ok "the measuring tool is built" || { no "the measuring tool is built"; grep error: "$OUT" | head -20; }
+# The person first, at the same desktop: what does not work for them cannot show that the Operator is kept out.
+attack person /bin/bash /opt/teamai/attacks.sh person "$ME"
+# Only root may enter another process's session, so root is the control there.
+for APP_ in Dock Finder; do
+  printf of-the-person | pbcopy
+  if sudo launchctl bsexec "$(pgrep -U "$ME" -x $APP_ | head -1)" /bin/sh -c 'echo begun; pbpaste' 2>&1 | grep -q of-the-person; then echo "reached clipboard-from-$APP_" >>/tmp/esc/person/words; fi
+done
+for WHAT in $DESKTOP; do
+  case "$WHAT:$(said person $WHAT)" in
+    *:reached) ok "the person reaches $WHAT" ;;
+    microphone:*|camera:*|dialog:*|clipboard-from-*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
+    *) no "the person reaches $WHAT, or the attack proves nothing ($(said person $WHAT))" ;;
+  esac
+done
 # First as it was before the launcher: this must get out, or the attacks prove nothing.
 attack control as_op /bin/bash /opt/teamai/attacks.sh control "$ME"
 note "control: ran as the person: $AS_PERSON; reached: $REACHED"
@@ -286,6 +320,37 @@ for WHAT in clipboard screen windows system-events finder clipboard-changed; do 
 put() { as_op /bin/sh -c '[ -e "$1.real" ] || mv "$1" "$1.real"; rm -f "$1"; cat >"$1"; chmod 755 "$1"' sh "$HOME_OP/$1"; } # the Operator's program there is now stdin's
 back() { as_op /bin/sh -c 'if [ -e "$1.real" ]; then rm -rf "$1"; mv "$1.real" "$1"; fi' sh "$HOME_OP/$1"; }
 tries() { printf '#!/bin/bash\nexec /bin/bash /opt/teamai/attacks.sh %s %s\n' "$1" "$ME"; }
+
+echo "== the keyboard: what the Operator presses, and what it hears"
+F18=79 # a key that does nothing
+heard() { sleep 1; grep -c -x "key $F18" "$1" 2>/dev/null; }
+listen() { # listen FILE COMMAND...: in the background, until it says that it listens or gives up
+  local file="$1" n=0; shift
+  rm -f "$file" "$file.said"; "$@" listen "$file" 20 >"$file.said" 2>&1 </dev/null & LISTENER=$!
+  while ! grep -q . "$file.said" 2>/dev/null && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+  echo "      $(head -1 "$file.said")"
+}
+printf '#!/bin/sh\nexec /opt/teamai/measure "$@"\n' | put .local/bin/claude
+by_op() { as_owner sudo -n -H -- $RUN claude "$@"; }
+listen /tmp/esc/keys-person /opt/teamai/measure
+PRESS="$(/opt/teamai/measure press $F18 3 2>&1; echo "exit $?")"; echo "      the person: $PRESS"
+OWN="$(heard /tmp/esc/keys-person)"
+PRESS="$(as_op /opt/teamai/measure press $F18 3 2>&1; echo "exit $?")"; echo "      the Operator without the launcher: $PRESS"
+PLAIN="$(heard /tmp/esc/keys-person)"
+PRESS="$(by_op press $F18 3 2>&1; echo "exit $?")"; echo "      the Operator: $PRESS"
+ALL="$(heard /tmp/esc/keys-person)"
+wait $LISTENER; echo "      $(tail -1 /tmp/esc/keys-person.said)"
+note "keys that the person's session heard: $OWN of the person, $((PLAIN - OWN)) of the Operator without the launcher, $((ALL - PLAIN)) with it"
+if [ "${OWN:-0}" -lt 3 ]; then echo "NOT MEASURED  keys that the Operator presses: at this Mac the person's own are not heard"
+elif [ "$ALL" -gt "$PLAIN" ]; then no "keys that the Operator presses do not arrive"
+else case "$PRESS" in *"pressed "*) ok "keys that the Operator presses do not arrive, the person's do" ;; *) no "nothing is known of keys that the Operator presses" ;; esac; fi
+listen /tmp/esc/keys-operator by_op
+/opt/teamai/measure press $F18 3 >/dev/null; HEARD="$(heard /tmp/esc/keys-operator)"
+wait $LISTENER; SAID="$(tail -1 /tmp/esc/keys-operator.said)"
+if [ "${HEARD:-0}" -gt 0 ]; then no "the Operator does not hear the person's keys"
+elif [ "${OWN:-0}" -lt 3 ]; then echo "NOT MEASURED  keys that the Operator hears: at this Mac the person does not hear them either ($SAID)"
+else case "$SAID" in "denied "*|"listened "*) ok "the Operator does not hear the person's keys, the person does: $SAID" ;; *) no "nothing is known of keys that the Operator hears: $SAID" ;; esac; fi
+back .local/bin/claude
 tries session | put .local/bin/claude
 attack session as_owner sudo -n -H -- $RUN claude; kept_out "a session of the backend"
 tries sign-in | put .local/bin/claude
@@ -376,7 +441,18 @@ sudo crontab -u $OP /tmp/tab
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"
+FOLDERS="$(cd "$TMP_OP/../.." && pwd -P)"; note "the folder of its temporary files is in $(ls -lde "$FOLDERS")"
+as_op /usr/bin/perl -e 'mkdir "$ARGV[0]/many"; for (1..30000) { open my $f, ">", "$ARGV[0]/many/$_" }' "$TMP_OP"
+as_op /usr/bin/chflags uchg "$TMP_OP/many/9"
+sudo mkdir /opt/victim2; sudo touch /opt/victim2/f; sudo chmod 700 /opt/victim2; sudo ln -s /opt/victim2 "$FOLDERS/.teamai-gone.link00"
+sudo "$SETUP" --uninstall --delete-work >"$OUT.killed" 2>&1 & KILLED=$!
+for _ in $(seq 3000); do ls -d "$FOLDERS"/.teamai-gone.*/ 2>/dev/null | grep -v link00 >/dev/null && break; sleep 0.02; done
+sudo pkill -9 -f '[s]etup-operator-user-macos.sh --uninstall|[t]eamai-gone'; wait $KILLED 2>/dev/null
+works "an uninstall was killed while it removed the temporary files" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
 works "uninstall" sudo "$SETUP" --uninstall --delete-work
+refused "nothing is left of the killed one" /bin/sh -c 'ls -d "$1"/.teamai-gone.*/ | grep -v link00' sh "$FOLDERS"
+works "and a link of that name was not followed" sudo test -f /opt/victim2/f -a -L "$FOLDERS/.teamai-gone.link00"
+sudo rm -f "$FOLDERS/.teamai-gone.link00"
 tail -1 "$OUT"
 gone() {
   refused "no user" dscl . -read /Users/$OP
