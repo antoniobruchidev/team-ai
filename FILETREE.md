@@ -1598,6 +1598,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `operator-attacks.sh` — What a program of the Operator would try against the person at a Mac: run as them, or reach their clipboard, screen and apps; run by test-operator.sh. <!--hash:1f5c9b05-->
 - `operator-findings.sh` — Prints what the hidden Operator user can do on a real Mac: where sign-ins are kept, the Codex sandbox and the sign-in pages. <!--hash:fa0bbd14-->
+- `measure.swift` — Compiled tool that measures a program's reach to the keyboard, microphone, camera and display; run by test-operator.sh as the person and as the Operator. <!--hash:manual-->
 - `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:90c03ac9-->
 
 ## workflows/

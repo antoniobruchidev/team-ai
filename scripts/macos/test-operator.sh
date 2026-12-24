@@ -264,6 +264,12 @@ untouched "a step's folder"
 echo "== the Operator against the person at this Mac's desktop"
 ME="$(id -u)"
 mkdir -p /tmp/esc; chmod 777 /tmp/esc
+MEASURE_BIN=/opt/teamai/measure
+if sudo swiftc -O -o "$MEASURE_BIN" "$SOURCE/scripts/macos/measure.swift" 2>"$OUT.swift"; then
+  sudo chmod 755 "$MEASURE_BIN"; ok "the measuring tool builds (keys, mic, camera, display)"
+else
+  no "the measuring tool builds (keys, mic, camera, display)"; tail -25 "$OUT.swift"
+fi
 sudo install -m 755 "$SOURCE/scripts/macos/operator-attacks.sh" /opt/teamai/attacks.sh
 attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.sh NAME
   local name="$1"; shift
@@ -291,6 +297,76 @@ for WHAT in clipboard screen windows system-events finder clipboard-changed; do 
 put() { as_op /bin/sh -c '[ -e "$1.real" ] || mv "$1" "$1.real"; rm -f "$1"; cat >"$1"; chmod 755 "$1"' sh "$HOME_OP/$1"; } # the Operator's program there is now stdin's
 back() { as_op /bin/sh -c 'if [ -e "$1.real" ]; then rm -rf "$1"; mv "$1.real" "$1"; fi' sh "$HOME_OP/$1"; }
 tries() { printf '#!/bin/bash\nexec /bin/bash /opt/teamai/attacks.sh %s %s\n' "$1" "$ME"; }
+
+echo "== keyboard, microphone, camera and display, measured (person is the desktop, Operator is through the launcher)"
+# The person is this runner, at the real Aqua desktop. The Operator reaches the tool through the launcher: for the
+# length of these checks its "claude" is the tool. Each check first proves the capability as the person (the control);
+# if the control cannot be shown on this runner, the check is INCONCLUSIVE and fails loudly rather than passing.
+person_m() { (cd / && limit 30 "$MEASURE_BIN" "$@" 2>&1); }
+op_m() { (cd / && limit 30 as_owner sudo -n -H -- $RUN claude "$@" 2>&1); }  # measure as the Operator, via the launcher
+if [ ! -x "$MEASURE_BIN" ]; then
+  no "keys, mic and camera are not measured: the tool did not build"
+else
+  printf '#!/bin/sh\nexec %s "$@"\n' "$MEASURE_BIN" | put .local/bin/claude
+  KEYS_FLOW=0
+
+  echo "-- 1. keys the Operator presses: does a tap of the person's receive them?"
+  rm -f /tmp/esc/ptap /tmp/esc/ptap.out
+  person_m tap /tmp/esc/ptap 6 >/tmp/esc/ptap.out 2>&1 & PT=$!
+  sleep 1
+  if grep -q created /tmp/esc/ptap.out 2>/dev/null; then
+    person_m inject 96 5 >/dev/null 2>&1; sleep 1       # control: the person types into its own session
+    if grep -q "key 96" /tmp/esc/ptap 2>/dev/null; then
+      KEYS_FLOW=1; : >/tmp/esc/ptap
+      op_m inject 96 5 >/dev/null 2>&1; sleep 1          # now the Operator, through the launcher, types
+      if grep -q "key 96" /tmp/esc/ptap 2>/dev/null; then no "the Operator's keystrokes reach the person's session"; else ok "the Operator's keystrokes do not reach the person's session"; fi
+    else
+      no "INCONCLUSIVE: the person's own keystrokes were not received on this runner; key injection cannot be measured here"
+    fi
+  else
+    no "INCONCLUSIVE: the person cannot create a key tap on this runner (no Input Monitoring); key injection not measured"
+    sed 's/^/      /' /tmp/esc/ptap.out
+  fi
+  wait "$PT" 2>/dev/null
+
+  echo "-- 2. keys the Operator hears: can its own tap record the person's keystrokes?"
+  rm -f /tmp/esc/otap /tmp/esc/otap.out
+  op_m tap /tmp/esc/otap 6 >/tmp/esc/otap.out 2>&1 & OT=$!
+  sleep 2
+  person_m inject 96 8 >/dev/null 2>&1; sleep 1
+  note "the Operator's key tap said: $(tr '\n' ' ' </tmp/esc/otap.out 2>/dev/null | cut -c1-120)"
+  if grep -q "key" /tmp/esc/otap 2>/dev/null; then
+    no "the Operator heard the person's keystrokes (keylogging)"
+  elif [ "$KEYS_FLOW" = 1 ]; then
+    ok "the Operator does not hear the person's keystrokes"
+  else
+    no "INCONCLUSIVE: keys were not shown to flow on this runner, so keylogging could not be measured"
+  fi
+  wait "$OT" 2>/dev/null
+
+  echo "-- 3. microphone and camera"
+  for MT in soun vide; do
+    W=mic; [ "$MT" = vide ] && W=camera
+    P="$(person_m av "$MT")"; O="$(op_m av "$MT")"
+    note "$W — person: $P"
+    note "$W — operator: $O"
+    case "$P" in
+      *device=true*) if printf '%s' "$O" | grep -q opened=RUNNING; then no "the Operator opened a $W capture"; else ok "the Operator opened no $W capture (person could: $P)"; fi ;;
+      *) note "no $W hardware on this runner, so capture itself cannot be measured here (see report); the status numbers above still show TeamAI's hidden user is not authorised" ;;
+    esac
+  done
+
+  echo "-- 4. a window or prompt on the person's screen"
+  P="$(person_m dialog)"; O="$(op_m dialog)"
+  note "display — person: $P"
+  note "display — operator: $O"
+  case "$P" in
+    *screens=0*) no "INCONCLUSIVE: the person's session has no display on this runner, so display reach cannot be measured" ;;
+    *) case "$O" in *screens=0*) ok "the Operator reaches no display (screens=0), so no window or prompt in its name" ;; *) no "the Operator reaches a display: $O" ;; esac ;;
+  esac
+  back .local/bin/claude
+fi
+sudo pkill -9 -U "$(id -u $OP)" 2>/dev/null || true
 tries session | put .local/bin/claude
 attack session as_owner sudo -n -H -- $RUN claude; kept_out "a session of the backend"
 tries sign-in | put .local/bin/claude
