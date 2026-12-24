@@ -39,6 +39,7 @@ CX_LIB=$BASE/codex
 BIN=$BASE/bin
 RUN=$BIN/run-as-operator
 PROFILE=$BIN/operator.sb
+CRON_TABS=/private/var/at/tabs
 CRON_DENY=/private/var/at/cron.deny
 AT_DENY=/private/var/at/at.deny
 SSHD_DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf
@@ -357,8 +358,22 @@ free_id() {
 # launcher. The job is in the system's session, from where a program can take pictures of the screen; the login has
 # a session of its own, but not the profile, so it can show alerts. The lists and the line for sshd name only our
 # user, so for everybody else nothing changes.
+remove_table() { # of cron, for a user who is on the list
+  if [ ! -e "$CRON_TABS/$OP_USER" ]; then return 0; fi
+  rm -f "$CRON_TABS/$OP_USER" && sleep 1.1 && touch "$CRON_TABS" \
+    || fail "macOS did not let this program remove $CRON_TABS/$OP_USER. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
+}
+
 close_other_starts() {
   local list
+  # Before the lists: crontab refuses the table of a user who is on them, also to root. cron looks at the time of
+  # its folder, in seconds: a table that goes within the second in which cron read it would still run. So the folder
+  # changes once more, a second later.
+  if crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null; then
+    sleep 1.1
+    crontab -u "$OP_USER" /dev/null >/dev/null 2>&1 </dev/null || true
+    crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
+  fi
   for list in "$CRON_DENY" "$AT_DENY"; do
     if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
     # Without a list only root may use cron or at: one of ours would open it to everybody else.
@@ -368,14 +383,7 @@ close_other_starts() {
     echo "$OP_USER" >>"$list" \
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
   done
-  # After the lists, or it could put its table back. cron looks at its folder's time, in seconds: a table that goes
-  # within the second in which cron read it would still run. So the folder changes once more, a second later.
-  if crontab -u "$OP_USER" -l >/dev/null 2>&1 </dev/null; then
-    crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
-    sleep 1.1
-    crontab -u "$OP_USER" /dev/null >/dev/null 2>&1 </dev/null || true
-    crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
-  fi
+  remove_table # one that was put back before the lists
   if [ -d "${SSHD_DENY%/*}" ]; then
     printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
   fi
@@ -389,7 +397,6 @@ open_other_starts() { # the lists are again as they were found
     rest="$(grep -v -F -x "$OP_USER" "$list" || true)"
     if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
   done
-  rm -f "$SSHD_DENY"
 }
 
 # --- the given Python
@@ -471,7 +478,6 @@ print("\n".join(os.path.realpath(p) for p in dict.fromkeys(paths) if os.path.isd
 # Everything that runs as the Operator's user, and what could start it again.
 stop_operator() { # stop_operator UID
   launchctl bootout "user/$1" >/dev/null 2>&1 || true
-  crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
   local tries=0
   while pgrep -U "$1" >/dev/null || pgrep -u "$1" >/dev/null; do
     if [ "$tries" -ge 100 ]; then fail "programs of $OP_USER still run: $(pgrep -U "$1" | tr '\n' ' ')"; fi
@@ -565,7 +571,9 @@ uninstall() {
     OP_ID="$uid"
     temporary="$(in_its_session /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
     temporary="$(cd "${temporary:-/}/.." 2>/dev/null && pwd -P || true)"
+    remove_table
     stop_operator "$uid"
+    remove_table # one that it put back meanwhile
     find /private/var/at/jobs -type f -user "$uid" -delete 2>/dev/null || true
     unmount_operator
     if [[ "$temporary" =~ ^/private/var/folders/[^/]+/[^/]+$ ]] && [ "$(stat -f %u "$temporary")" = "$uid" ]; then
@@ -581,6 +589,7 @@ uninstall() {
     fi
   done
   open_other_starts
+  rm -f "$SSHD_DENY"
   rm -rf "$BASE"/.codex.*
   remove_leftovers "$BASE" "$LIB" /private/var/folders/*
   if [ "$MADE_BASE" -eq 1 ]; then rmdir "$BASE" 2>/dev/null || true; fi

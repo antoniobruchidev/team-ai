@@ -404,7 +404,7 @@ for _ in $(seq 75); do [ -s /tmp/cron-ran ] && break; sleep 1; done
 works "a cron job of before runs" test -s /tmp/cron-ran
 as_op /usr/bin/crontab -r; as_op /usr/bin/crontab /tmp/tab2 # cron reads it again at once
 works "setup" setup
-refused "is gone after the setup" sudo crontab -u $OP -l
+refused "is gone after the setup" sudo test -e /private/var/at/tabs/$OP
 sleep 2; CRON_RAN="$(cat /tmp/cron-ran)" CRON_SINCE=$SECONDS
 sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
@@ -478,12 +478,13 @@ both() { # both NAME ALERT PROGRAM ARGUMENT...: the command does the same with t
   plain "$HOME_OP/.local/bin/$1" "${@:2}" >"$OUT" 2>&1 </dev/null; without="$(came)"
   as_owner sudo -n -H -- $RUN "$@" >"$OUT" 2>&1 </dev/null; with="$(came)"
   note "$name: $with"
+  WITH="$with"
   works "$name does all that it does without the profile" test -n "$with" -a "${with%alert=*}" = "${without%alert=*}"
   [ -n "$with" ] || tail -5 "$OUT"
   works "$name: an alert is $alert without the profile, and denied with it" test "${without##*alert=}|${with##*alert=}" = "$alert ;|denied ;"
 }
 both "Claude Code's Bash" reached claude -p hi --allowedTools Bash
-says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" came
+says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" echo "$WITH"
 for MODE in edit monitor; do
   FLAGS=(); while IFS= read -r LINE; do FLAGS+=("$LINE"); done < <(flags $MODE)
   works "TeamAI's flags for Codex in $MODE mode" test ${#FLAGS[@]} -gt 0
@@ -491,7 +492,7 @@ for MODE in edit monitor; do
   both "a command in Codex's sandbox, $MODE mode" denied codex exec --skip-git-repo-check -C $HOME_OP/w "${FLAGS[@]}" "${MADE_UP[@]}" hi
 done
 both "Codex without its sandbox" reached codex exec --skip-git-repo-check -C $HOME_OP/w -c 'sandbox_mode="danger-full-access"' "${MADE_UP[@]}" hi
-says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" came
+says "and it has git, ssh, the network and ps" "ssh=1 web=200 ps=/sbin/launchd" echo "$WITH"
 kill $SERVICE_PID; wait $SERVICE_PID 2>/dev/null
 back .local/bin/claude; as_op /bin/rm -rf $HOME_OP/w $HOME_OP/.codex $HOME_OP/.claude $HOME_OP/.claude.json
 
@@ -528,7 +529,8 @@ as_op /bin/sh -c 'cd ~ && hdiutil create -size 2m -fs HFS+ -volname Theirs d1 &&
 mount | grep -i 'operator\|Theirs' | sed 's/^/NOTE  mounted: /'
 works "the Operator has a disk image mounted in its home" /bin/sh -c "mount | grep -F ' on $HOME_OP/m ('"
 as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
-sudo crontab -u $OP /tmp/tab
+sudo sed -i '' "/$OP/d" /private/var/at/cron.deny; as_op /usr/bin/crontab /tmp/tab; echo $OP | sudo tee -a /private/var/at/cron.deny >/dev/null
+works "it has a cron job from before" sudo test -e /private/var/at/tabs/$OP
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"

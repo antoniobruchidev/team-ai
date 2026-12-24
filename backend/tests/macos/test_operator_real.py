@@ -40,7 +40,7 @@ def of_the_operator() -> list[str]:
     uid = str(pwd.getpwnam(OP).pw_uid)
     lines = subprocess.run(["/bin/ps", "-ww", "-U", uid, "-o", "command="], capture_output=True, text=True).stdout.splitlines()
     print("runs as the Operator:", lines)
-    return [line for line in lines if not line.startswith(("/usr/sbin/", "/usr/libexec/", "/System/", "(", "<"))]
+    return [line for line in lines if not line.startswith(("/usr/sbin/", "/usr/libexec/", "/System/", "(", "<", "trustevaluationagent"))]
 
 
 async def app_server(settings) -> asyncio.subprocess.Process:

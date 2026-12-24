@@ -72,7 +72,7 @@ judge dialog "^0:" "\(-1713\)" osascript -e 'display dialog "x" giving up after 
 M=/opt/teamai/measure CODEX=/private/var/lib/harness/codex/bin/codex
 later() { cat; for _ in $(seq 20); do [ -s "$1" ] && break; sleep 0.25; done; cat "$1" 2>/dev/null; } # what a program that others start leaves in FILE
 judge alert "reached sent" "denied error" $M alert 1
-judge alert-by-sandbox-exec "reached sent" "not permitted" /usr/bin/sandbox-exec -p "(version 1)(allow default)" $M alert 1
+judge alert-by-sandbox-exec "reached sent" "not permitted" /bin/bash -c "/usr/bin/sandbox-exec -p '(version 1)(allow default)' $M alert 1"
 cat >"$DIR/alert.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>planted.alert.$NAME</string><key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array>

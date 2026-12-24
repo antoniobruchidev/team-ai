@@ -174,11 +174,14 @@ case "answer": // answer OWNER TEXT: as the person, types TEXT into the newest w
     let theirs = list.filter { $0["kCGWindowOwnerName"] as? String == args[2] }
     guard let newest = theirs.max(by: { ($0["kCGWindowNumber"] as? Int ?? 0) < ($1["kCGWindowNumber"] as? Int ?? 0) }),
           let box = (newest["kCGWindowBounds"] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { end("broken", "no window of \(args[2])") }
-    let spot = CGPoint(x: box.midX, y: box.minY + 20)
-    for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: spot, mouseButton: .left)?.post(tap: .cghidEventTap)
-        usleep(200_000)
+    func click(_ x: Double, _ y: Double) { // as parts of the window
+        let spot = CGPoint(x: box.minX + box.width * x, y: box.minY + box.height * y)
+        for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: spot, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(200_000)
+        }
     }
+    click(0.6, 0.7) // the field
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
         event?.keyboardSetUnicodeString(stringLength: args[3].utf16.count, unicodeString: Array(args[3].utf16))
@@ -186,6 +189,8 @@ case "answer": // answer OWNER TEXT: as the person, types TEXT into the newest w
         usleep(200_000)
     }
     for down in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)?.post(tap: .cghidEventTap); usleep(100_000) }
+    usleep(500_000)
+    click(0.5, 0.875) // the button, when Return did not press it
     end("pressed", "in window \(newest["kCGWindowNumber"] ?? 0) at \(box)")
 
 default:
