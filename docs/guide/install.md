@@ -17,7 +17,7 @@ To set up a copy you can change as a developer, follow [Setup and run](setup-and
 | Ubuntu 24.04 or newer, Debian 12 or newer | It installs everything it needs. |
 | Other Linux with systemd and Python 3.11 or newer at `/usr/bin/python3` | It lists the missing packages, waits while you install them, then goes on. |
 | Linux without a systemd user session (containers, WSL without systemd), or an older Python | It says why and stops. |
-| A Mac with macOS 15 or 26, with an Apple or an Intel chip | It installs everything it needs. See [On a Mac](#on-a-mac). |
+| A Mac with macOS 15 or 26 (Apple or Intel chip) or macOS 27 (Apple chip) | It installs everything it needs. See [On a Mac](#on-a-mac). |
 | A Mac with a newer macOS | Not tested yet. It says so in one line and goes on. |
 | An older macOS, Windows | Not supported. It says so and changes nothing. |
 

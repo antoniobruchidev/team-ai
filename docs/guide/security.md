@@ -26,7 +26,7 @@ macOS has no bubblewrap, no control groups and no private networks. There each r
 - **The run shares this Mac's loopback.** It can open no port of its own, not even for itself, except an App's port. Another program on the Mac could already have that port (the App then fails and says so), and any program on the Mac can connect to it directly. A port opened with `host_ports`, and the App's own, counts for all addresses of this Mac.
 - **An App must listen on `127.0.0.1`**, not `0.0.0.0`. Seatbelt cannot tell the two apart, so TeamAI holds the port on the Mac's other addresses. An address that appears later is not held: a program that opens its port there is killed when the watcher next looks.
 - **Services of macOS are closed**: keychain, clipboard, the user list, shared memory between processes, the GPU. So `getpwuid` and Python's `shared_memory` fail.
-- Apple calls `sandbox-exec` deprecated, though macOS 26 still has it. If a later macOS changes it, TeamAI's check at the start finds that a run is not closed in and refuses to run code.
+- Apple calls `sandbox-exec` deprecated, though macOS 27 still has it. If a later macOS changes it, TeamAI's check at the start finds that a run is not closed in and refuses to run code.
 
 ## Expressions
 

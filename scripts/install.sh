@@ -27,7 +27,7 @@ PYTHON_SOURCE="https://github.com/astral-sh/python-build-standalone/releases/dow
 PYTHON_SUM_ARM="d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
 PYTHON_SUM_INTEL="f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0"
 OLDEST_MACOS=15
-TESTED_MACOS="15 26" # what CI installs on; a newer one is told and goes on
+TESTED_MACOS="15 26 27" # what CI installs on (27 on an Apple chip); a newer one is told and goes on
 AGENT=dev.antoniobruchi.teamai # TeamAI's name for launchd, as in backend/app/installer/mac.py
 
 say() { printf '%s\n' "$*"; }
@@ -188,7 +188,7 @@ check_python() {
 
 # Sets SYSTEM and, for the chip of this Mac, CHIP and PYTHON_SUM.
 check_mac() {
-  local version
+  local version tested
   version="$(sw_vers -productVersion)" || die_resumable "Stopped."
   SYSTEM="macOS $version"
   at_least "$version" "$OLDEST_MACOS" ||
@@ -203,9 +203,10 @@ If this Mac can have a newer macOS, install it in System Settings, under General
   launchctl print "gui/$(id -u)" >/dev/null 2>&1 ||
     die "TeamAI runs in the background of your desktop session, and you are not logged in at this Mac's screen.
 Log in there as $ACCOUNT and run this command in the Terminal app. Nothing was changed."
+  tested="${TESTED_MACOS% *}"
   case " $TESTED_MACOS " in
     *" ${version%%.*} "*) ;;
-    *) say "This Mac has macOS $version. TeamAI was tested on macOS ${TESTED_MACOS// / and }, so something may not work on this one yet." ;;
+    *) say "This Mac has macOS $version. TeamAI was tested on macOS ${tested// /, } and ${TESTED_MACOS##* }, so something may not work on this one yet." ;;
   esac
 }
 

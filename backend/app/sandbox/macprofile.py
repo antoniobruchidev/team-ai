@@ -30,9 +30,10 @@ SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperpro
 LEFT_OPEN = ["nvram*", "iokit-get-properties", "iokit-open-service", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
              "system-memorystatus-control", "system-privilege"]
 # Open and left so: file-test-existence. Closed, no path through a link works any more, /etc and /var included.
-# What macOS 27 has more, open there too. An older one refuses a profile that names what it does not know. fs-info is
-# new there as well and stays open: statvfs, and so df and shutil.disk_usage, need it, and on 15 and 26 nothing closes that.
-NEWER = ["asr-parser-enter", "coalition-info", "isp-command-send"]
+# Open as well, but not on every macOS: the first only on 15, the others from 27 on. macOS refuses a profile that names
+# what it does not know, so each is asked for. fs-info of 27 stays open: statvfs, and so df and shutil.disk_usage, need it,
+# and on 15 and 26 nothing closes that.
+IN_SOME = ["mach-kernel-endpoint", "asr-parser-enter", "coalition-info", "isp-command-send"]
 MARK = re.compile(r"[A-Za-z0-9._-]+")
 # Inside the sandbox, before the code: a hard ceiling on processes between two looks of the watcher, no core files.
 START = 'ulimit -c 0; if [ "$1" -gt 0 ]; then ulimit -u "$1" || exit 125; fi; shift; exec "$@"'
@@ -91,7 +92,7 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(deny process-info*)",
         "(allow process-info-pidinfo (target self))",
         "(deny " + " ".join(LEFT_OPEN) + ")",
-        *(f"(when (defined? '{name}) (deny {name}))" for name in NEWER),
+        *(f"(when (defined? '{name}) (deny {name}))" for name in IN_SOME),
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
         "(allow file-read-metadata "

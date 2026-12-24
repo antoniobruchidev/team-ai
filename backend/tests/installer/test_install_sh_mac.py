@@ -214,10 +214,10 @@ def test_an_older_macos_is_refused_before_any_change(mac, version):
     assert mac.files() == before and not any(call.startswith(("sudo", "curl")) for call in mac.calls)
 
 
-@pytest.mark.parametrize("version,told", [("15.0", 0), ("26.2", 0), ("27.0", 1)])
+@pytest.mark.parametrize("version,told", [("15.0", 0), ("26.2", 0), ("27.0.1", 0), ("28.0", 1)])
 def test_newer_ones_are_not_and_an_untested_one_is_told(mac, version, told):
     assert mac.run("y\n", MACOS=version).code == 0
-    assert mac.said.count(f"This Mac has macOS {version}. TeamAI was tested on macOS 15 and 26") == told
+    assert mac.said.count(f"This Mac has macOS {version}. TeamAI was tested on macOS 15, 26 and 27, so") == told
 
 
 def test_which_password_and_that_it_does_not_show_is_said_before_sudo_asks(mac):

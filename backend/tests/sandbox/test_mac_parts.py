@@ -44,10 +44,10 @@ def test_profile_denies_first_and_opens_no_network_by_default():
     assert "(allow default)" not in text and "no-sandbox" not in text
 
 
-def test_what_only_a_newer_macos_has_is_closed_where_it_is_known():
+def test_what_only_some_macos_have_is_closed_where_it_is_known():
     """macOS refuses a whole profile that names an operation it does not know."""
     text, _ = _profile()
-    for name in ("asr-parser-enter", "coalition-info", "isp-command-send"):
+    for name in ("mach-kernel-endpoint", "asr-parser-enter", "coalition-info", "isp-command-send"):
         assert text.count(name) == 2 and f"(when (defined? '{name}) (deny {name}))" in text.splitlines()
 
 
