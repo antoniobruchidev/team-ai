@@ -30,12 +30,16 @@ from sandbox_fake import _keys
 
 PY = sys.executable
 INSIDE = 8501
+MAC = sys.platform == "darwin"
+# On a Mac /opt is Homebrew's and refused, and a program may listen on 127.0.0.1 only (docs/guide/security.md).
+PROGRAM = "/Users/Shared/app/bin/app" if MAC else "/opt/app/bin/app"
+LISTEN = "127.0.0.1" if MAC else "0.0.0.0"
 
 
 # --- config ------------------------------------------------------------------
 
 def _cfg(**kw) -> AppConfig:
-    base = dict(program="/opt/app/bin/app", port=INSIDE)
+    base = dict(program=PROGRAM, port=INSIDE)
     base.update(kw)
     return AppConfig(**base)
 
@@ -48,7 +52,7 @@ def test_the_node_is_the_app_write_node_with_an_address_and_events():
     assert [(p.name, p.type) for p in ins] == [("media", "storage")]
     assert [(p.name, p.type) for p in outs] == [("address", "text"), ("events", "any")]
     assert node.ports(None)[1] == outs  # the palette's default config
-    assert "0.0.0.0" in node.description
+    assert "0.0.0.0" in node.description and "on a Mac on 127.0.0.1" in node.description
 
 
 def test_code_texts_is_one_sorted_json_of_every_field():
@@ -128,7 +132,7 @@ def test_a_plain_folder_may_be_mounted(tmp_path, monkeypatch):
     ("HOME/.ssh", "hidden folder"),
     ("LINK", "hidden folder"),
     ("/tmp", "hide the sandbox's own /tmp"),
-    ("/tmp/.X11-unix", "hidden folder of /tmp"),
+    ("/tmp/.X11-unix", "/private is a system folder" if MAC else "hidden folder of /tmp"),
     ("/proc/1", "system folder"),
     ("/dev", "hide the sandbox's own /dev"),
     ("/usr/lib", "system folder"),
@@ -139,6 +143,12 @@ def test_a_mount_that_passes_the_path_guard_only(where, words, tmp_path, monkeyp
     path = where.replace("HOME", str(home)).replace("LINK", str(tmp_path / "link"))
     problems = AppService().problems(_cfg(mounts=[path]))
     assert len(problems) == 1 and words in problems[0] and path in problems[0], problems
+
+
+@pytest.mark.skipif(not MAC, reason="on Linux /opt is where apps are installed")
+def test_homebrews_folder_is_refused_on_a_mac():
+    [problem] = AppService().problems(_cfg(program="/opt/app/bin/app"))
+    assert "/opt is a system folder" in problem
 
 
 def test_a_program_in_a_refused_folder_is_refused(tmp_path, monkeypatch):
@@ -210,7 +220,7 @@ class _HostSandbox:
         from sandbox_fake import PassthroughSpawned
         self.calls.append({"argv": argv, **kw})
         [(host_port, _inside)] = kw["inbound_ports"]
-        code = SERVER.replace("'0.0.0.0'", "'127.0.0.1'")
+        code = SERVER.replace(f"'{LISTEN}'", "'127.0.0.1'")
         proc = await asyncio.create_subprocess_exec(
             PY, "-I", "-c", code, str(host_port), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -328,6 +338,52 @@ async def test_the_size_limit_is_counted_in_the_folder_that_the_app_gets(monkeyp
     assert seen == [own, own, (top / "other").stat().st_ino, own] and bases == [10, 10, 5000, 10]
 
 
+class _MacLike(_HostSandbox):
+    """As a Mac's: the program's port is one of this computer's, and the relay in front of it takes a connection
+    before anything listens there. macOS leaves a call to a held port without an answer, so the relay keeps it open."""
+    shares_loopback = True
+    listen_host = "127.0.0.1"
+    code = NEVER = "import time; print('starting', flush=True); time.sleep(60)"
+
+    async def spawn(self, argv, **kw):
+        from sandbox_fake import PassthroughSpawned
+        [(host_port, _inside)] = kw["inbound_ports"]
+
+        async def hold(reader, writer):
+            await reader.read()
+            writer.close()
+        self.relay = await asyncio.start_server(hold, "127.0.0.1", host_port)
+        self.proc = await asyncio.create_subprocess_exec(PY, "-I", "-c", self.code, stdin=asyncio.subprocess.DEVNULL,
+                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        return PassthroughSpawned(self.proc)
+
+
+@pytest.mark.parametrize("code, words", [
+    (_MacLike.NEVER, "did not listen on port"),
+    ("raise SystemExit('OSError: [Errno 48] Address already in use')", "exited with code 1")])
+async def test_a_relay_that_answers_for_the_app_is_not_the_app(monkeypatch, code, words):
+    from types import SimpleNamespace
+    from app.nodes.base import NodeError
+    from app.nodes.builtin import app_service
+
+    class Services:
+        async def start(self, ctx, service, **kw):
+            await service.stop()
+            raise AssertionError("it counts as serving")
+
+    sb, port = _MacLike(), _free_port()
+    sb.code = code
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+    try:
+        with pytest.raises(NodeError, match=words) as failed:
+            await AppService().run(SimpleNamespace(services=Services(), approved=lambda texts: True), {},
+                                   _cfg(program=PY, port=port, start_timeout_s=2))
+    finally:
+        sb.relay.close()
+    assert f"must listen on 127.0.0.1:{port} inside the sandbox" in str(failed.value)
+    assert sb.proc.returncode is not None
+
+
 async def test_a_config_with_problems_never_spawns(monkeypatch):
     from types import SimpleNamespace
     from app.nodes.base import NodeError
@@ -350,7 +406,7 @@ SERVER = (
     "        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()\n"
     "        self.wfile.write(body)\n"
     "    def log_message(self, *a): pass\n"
-    "srv = http.server.HTTPServer(('0.0.0.0', int(sys.argv[1])), H)\n"
+    f"srv = http.server.HTTPServer(('{LISTEN}', int(sys.argv[1])), H)\n"
     "print('TEAMAI-EVENT {\"ready\": true}', flush=True) if '--event' in sys.argv else None\n"
     "srv.serve_forever()\n"
 )
@@ -416,10 +472,15 @@ async def setup(tmp_path):
     await store.close()
     app.sandbox.set_sandbox(previous)
     await sb.sweep()
-    subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
+    if not MAC:
+        subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
 
 
 def _units(sb) -> str:
+    """What is left of the sandbox's runs: on a Mac its processes and scratch folders."""
+    if MAC:
+        pids = [f"process {p}" for p in sb._procs.pids() if sb._procs.belongs(p, sb._mark(sb.prefix))]
+        return "\n".join(pids + [n for n in os.listdir(sb.scratch_root) if n.startswith(sb.prefix)])
     return subprocess.run(["systemctl", "--user", "list-units", "--all", "--no-legend", f"{sb.prefix}*"],
                           capture_output=True, text=True).stdout.strip()
 
@@ -517,21 +578,22 @@ async def test_an_app_that_never_listens_fails_within_its_timeout_and_is_killed(
     [error] = await _failures(m, record.id)
     # pasta answers the host port from the start, so a bare connect would have passed at once
     assert error.startswith(f"the app did not listen on port {INSIDE} within 2 s"), error
-    assert f"0.0.0.0:{INSIDE}" in error
+    assert f"{LISTEN}:{INSIDE}" in error
     assert 2 <= took < 15, took
     assert _units(sb) == ""
 
 
 @pytest.mark.real_sandbox
-async def test_an_app_bound_to_loopback_inside_is_told_to_bind_every_address(setup):
+async def test_an_app_that_listens_on_the_wrong_address_is_told_the_right_one(setup):
+    """On Linux 127.0.0.1 is the sandbox's own loopback, which nothing reaches; on a Mac 0.0.0.0 is held by TeamAI."""
     m, _, sb, apps, _ = setup
-    (apps / "local.py").write_text(SERVER.replace("'0.0.0.0'", "'127.0.0.1'"))
+    (apps / "local.py").write_text(SERVER.replace(f"'{LISTEN}'", "'0.0.0.0'" if MAC else "'127.0.0.1'"))
     wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "local.py"), str(INSIDE)], "port": INSIDE,
                              "mounts": [str(apps)], "start_timeout_s": 2})
     record = await m.start(wf)
     assert (await _finished(m, record.id)).status == "failed"
     [error] = await _failures(m, record.id)
-    assert f"must listen on 0.0.0.0:{INSIDE} inside the sandbox" in error
+    assert f"must listen on {LISTEN}:{INSIDE} inside the sandbox" in error
     assert _units(sb) == ""
 
 
@@ -594,13 +656,13 @@ async def test_a_writable_storage_keeps_its_cap_while_the_app_serves(setup, tmp_
         "import threading\n"
         "def grow():\n"
         "    time.sleep(1.5)\n"
-        "    open('/storage/media/big', 'wb').write(b'x' * 200_000)\n"
+        "    open(sys.argv[2], 'wb').write(b'x' * 200_000)\n"
         "threading.Thread(target=grow, daemon=True).start()\n"
         "srv.serve_forever()\n"))
     nodes = [Node(id="media", type="storage", config={"kind": "folder", "path": str(folder),
                                                        "access": "read-write", "cap_gb": 0.0001}),
              Node(id="app", type="app_service",
-                  config={"program": PY, "args": ["-I", str(apps / "grow.py"), str(INSIDE)], "port": INSIDE,
+                  config={"program": PY, "args": ["-I", str(apps / "grow.py"), str(INSIDE), "/storage/media/big"], "port": INSIDE,
                           "mounts": [str(apps)], "storage": ["media"]})]
     edges = [Edge(id="s", source="media", source_port="files", target="app", target_port="media")]
     wf = Workflow(name="A", slug="a", nodes=nodes, edges=edges)

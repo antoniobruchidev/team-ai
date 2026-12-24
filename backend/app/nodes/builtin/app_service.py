@@ -24,7 +24,7 @@ from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
 from app.nolinks import Folder, PathChanged, as_written, real_path
-from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
+from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, shares_loopback
 from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
 from app.serving.proxy import Exposure
@@ -289,20 +289,26 @@ class AppService(NodeType):
     async def _wait_listening(self, app: SandboxedApp, loopback: int, config: AppConfig) -> None:
         deadline = time.monotonic() + config.start_timeout_s
         proc = app.spawned.proc
+        sandbox = get_sandbox()
+        listen = f"the app must listen on {getattr(sandbox, 'listen_host', '0.0.0.0')}:{config.port} inside the sandbox"
+        # On a Mac the app's port is one of this computer's own, so ask there: macOS leaves a call to a port that is
+        # held but not listened on without an answer, and the relay on `loopback` keeps its caller waiting meanwhile.
+        port = config.port if shares_loopback(sandbox) else loopback
         while True:
             if app.failure:
                 raise NodeError(app.failure)
             if proc.returncode is not None:
                 await asyncio.wait(app.output.readers, timeout=2)  # the last of its output
                 tail = app.output.tail_text()
+                taken = hasattr(sandbox, "listen_host") and "address already in use" in tail.lower()
                 raise NodeError(f"the app exited with code {proc.returncode} before it listened"
+                                + (f" ({listen}: TeamAI holds that port on the other addresses)" if taken else "")
                                 + (f":\n{tail}" if tail else ""))
-            if await accepts(loopback):
+            if await accepts(port):
                 return
             if time.monotonic() >= deadline:
                 tail = app.output.tail_text()
-                listen = getattr(get_sandbox(), "listen_host", "0.0.0.0")
                 raise NodeError(f"the app did not listen on port {config.port} within {config.start_timeout_s} s "
-                                f"(the app must listen on {listen}:{config.port} inside the sandbox)"
+                                f"({listen})"
                                 + (f"; its output:\n{tail}" if tail else ""))
             await asyncio.sleep(POLL_S)
