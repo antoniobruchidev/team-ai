@@ -26,6 +26,7 @@ from app.nodes.builtin import register_builtin
 from app.nodes.builtin import video_render as vr
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
+from app.nolinks import Folder
 from app.providers.base import Usage
 from app.providers.catalog import Catalog, ModelInfo
 from app.render import ledger
@@ -167,7 +168,7 @@ async def quote_and_run(mounts, spec, config):
 
 
 def result(dirs, run_id="001-cat"):
-    return ledger.read_result(dirs["runs"], run_id)
+    return ledger.read_result(Folder(dirs["runs"]), run_id)
 
 
 # ---------------------------------------------------------------- the type
@@ -260,8 +261,8 @@ async def test_quote_refuses_bad_spec_shapes(respx_mock, mounts):
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
 async def test_quote_warns_respend_on_success(respx_mock, mounts, dirs):
-    ledger.write_spec(dirs["runs"], sd_spec())
-    ledger.write_result(dirs["runs"], "001-cat", {"ok": True, "billed": True, "status": "completed"})
+    ledger.write_spec(Folder(dirs["runs"]), sd_spec())
+    ledger.write_result(Folder(dirs["runs"]), "001-cat", {"ok": True, "billed": True, "status": "completed"})
     q = await node().quote(Ctx(mounts), {"spec": sd_spec()}, cfg())
     assert q.cost_usd == pytest.approx(0.996)
     assert "re-spends on a run that already succeeded" in q.lines
@@ -387,7 +388,7 @@ async def test_one_approval_one_submit(respx_mock, mounts, dirs):
     assert r["seconds"] == 4 and r["duration"] == 4 and r["resolution"] == "720p"
     assert "hosted_url" not in r
     assert (dirs["clips"] / "001-cat.mp4").read_bytes() == b"MP4-NEW"
-    assert ledger.read_spec(dirs["runs"], "001-cat") == sd_spec()
+    assert ledger.read_spec(Folder(dirs["runs"]), "001-cat") == sd_spec()
     assert out["result"] == r
     assert out["clip"] == {"storage": "s-clips", "path": "001-cat.mp4"}
     assert out["cost"] == pytest.approx(0.996)
@@ -500,7 +501,7 @@ async def test_wan_provisional_written_before_request(respx_mock, mounts, dirs):
     [before] = seen
     assert before["status"] == "submitting" and before["billed"] == "unknown" and before["ok"] is False
     assert before["cost_estimate"] == pytest.approx(0.5)
-    assert ledger.read_spec(dirs["runs"], "001-cat") is not None
+    assert ledger.read_spec(Folder(dirs["runs"]), "001-cat") is not None
     assert post.calls.last.request.headers["authorization"] == "Bearer tok-deepinfra-456"
     r = result(dirs)
     assert r["ok"] is True and r["duration"] == 5 and r["resolution"] == "720P"
@@ -524,7 +525,7 @@ async def test_frame_gone_after_approval_spends_nothing(respx_mock, mounts, dirs
     assert list(dirs["hosted"].iterdir()) == []  # not even the first frame was published
     r = result(dirs)
     assert r["ok"] is False and r["billed"] is False
-    assert ledger.read_spec(dirs["runs"], "001-cat") is None
+    assert ledger.read_spec(Folder(dirs["runs"]), "001-cat") is None
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
@@ -672,8 +673,8 @@ async def test_video_resumed_download_is_not_counted_twice(respx_mock, mounts, d
 
 
 def _predecessor(dirs, clip=b"CLIP-1"):
-    ledger.write_spec(dirs["runs"], wan_spec())
-    ledger.write_result(dirs["runs"], "001-cat", {"ok": True, "billed": True, "duration": 5})
+    ledger.write_spec(Folder(dirs["runs"]), wan_spec())
+    ledger.write_result(Folder(dirs["runs"]), "001-cat", {"ok": True, "billed": True, "duration": 5})
     (dirs["clips"] / "001-cat.mp4").write_bytes(clip)
 
 
@@ -694,7 +695,7 @@ async def test_chain_hosts_local_clip_as_first_clip(respx_mock, mounts, dirs):
     assert r["hosted_url"] == BASE + name and r["ok"] is True
     assert out["result"]["hosted_name"] == name
     # the spec on disk is the operator's, with no URL written into it
-    assert "first_clip" not in ledger.read_spec(dirs["runs"], "002-cat-on")["payload"]
+    assert "first_clip" not in ledger.read_spec(Folder(dirs["runs"]), "002-cat-on")["payload"]
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
@@ -732,7 +733,7 @@ async def test_seed_written_back_into_spec(respx_mock, mounts, dirs):
     spec = wan_spec()
     del spec["payload"]["seed"]
     await quote_and_run(mounts, spec, cfg("wan"))
-    stored = ledger.read_spec(dirs["runs"], "001-cat")
+    stored = ledger.read_spec(Folder(dirs["runs"]), "001-cat")
     seed = stored["payload"]["seed"]
     assert isinstance(seed, int) and 0 <= seed <= 2147483647
     assert json.loads(post.calls.last.request.content)["seed"] == seed
@@ -764,7 +765,7 @@ async def test_ledger_change_after_quote_sends_nothing_and_writes_nothing(respx_
     n = node()
     await n.quote(ctx, {"spec": sd_spec()}, cfg())
     # still a full-price submission, but not the ledger the card saw
-    ledger.write_result(dirs["runs"], "001-cat", {"ok": False, "billed": False, "status": "failed"})
+    ledger.write_result(Folder(dirs["runs"]), "001-cat", {"ok": False, "billed": False, "status": "failed"})
     before = _snapshot(dirs["runs"])
     with pytest.raises(NodeError, match="card"):
         await n.run(ctx, {"spec": sd_spec()}, cfg())
@@ -836,8 +837,8 @@ async def test_download_follows_https_redirects(respx_mock, mounts, dirs):
 @pytest.mark.parametrize("failure", ["frame_gone", "unserved"])
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
 async def test_free_failure_keeps_an_existing_result(respx_mock, mounts, dirs, kept, failure):
-    ledger.write_spec(dirs["runs"], sd_spec())
-    ledger.write_result(dirs["runs"], "001-cat", kept)
+    ledger.write_spec(Folder(dirs["runs"]), sd_spec())
+    ledger.write_result(Folder(dirs["runs"]), "001-cat", kept)
     served(respx_mock, status=404)
     post = respx_mock.post(SEEDANCE_API).mock(return_value=httpx.Response(200, json={"id": JOB}))
     ctx = Ctx(mounts)
@@ -858,7 +859,7 @@ async def test_id_clash_after_quote_writes_no_result(respx_mock, mounts, dirs):
     ctx = Ctx(mounts)
     n = node()
     await n.quote(ctx, {"spec": sd_spec()}, cfg())
-    ledger.write_spec(dirs["runs"], sd_spec(id="001-dog"))  # number 001 is now taken
+    ledger.write_spec(Folder(dirs["runs"]), sd_spec(id="001-dog"))  # number 001 is now taken
     with pytest.raises(NodeError, match="001"):
         await n.run(ctx, {"spec": sd_spec()}, cfg())
     assert sorted(p.name for p in dirs["runs"].iterdir()) == ["001-dog.json"]
@@ -928,7 +929,7 @@ async def test_refused_respend_restores_the_earlier_success(respx_mock, mounts, 
     await quote_and_run(mounts, spec, cfg())
     good = result(dirs, "017-door")
     assert good["ok"] is True
-    good_spec = ledger.read_spec(dirs["runs"], "017-door")
+    good_spec = ledger.read_spec(Folder(dirs["runs"]), "017-door")
     if refusal == "rejected":
         post.mock(return_value=httpx.Response(422, text="content policy"))
     else:
@@ -940,7 +941,7 @@ async def test_refused_respend_restores_the_earlier_success(respx_mock, mounts, 
     with pytest.raises(NodeError):
         await quote_and_run(mounts, spec, cfg())
     assert result(dirs, "017-door") == good
-    assert ledger.read_spec(dirs["runs"], "017-door") == good_spec
+    assert ledger.read_spec(Folder(dirs["runs"]), "017-door") == good_spec
     lines = [json.loads(x) for x in (dirs["runs"] / "017-door.attempts.jsonl").read_text().splitlines()]
     assert lines[0] == good  # the archive line stays
     assert lines[1]["status"] == "rejected" and lines[1]["billed"] is False

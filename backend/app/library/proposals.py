@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
+import unicodedata
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -29,6 +29,7 @@ from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSp
 from app.library.store import KindError
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
+from app.nolinks import as_written, one_lookup, real_path
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
@@ -93,17 +94,26 @@ def folder_text(wf, node, registry) -> str:
     if node.type == "storage":
         cfg = registry.parse_config("storage", node.config)
         if cfg.kind == "folder":
-            found.append((os.path.realpath(cfg.path), cfg.access))
+            real, written = real_path(cfg.path), as_written(cfg.path)
+            found.append((str(real), cfg.access))
+            if real != written:  # the approval holds for this link to that folder
+                return f"{_folder_lines(found)}. reached by a link at: {shown_path(str(written))}"
     else:
         found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
     return _folder_lines(found)
+
+
+def shown_path(path: str) -> str:
+    """A path to read, not to use: one line of at most FOLDER_MAX characters, no hidden or direction-changing ones."""
+    return middle_cut("".join(" " if c.isspace() or unicodedata.category(c) in ("Cc", "Cs") else c
+                              for c in visible(path)), FOLDER_MAX)
 
 
 def _folder_lines(found: list[tuple[str, str]]) -> str:
     """`folder: <real path> (<access>)` for each (path, access), once each, joined by `. `."""
     lines: list[str] = []
     for path, access in found:
-        line = f"folder: {middle_cut(''.join(' ' if c.isspace() else c for c in visible(path)), FOLDER_MAX)} ({access})"
+        line = f"folder: {shown_path(path)} ({access})"
         if line not in lines:
             lines.append(line)
     return ". ".join(lines)
@@ -854,7 +864,7 @@ class ProposalService:
                 continue
             for nid, _ in fed.get(e.target_port, []):
                 path = nid.removeprefix(NODE_ID + SEP)
-                found.setdefault(path, []).append((os.path.realpath(cfg.path), cfg.access))
+                found.setdefault(path, []).append((str(real_path(cfg.path)), cfg.access))
         return {path: _folder_lines(f) for path, f in found.items()}
 
     def _node_facts(self, node: NodeProposal, folders: str, *, draft: bool) -> str:
@@ -1712,6 +1722,11 @@ class ProposalService:
         return self.registry.get(node.type), self.registry.parse_config(node.type, node.config)
 
     def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
+        """(title, texts to approve, the folders shown for them): the very folders in the texts."""
+        with one_lookup():
+            return self._look_at_code(slug, proposal)
+
+    def _look_at_code(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
         try:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):

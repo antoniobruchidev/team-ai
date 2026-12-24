@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
+
+from app.nolinks import PathChanged, real_path
 
 from .core import SandboxUnavailable, env_interpreter_problem
 
@@ -44,7 +45,11 @@ class InterpreterFolders:
         bin/python could be any script. It must resolve to the backend's own interpreter (checked on
         every call); that trusted interpreter is the one inspected (once), and a virtualenv's folder
         is found by its pyvenv.cfg, read as a file only."""
-        if os.path.realpath(python) != self.base_python:
+        try:
+            real = str(real_path(python))
+        except PathChanged:
+            real = ""
+        if real != self.base_python:
             raise SandboxUnavailable(f"{python} is not the backend's interpreter")
         venv = next((f for f in (Path(python).parent, Path(python).parent.parent) if (f / "pyvenv.cfg").is_file()),
                     None)

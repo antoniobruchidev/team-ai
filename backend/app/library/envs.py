@@ -73,7 +73,9 @@ class LibraryEnvs:
             spawned = await sandbox.spawn(
                 cmd, python=self.base_python,
                 limits=Limits(memory_mb=2048, tasks=128, scratch_mb=2048), network=hosts is None,
-                mounts=[Mount(env_dir, str(env_dir), writable=True), *wires.mounts], timeout_s=self.timeout,
+                # The data folder may be behind a link of the owner's: resolved here, as no run can write above env_dir.
+                mounts=[Mount(Path(os.path.realpath(env_dir.parent)) / env_dir.name, str(env_dir), writable=True),
+                        *wires.mounts], timeout_s=self.timeout,
                 **({"env": wires.env} if wires.env else {}),
                 **({"relay_ports": wires.ports} if wires.ports else {}))
         except SandboxUnavailable as e:

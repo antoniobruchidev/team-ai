@@ -147,7 +147,13 @@ class DockerConfig(BaseModel):
 def _holds_files(ctx, storage_id: str) -> bool:
     """The Storage node's managed folder exists and has any entry."""
     folder = ctx.managed_folder(storage_id)
-    return folder is not None and folder.is_dir() and any(folder.iterdir())
+    if folder is None:
+        return False
+    try:
+        with folder.open() as open_folder:
+            return bool(open_folder.names())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _volume_problems(volumes: list[VolumeMount]) -> list[str]:

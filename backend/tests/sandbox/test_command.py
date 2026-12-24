@@ -11,7 +11,7 @@ import pytest
 import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, Mount, SandboxUnavailable, UnavailableSandbox, systemd
-from app.sandbox.command import BLOCK_SCRIPT, build_command
+from app.sandbox.command import BLOCK_SCRIPT, FETCH_SCRIPT, build_command, lay_out
 from sandbox_fake import PassthroughSandbox
 
 PY = [Path("/opt/venv"), Path("/opt/python/3.13")]
@@ -55,17 +55,71 @@ def test_command_network():
         assert _has_seq(head, flag, "none"), flag
 
 
+def test_command_fetches_the_open_folders_just_before_bwrap():
+    cmd = _cmd(mounts=[Mount(Path("/a"), "/storage/a"), Mount(Path("/b"), "/b", True)], network=True, env={"X": "1"},
+               fetch=("/py", "/run/s"))
+    at = cmd.index("bwrap")
+    assert cmd[at - 7:at] == ["/py", "-I", "-S", "-c", FETCH_SCRIPT, "/run/s", "2"] and cmd.index("pasta") < at
+    assert _has_seq(cmd, "--ro-bind-fd", "300", "/storage/a", "--bind-fd", "301", "/b") and _has_seq(cmd, "--setenv", "X", "1")
+    assert not any(a in ("/a", "/storage/a/..") for a in cmd)
+    with pytest.raises(ValueError):
+        _cmd(mounts=[Mount(Path("/a"), "/storage/a")])
+
+
+def _m(host, inside=None, rw=False):
+    return Mount(Path(host), inside or host, rw)
+
+
+def test_no_mount_is_made_inside_another():
+    outer, inner = _m("/x/top"), _m("/x/top/in")
+    assert lay_out([inner, outer]) == lay_out([outer, inner]) == [outer]  # it shows the same already
+    assert lay_out([_m("/x/top", "/storage/a"), _m("/x/top/in", "/storage/b", True)]) == [
+        _m("/x/top/in", "/storage/b", True), _m("/x/top", "/storage/a")]  # side by side: what Storage nodes give
+    assert lay_out([outer, outer]) == [outer] and lay_out([]) == []
+    assert lay_out([_m("/x/a"), _m("/x/ab")]) == [_m("/x/a"), _m("/x/ab")]
+    for bad in ([outer, _m("/x/top/in", rw=True)], [_m("/x/top", rw=True), inner], [outer, _m("/y", "/x/top/in")],
+                [_m("/a", "/s"), _m("/b", "/s")], [outer, _m("/y", "/z/../x/top/in")], [_m("/a", "/s"), _m("/a", "/s", True)]):
+        for order in (bad, bad[::-1]):
+            with pytest.raises(ValueError, match="lies inside"):
+                lay_out(order)
+
+
+@pytest.mark.parametrize("inside", ["/", "/usr", "/usr/bin", "/lib64/x", "/etc/ssl", "/proc", "/dev/shm", "/tmp", "/tmp/..",
+                                    "//usr/bin", "/a/../usr", "relative", "/opt/venv", "/opt/venv/lib", "/opt"])
+def test_no_mount_is_made_over_the_sandboxs_own_places(inside):
+    with pytest.raises(ValueError, match="own"):
+        lay_out([_m("/x", inside)], PY)
+
+
+async def test_a_bwrap_without_descriptors_refuses_mounts(tmp_path, monkeypatch):
+    sb, seen = _capture(monkeypatch, tmp_path, network=False)
+    answers = [(0, "    --ro-bind SRC DEST", "")]
+
+    async def run(*cmd, **kw):
+        return answers[-1]
+
+    monkeypatch.setattr(systemd, "_run", run)
+    kw = dict(python="python", limits=Limits(), network=False, timeout_s=10)
+    with pytest.raises(SandboxUnavailable, match="bubblewrap"):
+        await sb.spawn(["true"], mounts=[Mount(tmp_path, "/s")], **kw)
+    assert seen == {}
+    await sb.spawn(["true"], mounts=[], **kw)
+    answers.append((0, "    --ro-bind-fd FD DEST  Bind", ""))  # updated meanwhile
+    await sb.spawn(["true"], mounts=[Mount(tmp_path, "/s")], **kw)
+    assert seen["fetch"][0] == sb.base_python
+
+
 def test_command_view():
     rw = Mount(Path("/data/storage/a"), "/storage/a", writable=True)
     ro = Mount(Path("/data/storage/b"), "/storage/b")
-    cmd = _cmd(mounts=[rw, ro])
+    cmd = _cmd(mounts=[rw, ro], fetch=("/py", "/run/s"))
     for flag in ("--die-with-parent", "--unshare-pid", "--new-session", "--clearenv"):
         assert flag in cmd, flag
     assert _has_seq(cmd, "--size", "536870912", "--tmpfs", "/tmp")
     for p in PY:
         assert _has_seq(cmd, "--ro-bind", str(p), str(p))
-    assert _has_seq(cmd, "--bind", "/data/storage/a", "/storage/a")
-    assert _has_seq(cmd, "--ro-bind", "/data/storage/b", "/storage/b")
+    assert _has_seq(cmd, "--bind-fd", "300", "/storage/a")
+    assert _has_seq(cmd, "--ro-bind-fd", "301", "/storage/b")
     assert _has_seq(cmd, "--ro-bind", "/usr", "/usr")
     assert _has_seq(cmd, "--chdir", "/tmp")
     home = str(Path.home())

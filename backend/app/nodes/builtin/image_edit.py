@@ -21,18 +21,20 @@ import hashlib
 import io
 import json
 import os
-import tempfile
+import stat
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
-from app.nodes.builtin.video_render import _content_name, _frame, _inside, _regular
+from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount, opened
+from app.nodes.builtin.video_render import _content_name, _frame, keep_take
+from app.nolinks import Folder
 from app.providers.base import Usage
 from app.providers.catalog import Catalog
 from app.render import hosting
@@ -125,18 +127,20 @@ class ImageEditConfig(BaseModel):
 @dataclass
 class _Prep:
     spec: dict
-    source: Path
+    source: str  # its path in the frames folder
     source_name: str  # sha256 hex + suffix: what gets hosted
-    out: Path
-    out_rel: str
+    out: str  # its path in the frames folder, links resolved
+    out_rel: str  # as the spec says it
+    replaces: bool  # there is a still at `out` already
     price: float
     mounts: dict[str, StorageMount]
+    folders: dict[str, Folder]  # of the mounts, by port: open for the whole work of the node
     lines: list[str] = field(default_factory=list)
 
     def fingerprint(self, config: ImageEditConfig) -> str:
         return json.dumps({"spec": self.spec, "config": config.model_dump(mode="json"), "cost": self.price,
                            "lines": list(self.lines), "source": self.source_name,
-                           "replaces": os.path.lexists(self.out)}, sort_keys=True, default=str)
+                           "replaces": self.replaces}, sort_keys=True, default=str)
 
 
 def _parse_spec(value: Any, config: ImageEditConfig) -> dict:
@@ -164,22 +168,31 @@ def _parse_spec(value: Any, config: ImageEditConfig) -> dict:
     return spec
 
 
-def _out_path(root: Path, value: str) -> Path:
-    """The output file: a new or existing regular .png inside the folder, never through a link."""
+def _out_path(frames: Folder, value: str) -> str:
+    """The output file's path in the folder: a new or existing regular .png, never through a link that leads out."""
     p = PurePosixPath(value)
     if p.is_absolute() or "\\" in value or ".." in p.parts or "\x00" in value or "://" in value:
         raise NodeError(f"spec.out: {value!r} must be a relative path inside the folder (no '..', not absolute)")
     if p.suffix.lower() != ".png":
         raise NodeError(f"spec.out: {value!r} must end in .png")
-    real_root = Path(os.path.realpath(root))
-    dest = real_root / value
-    parent = Path(os.path.realpath(dest.parent))
-    if not _inside(real_root, parent):
-        raise NodeError(f"spec.out: {value!r} leads outside the folder")
-    dest = parent / dest.name
-    if os.path.lexists(dest) and not _regular(dest):
+    try:
+        rel = frames.place(value)
+        there = _there(frames, rel)
+    except OSError:
+        raise NodeError(f"spec.out: {value!r} leads outside the folder") from None
+    if there is not None and not stat.S_ISREG(there.st_mode):
         raise NodeError(f"spec.out: {value!r} exists and is not a regular file")
-    return dest
+    return rel
+
+
+def _there(frames: Folder, rel: str) -> os.stat_result | None:
+    """What is at a path from Folder.place(), or None."""
+    parent, _, name = rel.rpartition("/")
+    try:
+        with frames.sub(parent) as folder:
+            return folder.look(name)
+    except FileNotFoundError:
+        return None
 
 
 def _first_image(body: dict) -> str | None:
@@ -255,14 +268,14 @@ class ImageEdit(NodeType):
             if not mounts[port].writable:
                 raise NodeError(f"storage {port}: must be read-write")
         if config.provider != "together":
-            return mounts
-        hosted = Path(os.path.realpath(mounts["hosted"].host))
-        frames = Path(os.path.realpath(mounts["frames"].host))
-        if _inside(hosted, frames) or _inside(frames, hosted):
+            return {"frames": mounts["frames"]}
+        hosted, frames = mounts["hosted"].host, mounts["frames"].host
+        if hosted.around(frames) or frames.around(hosted):
             raise NodeError("storage hosted: the public folder overlaps the frames folder")
         return mounts
 
-    def _prepare(self, ctx, inputs: dict, config: ImageEditConfig) -> _Prep:
+    def _prepare(self, ctx, inputs: dict, config: ImageEditConfig, mounts: dict[str, StorageMount],
+                 folders: dict[str, Folder]) -> _Prep:
         """Every free check and the price. Reads only: no network, no writes."""
         self._token(config.secret)
         if type(self).client_factory is None:
@@ -270,9 +283,8 @@ class ImageEdit(NodeType):
         price = config.price(ctx.catalog)
         if price is None:
             raise NodeError(f"model {config.resolved_model}: no known price; set price_per_image in the config")
-        mounts = self._mounts(ctx, config)
         spec = _parse_spec(inputs.get("spec"), config)
-        frames = mounts["frames"].host
+        frames = folders["frames"]
         try:
             source = _frame(frames, "image", spec["image"])
         except NodeError as e:
@@ -289,14 +301,17 @@ class ImageEdit(NodeType):
         lines.append(f"frames: {frames}")
         if config.provider == "together":
             lines.append(f"hosted: {mounts['hosted'].host}")
-        if os.path.lexists(out) and not config.unique:
+        replaces = _there(frames, out) is not None
+        if replaces and not config.unique:
             lines.append("the existing still at out is kept as a numbered take")
-        return _Prep(spec, source, _content_name(source), out, spec["out"], price, mounts, lines)
+        return _Prep(spec, source, _content_name(frames, source), out, spec["out"], replaces, price, mounts, folders, lines)
 
     async def quote(self, ctx, inputs, config) -> Quote:
-        prep = self._prepare(ctx, inputs, config)
-        if config.provider == "deepinfra":
-            self._deepinfra_body(prep, config)  # a doomed body fails here, before anyone approves a price
+        mounts = self._mounts(ctx, config)
+        with opened(mounts.values()) as folders:
+            prep = self._prepare(ctx, inputs, config, mounts, folders)
+            if config.provider == "deepinfra":
+                self._deepinfra_body(prep, config)  # a doomed body fails here, before anyone approves a price
         ctx.run_state()[_QUOTED] = prep.fingerprint(config)
         return Quote(prep.price, tuple(prep.lines))
 
@@ -304,8 +319,18 @@ class ImageEdit(NodeType):
 
     async def run(self, ctx, inputs, config):
         quoted = ctx.run_state().pop(_QUOTED, None)
+        with ExitStack() as open_folders:
+            try:
+                mounts = self._mounts(ctx, config)
+                folders = open_folders.enter_context(opened(mounts.values()))
+            except NodeError as e:
+                raise NodeError(f"{e}; nothing was sent") from None
+            return await self._run(ctx, inputs, config, quoted, mounts, folders)
+
+    async def _run(self, ctx, inputs, config, quoted, mounts: dict[str, StorageMount], folders: dict[str, Folder]) -> dict:
+        frames = folders["frames"]
         try:
-            prep = self._prepare(ctx, inputs, config)
+            prep = self._prepare(ctx, inputs, config, mounts, folders)
         except NodeError as e:
             raise NodeError(f"{e}; nothing was sent") from None
         if quoted is None:
@@ -318,14 +343,14 @@ class ImageEdit(NodeType):
             payload = self._deepinfra_body(prep, config)  # checked against in_schema before any network use
         async with type(self).client_factory() as client:
             if config.provider == "together":
-                hosted = prep.mounts["hosted"].host
+                hosted = folders["hosted"]
                 hosting.sweep(hosted, time.time())
                 try:
-                    url = hosting.host(prep.source, hosted, config.hosted_base_url)
+                    url = hosting.host(frames, prep.source, hosted, config.hosted_base_url)
                 except (ValueError, OSError) as e:
                     raise NodeError(f"hosting failed: {e}; nothing was sent") from None
                 if url.rsplit("/", 1)[-1] != prep.source_name:
-                    raise NodeError(f"{prep.source.name} changed since the approved card; nothing was sent")
+                    raise NodeError(f"{PurePosixPath(prep.source).name} changed since the approved card; nothing was sent")
                 try:
                     await hosting.check_served(url, client)
                 except ValueError as e:
@@ -357,19 +382,20 @@ class ImageEdit(NodeType):
                 except httpx.HTTPError:
                     pass  # falls through to "no PNG"
         data = self._decode(body)
-        out, out_rel = prep.out, prep.out_rel
+        out, out_rel = PurePosixPath(prep.out), prep.out_rel
         if config.unique:
             raw = out.with_name(f"{out.stem}.raw.{hashlib.sha256(data).hexdigest()[:8]}.png")
-            self._write(raw, data)  # the image is paid for: keep it if sizing fails
+            self._write(frames, str(raw), data)  # the image is paid for: keep it if sizing fails
             try:
-                data = self._fit(data, prep.source)
+                data = self._fit(data, frames, prep.source)
             except (NodeError, ImportError) as e:
                 raise NodeError(f"{e}; the raw result is saved as {raw.name} in the output folder") from None
-            raw.unlink(missing_ok=True)
+            with frames.sub(str(raw.parent)) as folder:
+                folder.drop(raw.name)
             name = f"{out.stem}.{hashlib.sha256(data).hexdigest()[:8]}.png"
             out = out.with_name(name)
             out_rel = str(PurePosixPath(out_rel).with_name(name))
-        self._write(out, data)
+        self._write(frames, str(out), data)
         mount = prep.mounts["frames"]
         brief = " ".join(prep.spec["instruction"].split())[:200]
         return {
@@ -384,9 +410,13 @@ class ImageEdit(NodeType):
         """The native-endpoint body: the one source frame inline as a data URL. Fails closed on any key the
         model's published in_schema does not list (the provider would silently ignore it)."""
         allowed = DEEPINFRA_IN_SCHEMA.get(config.resolved_model, DEEPINFRA_IN_SCHEMA[DEEPINFRA_MODEL])
-        if prep.source.stat().st_size > MAX_SOURCE_BYTES:
+        try:
+            with prep.folders["frames"].open_file(prep.source) as f:
+                raw = f.read(MAX_SOURCE_BYTES + 1)
+        except OSError as e:
+            raise NodeError(f"spec.image: cannot be read ({e.strerror}); nothing was sent") from None
+        if len(raw) > MAX_SOURCE_BYTES:
             raise NodeError(f"spec.image: larger than {MAX_SOURCE_BYTES // 1024 // 1024} MB; nothing was sent")
-        raw = prep.source.read_bytes()
         if not raw.startswith(_PNG):
             raise NodeError("spec.image: must be a PNG; nothing was sent")
         body: dict = {"prompt": prep.spec["instruction"],
@@ -400,16 +430,23 @@ class ImageEdit(NodeType):
         return body
 
     @staticmethod
-    def _fit(data: bytes, source: Path) -> bytes:
+    def _fit(data: bytes, frames: Folder, source: str) -> bytes:
         """The result as a PNG of exactly the source frame's size: scaled to cover, centre-cropped."""
-        size = _png_size(source.read_bytes()[:32])
+        try:
+            with frames.open_file(source) as f:
+                raw = f.read()
+        except OSError as e:
+            raise NodeError(f"the request was billed but the source frame cannot be read ({e.strerror}); "
+                            "it is not resubmitted") from None
+        size = _png_size(raw[:32])
         if size is not None and size == _png_size(data[:32]):
             return data  # already the frame's size: no decoding needed
         from PIL import Image, UnidentifiedImageError
+        from app.raster import open_image
         try:
-            with Image.open(source) as src:
+            with open_image(io.BytesIO(raw)) as src:
                 size = src.size
-            with Image.open(io.BytesIO(data)) as img:
+            with open_image(io.BytesIO(data)) as img:
                 img = img.convert("RGB")
                 scale = max(size[0] / img.width, size[1] / img.height)
                 w, h = max(size[0], round(img.width * scale)), max(size[1], round(img.height * scale))
@@ -437,19 +474,17 @@ class ImageEdit(NodeType):
         return data
 
     @staticmethod
-    def _write(out: Path, data: bytes) -> None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=hosting.TMP_PREFIX, suffix=".png")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(tmp, 0o644)
-            if os.path.lexists(out):
-                k = 1
-                while os.path.lexists(out.with_name(f"{out.stem}.take{k}.png")):
-                    k += 1
-                os.rename(out, out.with_name(f"{out.stem}.take{k}.png"))
-            os.replace(tmp, out)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+    def _write(frames: Folder, rel: str, data: bytes) -> None:
+        out = PurePosixPath(rel)
+        with frames.sub(str(out.parent), make=True) as folder:
+            f, tmp = folder.new_file(hosting.TMP_PREFIX, ".png")
+            try:
+                with f:
+                    f.write(data)
+                    os.fchmod(f.fileno(), 0o644)
+                if folder.look(out.name) is not None:
+                    keep_take(folder, out.stem, out.suffix)
+                folder.rename(tmp, out.name)
+            except BaseException:
+                folder.drop(tmp)
+                raise

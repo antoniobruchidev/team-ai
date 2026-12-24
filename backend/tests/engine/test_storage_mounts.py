@@ -1,5 +1,6 @@
 """Wired Storage folders are mounted into the code that runs, and only those."""
 import asyncio
+import errno
 import json
 import os
 import sys
@@ -18,7 +19,8 @@ from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
-from app.nodes.subprocess_runner import cap_text, run_python, tree_size
+from app.nolinks import Folder
+from app.nodes.subprocess_runner import cap_text, run_python
 from app.providers.catalog import Catalog
 from app.sandbox import Mount
 from app.store.runs import RunStore
@@ -145,6 +147,74 @@ async def test_refused_at_run(manager, settings, tmp_path, sb):
     await _approve(manager, wf)
     assert await _failures(manager, wf) == ["storage media: this folder holds the harness tokens"]
     assert sb.calls == []
+
+
+def _keeps_changing(monkeypatch, under):
+    """os.path.realpath as Python 3.11 and 3.12 have it when a link becomes a folder during the call."""
+    real = os.path.realpath
+
+    def realpath(path, *args, **kw):
+        if os.fspath(path).startswith(os.fspath(under)):
+            raise OSError(errno.EINVAL, "Invalid argument", path)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+@pytest.mark.parametrize("kind", ["folder", "managed"])
+async def test_a_folder_whose_path_keeps_changing_is_not_mounted(manager, settings, tmp_path, sb, monkeypatch, kind):
+    media = tmp_path.resolve() / "media" if kind == "folder" else settings.data_dir.resolve() / "storage/t/s1"
+    media.mkdir(parents=True)
+    wf = _wf({"kind": kind, "access": "read", **({"path": str(media)} if kind == "folder" else {})})
+    await _approve(manager, wf)
+    _keeps_changing(monkeypatch, media)
+    [why] = await _failures(manager, wf)
+    assert (why == CODE_WAITS if kind == "folder" else "keeps changing" in why) and sb.calls == []
+
+
+async def test_a_folder_that_changes_after_the_gate_is_not_mounted(manager, tmp_path, sb, monkeypatch):
+    """The gate passed; then the path leads elsewhere at one look and back at the next, or cannot be looked up. The other
+    folder is approved with the same code, for another workflow, so no missing approval stops the mount."""
+    media, other = tmp_path.resolve() / "media", tmp_path.resolve() / "other"
+    media.mkdir()
+    other.mkdir()
+    cfg = {"kind": "folder", "path": str(media), "access": "read"}
+    wf = _wf(cfg)
+    await _approve(manager, _wf({**cfg, "path": str(other)}))
+    await _approve(manager, wf)
+    approved, real = manager._code_approved, os.path.realpath
+    for away in ({0, 1}, {2, 3}, set(range(99)), "fails"):  # real_path looks twice for each answer
+        looks = []
+
+        def realpath(path, *args, **kw):
+            if os.fspath(path) != str(media):
+                return real(path, *args, **kw)
+            looks.append(1)
+            if away == "fails":
+                raise OSError(errno.EINVAL, "Invalid argument", path)
+            return str(other) if len(looks) - 1 in away else str(media)
+
+        with monkeypatch.context() as m:
+            def then_it_changes(*args):
+                said = approved(*args)
+                if args[1] == "py":
+                    m.setattr(os.path, "realpath", realpath)
+                return said
+
+            m.setattr(manager, "_code_approved", then_it_changes)
+            why = await _failures(manager, wf)
+        assert looks and all(x.host != other for call in sb.calls for x in call["mounts"]), away
+        assert why or away == {2, 3}, away
+        sb.calls.clear()
+
+
+def test_an_app_gets_no_folder_or_program_whose_path_keeps_changing(settings, tmp_path, monkeypatch):
+    from app.nodes.builtin.app_service import mount_problem, program_problem
+    from app.sandbox.paths import refused_reason
+    _keeps_changing(monkeypatch, tmp_path.resolve() / "app")
+    path = str(tmp_path.resolve() / "app")
+    for why in (mount_problem(path, settings), program_problem(path, settings), refused_reason(path, settings)):
+        assert why and "keeps changing" in why
 
 
 async def test_swap_after_gate_waits(manager, settings, tmp_path, sb):
@@ -286,7 +356,7 @@ async def test_read_only_mount_is_not_watched(tmp_path):
     assert await _run("import time\ntime.sleep(1.5)\nresult = 1", [m]) == {"result": 1}
 
 
-def test_tree_size_never_follows_symlinks(tmp_path):
+def test_the_size_never_follows_symlinks(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "big").write_bytes(b"x" * (5 * 1024 * 1024))
@@ -295,7 +365,8 @@ def test_tree_size_never_follows_symlinks(tmp_path):
     (root / "small").write_bytes(b"x" * 100)
     (root / "big-link").symlink_to(outside / "big")
     (root / "sub" / "dir-link").symlink_to(outside)
-    assert tree_size(root) == 100
+    with Folder(root) as folder:
+        assert folder.size() == 100
 
 
 async def test_overshoot_then_exit_fails(tmp_path):
@@ -522,3 +593,45 @@ async def test_an_apply_never_fetches_an_unapproved_server_storage(manager, sett
         if not manager.is_live(rec.id):
             break
         await asyncio.sleep(0.01)
+
+
+async def test_the_folder_of_a_node_without_code_is_the_one_that_was_checked(manager, tmp_path, monkeypatch):
+    """Such a node's wires have no text of their own: only the Storage node's text guards the folder."""
+    from types import SimpleNamespace
+
+    from app.engine.runner import NodeContext
+    chosen, other = tmp_path.resolve() / "chosen", tmp_path.resolve() / "other"
+    chosen.mkdir()
+    other.mkdir()
+    wf = Workflow(name="T", slug="t", nodes=[
+        Node(id="s1", type="storage", config={"kind": "folder", "path": str(chosen), "access": "read-write"}),
+        Node(id="un", type="unhost", config={})],
+        edges=[Edge(id="e1", source="s1", source_port="files", target="un", target_port="hosted")])
+    await _approve(manager, wf)
+    node_type = manager.registry.get("unhost")
+    ctx = NodeContext(manager, SimpleNamespace(workflow=wf, registry=manager.registry, slug="t", run_id="r", goal=None), "un", None)
+    real, n, looked = os.path.realpath, 0, True
+    while looked:
+        n, looks = n + 1, []
+
+        def realpath(path, *args, **kw):
+            if os.fspath(path) == str(chosen):
+                looks.append(1)
+                if len(looks) == n:  # the link goes just before this look
+                    chosen.unlink()
+                    chosen.mkdir()
+            return real(path, *args, **kw)
+
+        chosen.rmdir()
+        chosen.symlink_to(other)
+        with monkeypatch.context() as m:
+            m.setattr(os.path, "realpath", realpath)
+            try:
+                assert [str(x.host) for x in ctx.storage_mounts(node_type, node_type.Config())] == [str(chosen)], n
+            except NodeError:
+                pass
+        looked = len(looks) >= n
+        if chosen.is_symlink():
+            chosen.unlink()
+            chosen.mkdir()
+    assert n > 1

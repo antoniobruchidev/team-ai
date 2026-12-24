@@ -168,10 +168,12 @@ class _Boxes:
     skipped: set[str] = field(default_factory=set)
 
 
-def unpack(wf: Workflow, registry: Registry, *, wired: set[Target] | frozenset = frozenset()) -> Unpacked:
+def unpack(wf: Workflow, registry: Registry, *, wired: set[Target] | frozenset = frozenset(),
+           whole: bool = False) -> Unpacked:
     """`wired` holds (box id, input) pairs that count as wired with no wire: a run that seeds a
-    box's inputs directly (a test) feeds them itself."""
-    nodes, edges, boxes = _unpack(wf.nodes, wf.edges, registry, set(wired), ())
+    box's inputs directly (a test) feeds them itself. `whole`: every box input counts as wired, so
+    no node is left out; not for a run."""
+    nodes, edges, boxes = _unpack(wf.nodes, wf.edges, registry, set(wired), (), whole)
     if nodes is not wf.nodes:
         wf = wf.model_copy(update={"nodes": nodes, "edges": edges})
     return Unpacked(workflow=wf, inputs=boxes.inputs, outputs=boxes.outputs, skipped=boxes.skipped)
@@ -257,12 +259,12 @@ class _Flat:
 
 
 def _flatten(graph: InnerGraph, registry: Registry, prefix: str, title: str,
-             stack: tuple[str, ...]) -> _Flat:
+             stack: tuple[str, ...], whole: bool = False) -> _Flat:
     """Unpack a box's inner graph and prefix its ids with `prefix`. Every box input counts as
     wired inside: whether it is wired outside is for the box's own skip rule, so a nested box
     never reports an outer box's unwired input as its own."""
     inner_wired: set[Target] = {tuple(t) for i in graph.inputs for t in i.targets}
-    nodes, edges, boxes = _unpack(graph.nodes, graph.edges, registry, inner_wired, stack)
+    nodes, edges, boxes = _unpack(graph.nodes, graph.edges, registry, inner_wired, stack, whole)
 
     def resolve_in(t: Target) -> list[Target]:
         return boxes.inputs.get(t[0], {}).get(t[1], [t])
@@ -296,7 +298,7 @@ def _flatten(graph: InnerGraph, registry: Registry, prefix: str, title: str,
 
 
 def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from_outside: set[Target],
-            stack: tuple[str, ...]) -> tuple[list[Node], list[Edge], _Boxes]:
+            stack: tuple[str, ...], whole: bool = False) -> tuple[list[Node], list[Edge], _Boxes]:
     """Unpack every box among `nodes`. `wired_from_outside` holds (node, port) pairs wired by the
     enclosing box's inputs, which count as wired here. With no box, `nodes` and `edges` come
     back as they were given."""
@@ -311,7 +313,7 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
             raise UnpackError("a box cannot contain itself")
         inner_stack = stack if node.type == GROUP_TYPE else (*stack, node.type)
         title = node.title or node.id
-        flat = _flatten(graph, registry, node.id, title, inner_stack)
+        flat = _flatten(graph, registry, node.id, title, inner_stack, whole)
         flat.nodes = {
             nid: n.model_copy(update={"position": Position(x=node.position.x + n.position.x,
                                                            y=node.position.y + n.position.y)})
@@ -323,7 +325,7 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
             if e.source == node.id and e.source_port not in flat.outputs:
                 raise UnpackError(f"{title}: no port {e.source_port}")
         # The skip rule, once per box: the inputs wired nowhere lose their wires.
-        unwired = [i.name for i in graph.inputs if (node.id, i.name) not in wired]
+        unwired = [] if whole else [i.name for i in graph.inputs if (node.id, i.name) not in wired]
         skipped = _spread(flat, set(unwired), registry)
         for o in graph.outputs:
             if (source := flat.outputs[o.name][0]) in skipped:

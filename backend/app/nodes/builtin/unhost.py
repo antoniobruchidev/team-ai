@@ -42,4 +42,5 @@ class Unhost(NodeType):
         if not mount.writable:
             raise NodeError("storage hosted: must be read-write")
         # hosting.unhost validates the name; it never leaves the hosted folder
-        return {"removed": hosting.unhost(mount.host, name)}
+        with mount.open() as folder:
+            return {"removed": hosting.unhost(folder, name)}

@@ -13,7 +13,7 @@ To only use TeamAI, run the one-command installer: see [Install TeamAI with one 
 
 Code nodes run in a sandbox that needs three things on Linux. The backend checks them once at startup.
 
-- bubblewrap: `bwrap --version` prints a version (`sudo apt install bubblewrap` if not).
+- bubblewrap: `bwrap --version` prints a version (`sudo apt install bubblewrap` if not). Nodes with a folder, and package installs, need one with `--bind-fd`: version 0.10 or newer, or an older one with your system's security updates (`bwrap --help` lists the option). Without it they stop with `sandbox unavailable: this bubblewrap cannot be given folders safely`.
 - `passt`, for nodes with network and package installs: `sudo apt install passt`. Network also needs `nft` and `ip`: `nft --version`, `ip -V` (`sudo apt install nftables iproute2`).
 - A systemd user session: `systemctl --user status` works.
 

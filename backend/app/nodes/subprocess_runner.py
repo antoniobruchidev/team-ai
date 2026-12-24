@@ -12,7 +12,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from app.nodes.base import NodeError, StorageMount
+from app.nodes.base import NodeError, StorageMount, opened
+from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text, shares_loopback
 from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
 from app.sandbox.localrelay import LocalRelay
@@ -210,24 +211,16 @@ def cap_text(cap_bytes: int) -> str:
     return mb_text(cap_bytes // (1024 * 1024))
 
 
-def tree_size(root: Path, stop: threading.Event | None = None) -> int:
-    """Bytes in the files under root, never following a symlink; stops early once stop is set."""
-    total = 0
-    todo = [str(root)]
-    while todo and not (stop is not None and stop.is_set()):
-        try:
-            with os.scandir(todo.pop()) as entries:
-                for e in entries:
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            todo.append(e.path)
-                        elif e.is_file(follow_symlinks=False):
-                            total += e.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return total
+async def folder_growth(folder: Folder, sm: StorageMount, base: int, stop: threading.Event | None = None) -> str | None:
+    """Why a writable Storage, open as `folder`, is over its cap, or None. `base`: its size at the start."""
+    if await asyncio.to_thread(folder.size, stop) - base > sm.cap_bytes:
+        return f"storage full (limit {cap_text(sm.cap_bytes)})"
+    return None
+
+
+async def start_size(folder: Folder, sm: StorageMount, stop: threading.Event | None = None) -> int:
+    """What growth is counted from: a folder counts only what a run adds to it; a managed one counts everything in it."""
+    return await asyncio.to_thread(folder.size, stop) if sm.kind == "folder" else 0
 
 
 async def _drain(stream: asyncio.StreamReader | None) -> None:
@@ -296,7 +289,7 @@ async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[s
                 yield Wires([], {k: url if v == PROXY_URL else v for k, v in PROXY_ENV.items()
                                  if k != "TEAMAI_PROXY_SOCKET"}, [port])
             else:
-                folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-"))
+                folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-", dir=os.path.realpath(tempfile.gettempdir())))
                 await proxy.start(folder)
                 yield Wires([Mount(folder, PROXY_DIR, writable=False)], dict(PROXY_ENV), [])
         else:
@@ -338,7 +331,7 @@ async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None],
             if shares_loopback(sandbox):
                 yield Wires([], dict(LOOPBACK_DIRECT), await relay.listen())
             else:
-                folder = Path(tempfile.mkdtemp(prefix="teamai-local-"))
+                folder = Path(tempfile.mkdtemp(prefix="teamai-local-", dir=os.path.realpath(tempfile.gettempdir())))
                 socks = await relay.start(folder)
                 env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))
                 yield Wires([Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env, **LOOPBACK_DIRECT}, [])
@@ -403,12 +396,13 @@ async def run_python(
             local_relay(local, on_warn or on_log, sandbox) as relayed:
         if local:
             extra = {**(extra or {}), "local": local_namespace(local, relayed.ports)}
-        return await _run_python(
-            code, inputs, outputs, timeout_s, on_log, cancelled, goal=goal, python=python, extra=extra,
-            secrets=secrets, limits=limits, network=network if hosts is None else False, lan=lan,
-            host_ports=host_ports, mounts=[*mounts, *proxied.mounts, *relayed.mounts], storage=storage,
-            on_spend=on_spend, on_warn=on_warn, on_pod=on_pod, env={**proxied.env, **relayed.env}, sandbox=sandbox,
-            masked=masked, relay_ports=[*proxied.ports, *relayed.ports])
+        with opened(sm for sm in storage if sm.writable) as folders:
+            return await _run_python(
+                code, inputs, outputs, timeout_s, on_log, cancelled, goal=goal, python=python, extra=extra,
+                secrets=secrets, limits=limits, network=network if hosts is None else False, lan=lan,
+                host_ports=host_ports, mounts=[*mounts, *proxied.mounts, *relayed.mounts], storage=storage,
+                on_spend=on_spend, on_warn=on_warn, on_pod=on_pod, env={**proxied.env, **relayed.env}, sandbox=sandbox,
+                masked=masked, relay_ports=[*proxied.ports, *relayed.ports], folders=folders)
 
 
 async def _run_python(
@@ -436,8 +430,10 @@ async def _run_python(
     sandbox: Any = None,
     masked: Sequence[str] = (),
     relay_ports: Sequence[int] = (),
+    folders: dict[str, Folder],
 ) -> dict:
-    """storage: wired Storage folders; each port's input becomes the path the code sees, and
+    """folders: the writable Storage folders, open, by port.
+    storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
     on_spend: the code gets spend(service, quantity); each call reaches on_spend as it is made,
     with the service masked and the quantity unchecked. Without it the code has no spend.
@@ -464,15 +460,13 @@ async def _run_python(
     if storage:
         inputs = dict(inputs)
         for sm in storage:
-            mount = Mount(sm.host, sm.inside, sm.writable)
+            mount = Mount(sm.host.for_mount(), sm.inside, sm.writable, folders.get(sm.port))
             mounts.append(mount)
             inputs[sm.port] = sandbox.path_inside(mount)
     watched = [sm for sm in storage if sm.writable]
     stop_scans = threading.Event()  # a scan running in its thread ends at its next folder
     try:
-        # A folder counts only what the run adds to it; a managed one counts everything in it.
-        start_size = [await asyncio.to_thread(tree_size, sm.host, stop_scans) if sm.kind == "folder" else 0
-                      for sm in watched]
+        base = {sm.port: await start_size(folders[sm.port], sm, stop_scans) for sm in watched}
         spawned = await sandbox.spawn(
             [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
             mounts=mounts, timeout_s=timeout_s, **({"host_ports": host_ports} if host_ports else {}),
@@ -567,9 +561,9 @@ async def _run_python(
             await asyncio.sleep(0.1)
 
     async def over_cap(stop: threading.Event) -> str | None:
-        for sm, base in zip(watched, start_size):
-            if await asyncio.to_thread(tree_size, sm.host, stop) - base > sm.cap_bytes:
-                return f"storage full (limit {cap_text(sm.cap_bytes)})"
+        for sm in watched:
+            if full := await folder_growth(folders[sm.port], sm, base[sm.port], stop):
+                return full
         return None
 
     async def watch_storage() -> str:
