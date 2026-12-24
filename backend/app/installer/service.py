@@ -80,9 +80,11 @@ def files_ready(paths: Paths) -> bool:
 
 
 def other_copies(paths: Paths) -> list[str]:
-    """Settings that name other copies of the Operator's programs. On a Mac those would start in the person's desktop
+    """Settings that name other copies of the Operator's programs, or another sudo. TeamAI refuses to start the Operator
+    with them. On a Mac those would start in the person's desktop
     session, where they could act as the person, so the installer takes them out."""
-    names = ("HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE") if mac.HERE else ()
+    names = ("HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE",
+             "HARNESS_OPERATOR_SUDO") if mac.HERE else ()
     return [name for name in names if env_get(paths.app / ".env", name) is not None]
 
 

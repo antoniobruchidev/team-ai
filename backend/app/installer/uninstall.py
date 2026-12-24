@@ -416,6 +416,9 @@ def _show(ctx: "Ctx", plan: _Plan) -> None:
         elif _listed("group", USER):
             goes.append(f"the Operator's group, {USER}")
         goes.append(f"the Operator's sudo rule, {_sudoers()}{'' if plan.user else ', if it is still there'}")
+        if mac.HERE:
+            goes.append("what closes SSH, cron and at to that user: /etc/ssh/sshd_config.d/010-teamai-operator.conf, and its "
+                        "name in /var/at/cron.deny and /var/at/at.deny")
         if going := [str(folder) for folder in plan.folders if folder not in plan.aside]:
             goes.append(f"the Operator's folders, {' and '.join(going)}")
     if mac.HERE:
@@ -521,7 +524,8 @@ def _commands(ctx: "Ctx", plan: _Plan) -> dict[str, list[str]]:
     paths, home, harness = ctx.paths, str(_home()), str(_harness())
     commands = {}
     if plan.user:
-        if _system("/usr/bin/crontab").exists():
+        # On a Mac the script does it: crontab refuses, to root too, a user who is in cron.deny.
+        if not mac.HERE and _system("/usr/bin/crontab").exists():
             commands["timers"] = ["sudo", mac.program("crontab"), "-u", USER, "-r"]
         commands["stop"] = ["sudo", mac.program("pkill"), "-KILL", "-u", USER]
         talks = [str(_home() / name) for name in _TALKS] if _home() in plan.folders else []

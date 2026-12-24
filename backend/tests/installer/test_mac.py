@@ -480,7 +480,7 @@ def test_no_other_way_is_in_the_installers_code(m):
 
 
 def test_settings_for_other_copies_of_the_operators_programs_go(m, paths):
-    names = ["HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE"]
+    names = ["HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE", "HARNESS_OPERATOR_SUDO"]
     paths.data.mkdir(parents=True, mode=0o700)
     (paths.app / "workflows").mkdir(parents=True, exist_ok=True)
     (paths.app / "workflows").chmod(0o700)
@@ -501,6 +501,17 @@ def test_the_person_is_told_of_macos_own_question_and_what_to_do_after_a_no(m, p
     with pytest.raises(m.system.StepFailed, match="Full Disk Access"):
         m.subscription.operator_setup(launchd.sys, paths, m.state.State(paths.config / "x", agents=["claude"]))
     assert "macOS may" in launchd.said and "administer" in launchd.said
+
+
+def test_the_person_is_told_what_the_operators_setup_writes_elsewhere_before_it_does(m, paths, pythons):
+    launchd = Launchd(m, answers=["n"])
+    with pytest.raises(m.system.Declined):
+        m.subscription.operator_setup(launchd.sys, paths, m.state.State(paths.config / "x", agents=["claude"]))
+    script = (Path(__file__).resolve().parents[3] / "scripts/setup-operator-user-macos.sh").read_text()
+    for name in ("CRON_DENY", "AT_DENY", "SSHD_DENY"):
+        file = re.search(f"^{name}=/private(.+)$", script, re.MULTILINE)[1]
+        assert file in launchd.said, file
+    assert not [c for c in launchd.calls if "setup-operator-user" in c]
 
 
 def test_the_operators_places(m):
@@ -613,6 +624,8 @@ def test_the_commands_of_an_uninstall(m, paths):
     commands = m.uninstall._commands(ctx, m.uninstall._look(ctx))
     assert list(commands) == ["stop", "measure", "prepare", "logins", "archive", "own", "uninstall", "root"]
     assert all(shutil.which(word) != word or word.startswith("/") for command in commands.values() for word in command[1:2])
+    # crontab refuses a user who is in cron.deny, also to root: the script removes the table itself.
+    assert "timers" not in commands
     assert commands["uninstall"] == ["sudo", "/bin/bash", f"{paths.app}/scripts/setup-operator-user-macos.sh", "--uninstall",
                                      "--delete-work"]
     assert commands["own"][-2:] == ["{}", ";"]

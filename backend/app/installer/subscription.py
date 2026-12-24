@@ -390,6 +390,7 @@ def _run_setup(sys: System, script: list[str]) -> None:
            f"The Operator runs as a user of its own, {USER}. Your home folder stays open, so the Operator can read "
            "every file in there that is open to other users.")
     if mac.HERE:
+        sys.say(mac.ELSEWHERE)
         sys.say(mac.MAY_ASK)
     result = sys.sudo(f"{why} This script makes that user, gives it a copy of what it needs, and lets your account "
                       "start and stop it. It can take a few minutes.", script, attach=True, cwd=_ANYWHERE)

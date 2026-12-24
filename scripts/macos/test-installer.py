@@ -39,6 +39,7 @@ OLD, NEWER, BROKEN = "0.4.0", "0.4.1", "0.4.2"
 OLD_BUILD = ("20261110", "7a2384641584ab9984221fcb0fc9265df465922af71be71410529e2a9c3f0540",
              "d27d59a722db9f69926eb6d9564071247221f45a04da920ea7f3001c97e32f9b")
 LABEL, OPERATOR = "dev.antoniobruchi.teamai", "harness-operator"
+SSHD_DENY, PROFILE = "/private/etc/ssh/sshd_config.d/010-teamai-operator.conf", "/private/var/lib/harness/bin/operator.sb"
 AGENT = HOME / f"Library/LaunchAgents/{LABEL}.plist"
 DATA, CONFIG = HOME / ".local/share/teamai", HOME / ".config/harness"
 COMMAND = f"curl -fsSL https://127.0.0.1:{PORT}/teamai.sh | bash"
@@ -296,6 +297,9 @@ def leftovers() -> set[str]:
         found.add("the job")
     if run(f"sudo grep -s {OPERATOR} /private/var/at/cron.deny /private/var/at/at.deny").returncode == 0:
         found.add("the Operator's name in cron.deny or at.deny")
+    for file in (SSHD_DENY, PROFILE, f"/private/var/at/tabs/{OPERATOR}"):
+        if run(f"sudo test -e {file}").returncode == 0:
+            found.add(file)
     return found
 
 
@@ -382,6 +386,11 @@ def operator() -> None:
              Answer(r"user in to Codex[\s\S]*Run it\? \[y/N\] ?$", "n", limit=1),  # it needs an account
              Answer(r"What now\?[\s\S]*Choose \[\d+\]: ?$", "continue", limit=1), ALLOW, *YES_TO_SUDO]
     done = terminal("setup", "teamai setup", setup)
+    told, asked = done.text.find(SSHD_DENY.removeprefix("/private")), done.text.find("setup-operator-user-macos.sh")
+    check("the file for SSH is told before sudo writes it", 0 <= told < asked, (told, asked))
+    check("SSH is closed to the Operator, and its programs have their profile",
+          f"DenyUsers {OPERATOR}" in out(f"sudo cat {SSHD_DENY}") and run(f"sudo test -s {PROFILE}").returncode == 0)
+    check("no setting goes around the Operator's own session", "HARNESS_OPERATOR_" not in (APP / ".env").read_text())
     way = "/private/var/lib/harness/bin/run-as-operator"
     check("Claude and Codex start only in the Operator's own session", f"sudo {way} claude auth login" in done.text
           and f"sudo {way} codex login --device-auth" in done.text and f"-u {OPERATOR} -H /private/var/lib/{OPERATOR}/.local" not in done.text,
@@ -468,6 +477,8 @@ def uninstall() -> None:
     named = {str(DATA), str(CONFIG), str(HOME / ".local/share/harness"), str(HOME / ".local/state/teamai"),
              str(HOME / ".local/share/teamai-backups")}
     check("only what it named is left", left <= named, left - named)
+    check("the file for SSH, the profile and the cron table are gone",
+          all(run(f"sudo test -e {file}").returncode == 1 for file in (SSHD_DENY, PROFILE, f"/private/var/at/tabs/{OPERATOR}")))
     tars = sorted((DATA / "operator-archive").glob("*.tar"))
     names = [name for tar in tars for name in tarfile.open(tar).getnames()]
     check("the Operator's files are in the copy, without the sign-in", {"repos/demo/linked", "operator/own/note.md",
