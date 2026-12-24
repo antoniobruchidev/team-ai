@@ -619,6 +619,33 @@ def test_the_commands_of_an_uninstall(m, paths):
     assert "codex" not in " ".join(commands["archive"]).split()  # root's copy of the program
 
 
+APPLES_OWN = "/usr/sbin/cfprefsd\n/System/Library/Frameworks/Security.framework/trustd\n/usr/libexec/lsd\n"
+
+
+@pytest.mark.parametrize("left,ends", [([APPLES_OWN], True), (["/bin/bash\n" + APPLES_OWN, APPLES_OWN], True),
+                                       (["/private/var/lib/harness-operator/.local/bin/claude\n"], False)])
+def test_what_launchd_starts_again_for_the_operators_session_is_not_waited_for(m, paths, monkeypatch, left, ends):
+    """Where sudo asks for the password each time, there is always one of them by the next look."""
+    ctx = m.cli.Ctx(Launchd(m).sys, paths, operator(m, paths))
+    plan = m.uninstall._look(ctx)
+    plan.commands = m.uninstall._commands(ctx, plan)
+    ctx.sys._approved.update(map(tuple, plan.commands.values()))
+    monkeypatch.setattr(m.uninstall, "WAIT_S", 0.05)
+    monkeypatch.setattr(m.uninstall, "POLL_S", 0.01)
+    shown = list(left)
+
+    def run(argv, **_):
+        if argv[0] == "/bin/ps":
+            assert argv == ["/bin/ps", "-U", "harness-operator", "-o", "comm="]
+            return m.system.Result(0, shown.pop(0) if len(shown) > 1 else shown[0], "")
+        return m.system.Result(0, "", "")  # pkill always finds some
+    monkeypatch.setattr(ctx.sys, "run", run)
+    if ends:
+        return m.uninstall._end_processes(ctx.sys, plan)
+    with pytest.raises(m.system.StepFailed, match="do not end"):
+        m.uninstall._end_processes(ctx.sys, plan)
+
+
 def test_going_on_after_a_cut_uses_the_copy_that_was_made(m, paths, tmp_path):
     state = operator(m, paths)
     folder = paths.data / m.uninstall.ARCHIVE

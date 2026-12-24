@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.installer.system import Declined, Result, StepFailed, System
+from app.installer.system import SUDO_TIMEOUT, Declined, Result, StepFailed, System
 
 from .fakes import FakeSystem
 
@@ -421,3 +421,12 @@ def test_show_is_for_the_terminal_only(tmp_path):
     system.say("one")
     system.show("two")
     assert out.getvalue() == "one\ntwo\n" and "two" not in (tmp_path / "log").read_text()
+
+
+def test_an_approved_command_waits_for_a_password(tmp_path, monkeypatch):
+    """Whoever goes for a coffee after the yes still finds the question for the password."""
+    box, given = System(tmp_path / "log"), []
+    monkeypatch.setattr(box, "run", lambda argv, **options: given.append(options["timeout"]) or Result(0, "", ""))
+    box._approved.add(("sudo", "x"))
+    box.run_approved(["sudo", "x"])
+    assert given == [SUDO_TIMEOUT]

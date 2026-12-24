@@ -136,7 +136,7 @@ class System:
             self._told_password = True
             self.say(PASSWORD)
 
-    def run_approved(self, argv: list[str], *, timeout: float | None = 60, cwd: str | None = None,
+    def run_approved(self, argv: list[str], *, timeout: float | None = SUDO_TIMEOUT, cwd: str | None = None,
                      private: bool = False, read_from: BinaryIO | None = None,
                      write_to: BinaryIO | None = None) -> Result:
         if tuple(argv) not in self._approved:
