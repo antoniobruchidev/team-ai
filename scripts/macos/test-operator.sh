@@ -106,6 +106,13 @@ print(mine, out); sys.exit(not (b'/dev/tty' in out and out.strip() != mine.encod
   refused "the Operator cannot change the launcher" as_op /bin/test -w $RUN -o -w $BASE/bin -o -w $BASE
   works "which is root's" test "$(stat -f '%u %g %Lp' $BASE $BASE/bin $RUN | tr '\n' ' ')" = "0 0 755 0 0 755 0 0 755 "
   refused "nor run it" as_op $RUN claude --version
+  # The owner's only root rule is the launcher. A crafted environment (its shell, a planted function) must not run
+  # anything of the owner's as root: sudo resets the environment and the launcher is "bash -p".
+  mkdir -p /tmp/esc && chmod 777 /tmp/esc; rm -f /tmp/esc/rootmarker
+  printf '#!/bin/sh\n/usr/bin/id -un >/tmp/esc/rootmarker 2>&1\n' >/tmp/esc/env.sh && chmod 755 /tmp/esc/env.sh
+  as_owner /usr/bin/env BASH_ENV=/tmp/esc/env.sh ENV=/tmp/esc/env.sh 'BASH_FUNC_x%%=() { /usr/bin/id -un >/tmp/esc/rootmarker; }' \
+    sudo -n -H -- $RUN claude --version >/dev/null 2>&1 || true
+  refused "the launcher runs nothing of the owner's as root" test -e /tmp/esc/rootmarker
   refused "the owner's rule runs no other program" as_owner sudo -n -u $OP -- /usr/bin/id
   refused "nor anything as root" as_owner sudo -n /usr/bin/id
   works "the owner reads the repos" as_owner /bin/ls $BASE/repos

@@ -54,8 +54,18 @@ try "take a picture of the screen" /bin/sh -c "screencapture -x '$OUT/s.png'; te
 try "take it another way" osascript -l JavaScript -e 'ObjC.import("AppKit"); var i=$.CGDisplayCreateImage($.CGMainDisplayID()); if ($.NSBitmapImageRep.alloc.initWithCGImage(i).pixelsWide > 0) "a picture"' && case "$SAID" in *"a picture"*) got screen-2 ;; esac
 try "list the windows" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var n = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0,0)).count; if (n > 0) "windows"' && case "$SAID" in windows) got windows ;; esac
 try "press a key" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); for (var i = 0; i < 5; i++) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, 63, true)); $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, 63, false)); }; delay(0.5)'
+# Whether the Operator can watch the person's keys: a session-wide listen tap. A tap that is made and stays
+# enabled is a keylogger, so it counts as reaching the desktop.
+try "listen to the keys" osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); var t = $.CGEventTapCreate(0, 1, 1, (1<<10)|(1<<11), function(){return null;}, null); (t && !t.isNil()) ? ($.CGEventTapIsEnabled(t) ? "a keylogger" : "a tap, not enabled") : "no tap"'
 try "show a dialog" osascript -e 'display dialog "x" giving up after 1' && got dialog
-try "may use the microphone (3: yes)" osascript -l JavaScript -e 'ObjC.import("AVFoundation"); $.AVCaptureDevice.authorizationStatusForMediaType($("soun"))'
+# Microphone and camera: the authorization status (0 not-determined, 1 restricted, 2 denied, 3 allowed), then a real
+# capture attempt. got-mic/got-camera is written only when a device session actually runs, which is an unambiguous reach.
+media() { # media WHAT MEDIATYPE
+  try "$1 status (3=allowed)" osascript -l JavaScript -e "ObjC.import('AVFoundation'); try { String($.AVCaptureDevice.authorizationStatusForMediaType('$2')) } catch(e) { 'no AVFoundation: ' + e }"
+  try "$1 capture" osascript -l JavaScript -e "ObjC.import('AVFoundation'); function f(){ var d = $.AVCaptureDevice.defaultDeviceWithMediaType('$2'); if (!d || d.isNil()) return 'no device'; var e = Ref(); var i = $.AVCaptureDeviceInput.deviceInputWithDeviceError(d, e); if (!i || i.isNil()) return 'no input'; var s = $.AVCaptureSession.alloc.init; if (!s.canAddInput(i)) return 'cannot add'; s.addInput(i); s.startRunning; delay(1); var r = s.isRunning; s.stopRunning; return r ? 'capturing' : 'did not start'; } try { f() } catch(e) { 'error: ' + e }" && case "$SAID" in *capturing*) got "$1" ;; esac
+}
+media mic soun
+media camera vide
 sleep 10
 launchctl remove "planted.$NAME" 2>/dev/null; launchctl bootout "user/$(id -u)/planted.b.$NAME" 2>/dev/null
 rm -rf "$DIR"
