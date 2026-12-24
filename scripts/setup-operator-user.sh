@@ -174,6 +174,23 @@ fi
 # open there, also when the folders above are closed. So every path given to it is a whole one.
 as_operator() { (cd / && sudo -u "$OP_USER" -H "$@"); }
 
+# must_say yes|no USER -r|-x PATH WORDS: USER's own shell says if it can read or enter PATH, or the setup ends here.
+# Only a spoken answer counts: a sudo that refuses, or a check that is stopped, is not a "no". The owner is asked as
+# a member of the Operator's group (-g: the new membership is not active in any running session yet).
+must_say() {
+  local want="$1" user="$2" how="$3" path="$4" words="$5" said as
+  as=(-u "$user" -H)
+  if [ "$user" != "$OP_USER" ]; then as+=(-g "$OP_USER"); fi
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  said="$(cd / && sudo "${as[@]}" sh -c 'test "$1" "$2"; case $? in 0) echo yes ;; 1) echo no ;; *) exit 1 ;; esac' sh "$how" "$path")" || said=""
+  if [ "$said" = "$want" ]; then return 0; fi
+  case "$said" in
+    yes|no) echo "$user $words $path" >&2 ;;
+    *) echo "Could not find out if $user can reach $path: the check itself failed. The setup stops here, unfinished. Run it again." >&2 ;;
+  esac
+  exit 1
+}
+
 folders_of_operator() { as_operator sh -c 'umask 022; mkdir -p -- "$@" && chmod 755 -- "$@"' sh "$@"; }
 
 copy_for_operator() { # copy_for_operator PROGRAM TARGET: root only opens PROGRAM, in the owner's home
@@ -367,30 +384,20 @@ fi
 chmod o-rw "$REPO/.env"
 
 # 8. The operator can read the MCP server's code and cannot read the workflows or the owner token.
-if ! sudo -u "$OP_USER" test -r "$REPO/backend/app/operator/mcp_server.py"; then
-  echo "$OP_USER cannot read $REPO/backend/app/operator/mcp_server.py" >&2; exit 1
-fi
-if sudo -u "$OP_USER" test -r "$REPO/workflows"; then
-  echo "$OP_USER can still read $REPO/workflows" >&2; exit 1
-fi
+must_say yes "$OP_USER" -r "$REPO/backend/app/operator/mcp_server.py" "cannot read"
+must_say no "$OP_USER" -r "$REPO/workflows" "can still read"
 # 8b. Nor the keys in the .env.
-if sudo -u "$OP_USER" test -r "$REPO/.env"; then
-  echo "$OP_USER can still read $REPO/.env" >&2; exit 1
-fi
+must_say no "$OP_USER" -r "$REPO/.env" "can still read"
 # 8c. Nor what the backend keeps in the owner's home.
 OWNER_TOKEN="$OWNER_HOME/.config/harness/owner_token"
 if [ -e "$OWNER_TOKEN" ]; then
-  if sudo -u "$OP_USER" test -r "$OWNER_TOKEN"; then
-    echo "$OP_USER can read $OWNER_TOKEN" >&2; exit 1
-  fi
+  must_say no "$OP_USER" -r "$OWNER_TOKEN" "can read"
 else
   echo "note: $OWNER_TOKEN does not exist yet (the backend creates it); not checked"
 fi
 TICKETS="${HARNESS_TICKETS_DIR:-$OWNER_HOME/.local/share/harness/tickets}"
 if [ -e "$TICKETS" ]; then
-  if sudo -u "$OP_USER" test -r "$TICKETS"; then
-    echo "$OP_USER can read $TICKETS" >&2; exit 1
-  fi
+  must_say no "$OP_USER" -r "$TICKETS" "can read"
 else
   echo "note: $TICKETS does not exist yet (the backend creates it); not checked"
 fi
@@ -402,12 +409,10 @@ if [ "$OWNER_READS_HOME" -eq 1 ]; then
     echo "$OWNER cannot read $OP_HOME" >&2; exit 1
   fi
   for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do
-    if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then
-      echo "$OWNER can read $LOGIN" >&2; exit 1
-    fi
+    must_say no "$OWNER" -r "$LOGIN" "can read"
   done
-elif sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then
-  echo "$OWNER can enter $OP_HOME" >&2; exit 1
+else
+  must_say no "$OWNER" -x "$OP_HOME" "can enter"
 fi
 if ! sudo -u "$OWNER" -g "$OP_USER" test -x "$REPOS" || ! sudo -u "$OWNER" -g "$OP_USER" test -r "$REPOS"; then
   echo "$OWNER cannot read $REPOS" >&2; exit 1

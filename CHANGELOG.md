@@ -14,6 +14,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - An image or a video that a workflow wrote is opened only as one of the usual formats. Before, a PostScript file under the name of an image started Ghostscript, if it is installed, on your computer and outside the sandbox when the Storage page showed its preview. Previews are made as before for PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF and ICO images, and for MP4, MOV, M4V, MKV, WebM, AVI and MPEG videos. Any other content gets the plain icon.
 - The size limit of a Storage folder can no longer be avoided by putting another folder in its place at the moment a node or an App starts. The folder that is measured is now always the one that the code gets.
 - Setting up the Operator's user makes an empty `.env`, readable only by you, when there is none yet. Before, a `.env` that you made after the setup could be readable by the Operator, with the provider keys in it. You can still copy `.env.example` over it with `cp .env.example .env`. If you made your `.env` after the setup, run `chmod 600 .env`, or run the setup again. If you installed TeamAI with the one command, your `.env` was closed already.
+- At its end, setting up the Operator's user checks that the Operator cannot read your workflows, keys and sign-in. A check that could not run no longer counts as passed: the setup stops and says so.
 
 ### Added
 
