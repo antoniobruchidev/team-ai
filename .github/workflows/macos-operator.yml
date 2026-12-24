@@ -2,6 +2,16 @@ name: Mac Operator
 on:
   push:
     branches: [feat/macos, "feat/macos-*"]
+    paths: # GitHub runs only a few Macs at a time
+      - "backend/app/operator/**"
+      - "backend/tests/operator/**"
+      - "backend/tests/agents/**"
+      - "backend/tests/macos/**"
+      - "backend/tests/api/test_operator*"
+      - "backend/pyproject.toml"
+      - "scripts/setup-operator-user-macos.sh"
+      - "scripts/macos/*operator*"
+      - ".github/workflows/macos-operator.yml"
 permissions:
   contents: read
 jobs:

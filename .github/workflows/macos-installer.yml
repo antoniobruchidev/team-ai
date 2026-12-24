@@ -2,6 +2,14 @@ name: Mac installer
 on:
   push:
     branches: [feat/macos, "feat/macos-*"]
+    paths: # GitHub runs only a few Macs at a time
+      - "backend/**"
+      - "frontend/**"
+      - "scripts/**"
+      - "workflows/**"
+      - "config/**"
+      - ".github/actions/test-python/**"
+      - ".github/workflows/macos-installer.yml"
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
