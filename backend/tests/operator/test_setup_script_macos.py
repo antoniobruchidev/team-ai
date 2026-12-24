@@ -124,6 +124,47 @@ def test_a_codex_path_that_is_not_codex_is_refused_by_name(tmp_path):
     assert r.returncode == 1 and "/usr/bin/true" in r.stderr
 
 
+def codex_check(tmp_path: Path, says: str, listed: str | None) -> subprocess.CompletedProcess:
+    codex = tmp_path / "vendor" / "bin" / "codex"
+    codex.parent.mkdir(parents=True)
+    codex.write_text(f"#!/bin/sh\n{says}\n")
+    codex.chmod(0o755)
+    if listed is not None:
+        (tmp_path / "checked").write_text(listed)
+    return subprocess.run(["bash", "-c", f'set -euo pipefail\nCODEX_CHECKED="{tmp_path}/checked"\nas_owner() {{ "$@"; }}\n'
+                           + 'fail() { echo "$*" >&2; exit 9; }\n' + block("check_codex_version() {", "\n}\n") + "\n}\n"
+                           + f'check_codex_version "{tmp_path}/vendor"; echo went on'], capture_output=True, text=True, timeout=20)
+
+
+LISTED = "# 0.169.0 is only named here\n\n0.169.1 51542779838\n"
+
+
+def test_a_codex_that_was_checked_on_a_mac_is_taken(tmp_path):
+    r = codex_check(tmp_path, "echo codex-cli 0.169.1", LISTED)
+    assert r.returncode == 0 and r.stdout == "went on\n", r.stderr
+
+
+@pytest.mark.parametrize("says, named", [("echo codex-cli 0.169.0", "Codex 0.169.0 was not"), ("echo codex-cli 0.169.10", "Codex 0.169.10 was not"),
+                                         ("echo codex-cli 0.169", "Codex 0.169 was not"), ("echo codex-cli '#'", "Codex # was not"),
+                                         ("echo codex-cli 51542779838", "was not"), ("exit 1", "does not say its version")])
+def test_another_codex_is_refused_with_what_to_do(tmp_path, says, named):
+    r = codex_check(tmp_path, says, LISTED)
+    assert r.returncode == 9 and named in r.stderr and "npm install -g @openai/codex@0.169.1" in r.stderr
+    assert "nothing was changed" in r.stderr.lower()
+
+
+@pytest.mark.parametrize("listed", [None, "", "# nothing\n"])
+def test_without_the_list_no_codex_is_taken(tmp_path, listed):
+    r = codex_check(tmp_path, "echo codex-cli 0.169.1", listed)
+    assert r.returncode == 9 and "checked" in r.stderr
+
+
+def test_the_version_is_asked_before_anything_is_made():
+    text = "\n".join(code())
+    assert text.index('check_codex_version "$CX_VENDOR"') < text.index("write_record\nfi")
+    assert text.index("as_owner() {") < text.index('check_codex_version "$CX_VENDOR"')
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="says what happens elsewhere")
 @pytest.mark.parametrize("args", [[], ["--uninstall"], ["--uninstall", "--delete-work"]])
 def test_it_changes_nothing_on_another_system(args):

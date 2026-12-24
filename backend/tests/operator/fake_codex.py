@@ -3,7 +3,7 @@
 (`--remote ADDR resume ID`). Imitates the shapes recorded in docs/superpowers/spikes/2026-11-16-codex-2b.md.
 
 Needs `websockets` (the venv's Python). Environment knobs: FAKE_CODEX_LOG (a JSON line per request,
-flushed as it arrives, plus the argv once: `argv` for the server, `pane_argv` for the pane), FAKE_CODEX_VERSION (0.169.0), FAKE_CODEX_TURN_S (0.3),
+flushed as it arrives, plus the argv once: `argv` for the server, `pane_argv` for the pane), FAKE_CODEX_VERSION (0.169.1: a Mac takes only one that was checked there), FAKE_CODEX_TURN_S (0.3),
 FAKE_CODEX_SIGNED_OUT, FAKE_CODEX_TOOL_ONLY=<n> (the first n turns end with a tool item and no
 reply), FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD (a side thread goes active with each turn, and
 again after it, with a reply of its own), FAKE_CODEX_STALE_ONCE (the first steer waits for its turn
@@ -28,7 +28,7 @@ import uuid
 from http import HTTPStatus
 from pathlib import Path
 
-VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.169.0")
+VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.169.1")
 TURN_S = float(os.environ.get("FAKE_CODEX_TURN_S", "0.3"))
 STARTED_DELAY_S = float(os.environ.get("FAKE_CODEX_STARTED_DELAY_S") or 0)
 TOOL_ONLY = int(os.environ.get("FAKE_CODEX_TOOL_ONLY") or 0)

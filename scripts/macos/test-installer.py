@@ -98,6 +98,10 @@ def make_releases(frontend: Path) -> None:
         assert text.count('"$SOURCE/releases/download/') == 2
         (folder / "teamai.sh").write_text(text.replace('"$SOURCE/releases/download/', f'"https://127.0.0.1:{PORT}/'))
 
+    listed, codex = repo / "scripts/macos/codex-checked.txt", re.search(
+        r'^CODEX_VERSION = "(.*?)"', (repo / "backend/app/installer/subscription.py").read_text(), re.MULTILINE)[1]
+    if not re.search(rf"^{re.escape(codex)} ", listed.read_text(), re.MULTILINE):  # a new one: the Mac Operator run checks it
+        listed.write_text(listed.read_text() + f"{codex} 0\n")
     current = (repo / "scripts/install.sh").read_text()
     pins = [re.search(rf'^{name}=".*"$', current, re.MULTILINE)[0]
             for name in ("PYTHON_BUILD", "PYTHON_SUM_ARM", "PYTHON_SUM_INTEL")]
@@ -399,6 +403,9 @@ def operator() -> None:
     check("`teamai setup` sets the Operator up", done.code == 0 and "Claude Code is signed in for the Operator" in done.text, done.text)
     check("Codex is the Mac's, and its sandbox works", "sandbox does not work" not in done.text
           and "0.169.1" in out(f"cd / && sudo -u {OPERATOR} -H /private/var/lib/{OPERATOR}/.local/bin/codex --version"), done.text[-1500:])
+    asked = out(f"cd {APP}/backend && .venv/bin/python -c 'from app.operator.agents.codex_config import supported; "
+                "print(supported(\"0.169.1\"), supported(\"0.169.99\"))'")
+    check("the installed TeamAI has the list of the Codex versions that were checked on a Mac", asked == "True False", asked)
     look("after `teamai setup`", OLD, operator=True)
     check("the running TeamAI may look into the Operator's repos without a new login",
           run("ls /private/var/lib/harness/repos").returncode == 0)

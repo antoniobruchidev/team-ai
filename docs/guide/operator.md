@@ -41,7 +41,7 @@ To use Codex, stop the Operator and set **Agent** to `Codex`. **Model** is optio
   ```
 
   Without it, Start is refused with "Codex isn't signed in: run sudo -iu harness-operator /var/lib/harness-operator/.local/bin/codex login --device-auth". The backend never reads or copies that login.
-- **The version.** TeamAI is built against Codex `0.169` (`npm i -g @openai/codex@0.169`). Any other minor version is refused at Start with the command to install the right one.
+- **The version.** TeamAI is built against Codex `0.169` (`npm i -g @openai/codex@0.169`). Any other minor version is refused at Start with the command to install the right one. On a Mac only the versions that were checked there are taken, by the setup script and at Start: `scripts/macos/codex-checked.txt` lists them.
 - **The pane** is Codex's own terminal, connected to a Codex server that runs as `harness-operator`; you can type into it as usual.
 - **Pushed wakes.** A wake arrives as a new turn when Codex is idle, and is added to the running turn when it is busy. Only Codex's answers are posted to the replies list, not its progress lines.
 - **The allowance.** When your ChatGPT plan's allowance runs out, Codex shows its own message in the pane, and the wake that hit it is not retried. It counts as delivered.

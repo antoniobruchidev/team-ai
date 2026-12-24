@@ -29,8 +29,9 @@ FAKE_CODEX = HERE.parent / "operator" / "fake_codex.py"
 SIGN_IN = ("Codex isn't signed in: run "
            + ("sudo /private/var/lib/harness/bin/run-as-operator codex" if MAC
               else "sudo -iu harness-operator /var/lib/harness-operator/.local/bin/codex") + " login --device-auth")
-VERSION = ("Codex 0.170.0 is not supported: install @openai/codex@0.169 "
-           f"(sudo scripts/setup-operator-user{'-macos' if MAC else ''}.sh --codex PATH).")
+VERSION = ("Codex 0.170.0 was not checked on a Mac, so the Operator does not start with it: install @openai/codex@0.169.1 "
+           "(sudo scripts/setup-operator-user-macos.sh --codex PATH)." if MAC else
+           "Codex 0.170.0 is not supported: install @openai/codex@0.169 (sudo scripts/setup-operator-user.sh --codex PATH).")
 SANDBOX = "Codex's sandbox does not work on this machine: use edit mode or another agent."
 
 

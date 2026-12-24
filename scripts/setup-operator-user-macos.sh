@@ -47,6 +47,7 @@ SUDOERS=/private/etc/sudoers.d/harness-operator
 RECORD=/private/var/db/teamai-operator.record
 OWNER="${SUDO_USER:-}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+CODEX_CHECKED="$REPO/scripts/macos/codex-checked.txt" # beside this script, whatever --repo says
 OPENCODE_SRC=""
 CODEX_SRC=""
 PYTHON=""
@@ -129,6 +130,20 @@ resolve_codex_vendor() {
   done
   echo "no Codex native binary for macOS found from $1 (expected the npm install's node_modules/.bin/codex)" >&2
   return 1
+}
+
+# Only a Codex that was checked on Macs (see profile_text: it may leave the profile). The person's own program says its
+# version, as the person. Start asks again, so another one put in its place meanwhile does not run either.
+check_codex_version() { # check_codex_version VENDOR-FOLDER
+  local checked found newest
+  checked="$(awk 'NF && $1 !~ /^#/ { print $1 }' "$CODEX_CHECKED" 2>/dev/null || true)"
+  [ -n "$checked" ] || fail "the list of the Codex versions that were checked on a Mac, $CODEX_CHECKED, is missing or empty: get TeamAI again. Nothing was changed."
+  newest="${checked##*$'\n'}"
+  found="$(as_owner "$1/bin/codex" --version </dev/null 2>/dev/null | awk '$1 == "codex-cli" { print $2 }' || true)"
+  [ -n "$found" ] || fail "$1/bin/codex does not say its version. Install one that was checked on a Mac: npm install -g @openai/codex@$newest. Nothing was changed."
+  if ! grep -F -x -e "$found" >/dev/null <<<"$checked"; then
+    fail "Codex $found was not checked on a Mac, so it is not set up. Install one that was, and run this again: npm install -g @openai/codex@$newest. Nothing was changed."
+  fi
 }
 
 # The folder of a git that works. /usr/bin/git only offers to install Apple's developer tools until they are there.
@@ -251,6 +266,8 @@ if [ "$PRINT_SUDOERS" -eq 1 ]; then
   sudoers_text
   exit 0
 fi
+
+as_owner() { (cd / && sudo -u "$OWNER" -H "$@"); }
 
 # In the Operator's own session, and from /, not from the folder of the start: a program that begins in it can read
 # what is open there, also when the folders above are closed. So every path given to it is a whole one.
@@ -661,7 +678,7 @@ case "$PYTHON" in
   *) fail "pass --python PATH, the whole path of a Python 3.11 or later (Apple's own is too old)" ;;
 esac
 GIT_DIR="$(git_folder)" || fail "git not found: install Apple's command line tools with 'xcode-select --install' and run this again"
-if [ -n "$CODEX_SRC" ]; then CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1; fi
+if [ -n "$CODEX_SRC" ]; then CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1; check_codex_version "$CX_VENDOR"; fi
 
 # 2. The folders around: root's, and nobody else can put a link in them.
 check_folders
@@ -815,7 +832,6 @@ fi
 #    staff, which every person's account is in.
 #    The .env is made, empty, when it is not there: one that an editor makes later is open to every user. It is not
 #    made through a link that leads to nothing: that would put a file in a place that nobody has looked at.
-as_owner() { (cd / && sudo -u "$OWNER" -H "$@"); }
 close_owners_files() {
   if as_owner /bin/test -L "$1/.env" && ! as_owner /bin/test -e "$1/.env"; then
     fail "$1/.env is a link that leads to nothing: remove it, or make the file that it leads to, and run this again"

@@ -23,7 +23,7 @@ from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
-from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, pane_overrides, supported
+from app.operator.agents.codex_config import overrides, pane_overrides, supported, unsupported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.transcript.codex import Conversation
 
@@ -36,11 +36,6 @@ SKILL = REPO / ".claude" / "skills" / "operator" / "SKILL.md"
 PANE_TOKEN_ENV = "HARNESS_CODEX_WS_TOKEN"
 # What the harness MCP server reads; Codex copies them from its own environment (env_vars).
 _SERVER_ENV = ["HARNESS_API", "HARNESS_OPERATOR_TOKEN", "HARNESS_SLUG", "HARNESS_AGENT", "PYTHONPATH"]
-
-
-def unsupported(found: str) -> str:
-    return (f"Codex {found} is not supported: install @openai/codex@{SUPPORTED_MINOR} "
-            f"(sudo {files.SETUP_SCRIPT} --codex PATH).")
 
 
 def _describe(exc: BaseException) -> str:

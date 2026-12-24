@@ -41,6 +41,9 @@ NODE="$(dirname "$(command -v node)")"
 CODEX_VERSION="$(sed -n 's/^CODEX_VERSION = "\([0-9.]*\)".*/\1/p' "$SOURCE/backend/app/installer/subscription.py")"
 as_owner /bin/bash -c "umask 002; PATH='$NODE':\$PATH npm install --silent --prefix ~/codex @openai/codex@$CODEX_VERSION" >"$OUT" 2>&1 || tail -5 "$OUT"
 CODEX=$OWNER_HOME/codex/node_modules/.bin/codex
+# A version that is new here is not on the list yet: this run is what puts it there.
+CHECKED=$APP/scripts/macos/codex-checked.txt
+if ! grep "^$CODEX_VERSION " $CHECKED >/dev/null; then echo "$CODEX_VERSION 0" | sudo tee -a $CHECKED >/dev/null; note "Codex $CODEX_VERSION is on this run's own list only"; fi
 works "the owner has Claude Code and Codex" sudo test -x $OWNER_HOME/.local/bin/claude -a -x $CODEX
 
 HAD_LIB=0; [ -e /private/var/lib ] && HAD_LIB=1
@@ -49,6 +52,9 @@ echo "== refusals, before anything is made"
 says "--podman is refused" "not available on a Mac" "$SETUP" --podman
 says "without sudo it is refused" "run this with sudo" "$SETUP" --owner $OWNER
 says "without --python it is refused" "pass --python" sudo "$SETUP" --owner $OWNER --repo $APP
+sudo cp $CHECKED /tmp/checked; echo "0.169.0 1" | sudo tee $CHECKED >/dev/null
+says "a Codex that was not checked on a Mac is refused, with the one to install" "Codex $CODEX_VERSION was not checked on a Mac, so it is not set up. Install one that was, and run this again: npm install -g @openai/codex@0.169.0" setup --codex $CODEX
+sudo cp /tmp/checked $CHECKED
 says "an owner that is a sudo word is refused" "no usable owner" sudo "$SETUP" --owner ALL --python "$PYTHON"
 sudo dscl . -create /Users/$OP UniqueID 399
 says "a user of the same name that is not ours is refused" "did not make" setup

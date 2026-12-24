@@ -13,7 +13,7 @@ import pytest
 
 from app.config import Settings
 from app.operator import files, macproc
-from app.operator.agents import server_proc
+from app.operator.agents import codex_config, server_proc
 from app.operator.agents.base import LaunchContext
 from app.operator.agents.codex import SIGN_IN, CodexAgent
 from app.operator.launcher import Launcher, SpawnSpec
@@ -141,6 +141,17 @@ async def test_the_codex_operator_starts_up_to_the_sign_in_and_leaves_nothing(se
         await asyncio.sleep(1)
         left = of_the_operator()
     assert left == []
+
+
+async def test_a_codex_that_was_not_checked_on_a_mac_does_not_start(settings, tmp_path, monkeypatch):
+    other = tmp_path / "codex-checked.txt"
+    other.write_text("0.169.0 1\n")
+    monkeypatch.setattr(codex_config, "CHECKED_ON_MAC", other)
+    work = settings.operator_dir / "mac-test"
+    files.ensure_memory(work)
+    ctx = LaunchContext(slug="mac-test", mode="edit", model="", token="t", resume=None, os_user=OP, work=work, perm=0o640)
+    with pytest.raises(RuntimeError, match=r"was not checked on a Mac.* install @openai/codex@0\.169\.0 "):
+        await CodexAgent(settings).launch(ctx)
 
 
 async def test_a_claude_session_runs_in_the_pane_and_ends_with_it(settings):
