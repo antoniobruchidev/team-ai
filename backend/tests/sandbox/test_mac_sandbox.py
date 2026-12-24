@@ -337,19 +337,39 @@ async def test_links_put_in_the_way_grant_nothing(sb, tmp_path, what):
 
 async def test_a_folder_replaced_by_another_run_ends_the_run_that_writes_there(sb, tmp_path):
     """No link this time: a real folder of the other run, put at the path of the given one."""
-    top = tmp_path.resolve()
-    (top / "store").mkdir()
-    (top / "mine").mkdir()
-    with Folder(top / "store") as opened:
-        mount = Mount(top / "store", "/s", True, opened)
-        victim = await _spawn(sb, "import time; time.sleep(50)", mounts=[mount])
-        _, _, err = await _run(sb, f"import os; os.chdir({str(top)!r}); os.rename('store', 'aside'); os.rename('mine', 'store')",
-                               mounts=[Mount(top, "/top", writable=True)])
-        assert err == b"", err
-        assert "was moved or replaced" in await asyncio.wait_for(victim.outcome(), 20)
-        with pytest.raises(SandboxUnavailable, match="another folder"):
-            await _spawn(sb, "print(1)", mounts=[mount])
-    assert _left(sb) == ([], [])
+    wrote, ended = [], []
+    for n in range(8):
+        top = tmp_path.resolve() / str(n)
+        (top / "store").mkdir(parents=True)
+        (top / "mine").mkdir()
+        with Folder(top / "store") as opened:
+            mount = Mount(top / "store", "/s", True, opened)
+            victim = await _spawn(sb, textwrap.dedent(f"""
+                import time
+                print("up", flush=True)
+                while True:
+                    try:
+                        with open({str(top / "store" / "log")!r}, "a") as f: f.write(f"{{time.time()}}\\n")
+                    except OSError: pass
+                    time.sleep(0.005)
+                """), mounts=[mount])
+            assert await asyncio.wait_for(victim.proc.stdout.readline(), 20) == b"up\n"
+            _, out, err = await _run(sb, f"import os, time; os.chdir({str(top)!r}); os.rename('store', 'aside'); "
+                                         "os.rename('mine', 'store'); print(time.time())",
+                                     mounts=[Mount(top, "/top", writable=True)])
+            assert err == "", err
+            hit = await asyncio.wait_for(victim.outcome(), 20)
+            assert hit and "was moved or replaced" in hit, hit
+            ended.append(time.time() - float(out))
+            log = top / "store" / "log"  # what it still wrote in the other run's folder
+            wrote.append(float(log.read_text().split()[-1]) - float(out) if log.exists() else 0.0)
+            with pytest.raises(SandboxUnavailable, match="another folder"):
+                await _spawn(sb, "print(1)", mounts=[mount])
+        assert _left(sb) == ([], [])
+    warnings.warn(f"folder replaced: last write in the other one after {', '.join(f'{s:.2f}' for s in wrote)} s, "
+                  f"run over after {', '.join(f'{s:.2f}' for s in ended)} s")
+    assert any(wrote), "the run never wrote in the other folder, so this shows nothing"
+    assert max(wrote) < 1.5, wrote  # looked for every 0.25 s; these computers are slow
 
 
 async def test_mounts_that_cannot_be_given_are_refused(sb, tmp_path):

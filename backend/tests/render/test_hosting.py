@@ -73,7 +73,7 @@ def test_sweep_deletes_only_old_hosted_files(tmp_path):
     o, f, mine = "a" * 64 + ".png", "b" * 64 + ".mp4", "c" * 64 + ".jpg"
     old, fresh, txt = tmp_path / o, tmp_path / f, tmp_path / "t.txt"
     other = tmp_path / "keep-me.png"  # an old hosted-type file not named by its hash: never swept
-    upper = tmp_path / ("A" * 64 + ".png")
+    upper = tmp_path / ("E" * 64 + ".png")  # not "A": a Mac's disk takes that for `old`
     for p in (old, fresh, txt, other, upper):
         p.write_bytes(b"x")
     _old(old, 25 * 3600, now)
@@ -100,7 +100,7 @@ def test_sweep_deletes_only_old_hosted_files(tmp_path):
     _old(sub, 25 * 3600, now)
     assert hosting.sweep(Folder(swept), now) == [o]
     assert sorted(p.name for p in swept.iterdir()) == sorted(
-        ["A" * 64 + ".png", f, mine, "d" * 64 + ".png", "keep-me.png", "t.txt"])
+        ["E" * 64 + ".png", f, mine, "d" * 64 + ".png", "keep-me.png", "t.txt"])
     assert target.exists() and inner.exists()
 
 

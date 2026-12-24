@@ -1,7 +1,9 @@
 """Opening files with no link on the way."""
 import errno
 import os
+import stat
 import sys
+import warnings
 
 import pytest
 
@@ -267,7 +269,7 @@ def test_as_written_resolves_only_links_that_no_run_can_make(tmp_path, monkeypat
 def test_who_may_write_in_a_folder(tmp_path, monkeypatch):
     from app import nolinks
     assert nolinks._only_root_writes("/") and nolinks._only_root_writes("/usr")
-    assert not any(map(nolinks._only_root_writes, ("/tmp", str(tmp_path), "/none")))
+    assert not any(map(nolinks._only_root_writes, (os.path.realpath("/tmp"), str(tmp_path), "/none")))
     monkeypatch.setattr(os, "geteuid", lambda: 0)  # a run is root too then
     assert not nolinks._only_root_writes("/")
 
@@ -351,9 +353,15 @@ def test_a_folder_has_one_spelling_on_a_real_mac(tmp_path):
         if os.path.exists(other):
             assert nolinks.real_path(other) == lib, other
             assert nolinks.real_path(other + "/no/such") == lib / "no/such", other
-    for other in (DATA + "/Users", "/USERS", "/users"):
+    for other in ("/USERS", "/users"):
         if os.path.exists(other):
             assert nolinks.as_written(other) == nolinks.Path("/Users"), other
+    # The disk's second place is spelled as the first only when nobody but root can change what is on the way.
+    way = [os.lstat(p) for p in ("/System", "/System/Volumes", DATA)]
+    warnings.warn(f"{DATA}: " + ", ".join(f"{stat.filemode(st.st_mode)} {st.st_uid}:{st.st_gid}" for st in way))
+    closed = all(st.st_uid == 0 and not st.st_mode & 0o022 for st in way)
+    assert nolinks.as_written(DATA + "/Users") == nolinks.Path("/Users" if closed else DATA + "/Users")
+    assert nolinks.real_path(DATA + "/Users") == nolinks.Path("/Users")
     assert nolinks.as_written("/tmp/x") == nolinks.real_path("/tmp/x") == nolinks.Path("/private/tmp/x")
     # A file with two names has no one name: it keeps the one it was asked by.
     (tmp_path / "one").write_text("x")
