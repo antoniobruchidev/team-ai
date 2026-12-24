@@ -149,8 +149,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
 - `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
 - `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:8ee4c098-->
-- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:ee23625e-->
-- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:d94050fb-->
+- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:71c316f2-->
+- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:74838cc9-->
 
 ## backend/
 
@@ -332,7 +332,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Registers the built-in node classes, and the group node, into the node registry. <!--hash:ebafed8f-->
 - `agent_step.py` — Agent step node: sends instructions and inputs to an Operator subagent and checks its text or JSON answer. <!--hash:8ff1dadd-->
-- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:398ae5cf-->
+- `app_service.py` — App node: runs an installed program in the sandbox as a long-lived service and exposes its approved ports. <!--hash:5d3378bf-->
 - `codespace.py` — Codespace node: runs commands in a throwaway GitHub Codespace, returns the result and deletes the Codespace. <!--hash:b01f656c-->
 - `condition.py` — Condition node: routes its input to a true or false output by evaluating an expression. <!--hash:b71788f5-->
 - `display.py` — Display node: shows markdown, clips or sandboxed HTML to the owner in a canvas window, optionally waiting for a button. <!--hash:ebfb6a03-->
@@ -555,7 +555,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_health.py` — Tests the health endpoint and the single-page app fallback that serves the built frontend. <!--hash:f5220dfc-->
 - `test_hooks_common.py` — Tests shared webhook helpers that parse JSON bodies strictly and read the post identifier header. <!--hash:e3a374f4-->
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
-- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:fe844aee-->
+- `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:20872429-->
 - `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:8df7129a-->
 - `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
@@ -615,7 +615,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_settings_services.py` — Tests the services settings API: listing, creating and updating paid services without echoing keys. <!--hash:8ff042ba-->
 - `test_shell_api.py` — Tests shell handoffs over HTTP and the socket: who may make, read, close and attach, and device locks. <!--hash:89e51516-->
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
-- `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:7b43de9c-->
+- `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:060a3155-->
 - `test_storage_races.py` — Swaps a folder in a Storage for a link while the Storage page and the image nodes use it: nothing outside may be touched. <!--hash:03d6b945-->
 - `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:6f521a14-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:c44949c6-->
@@ -772,7 +772,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `fake_podman.py` — Fake rootless Podman command used by Docker node tests, driven by files in a state directory. <!--hash:915cd4ef-->
 - `test_agent_step.py` — Tests the agent step node's ports derived from its config and its output handling. <!--hash:89dcf807-->
-- `test_app_service.py` — Tests the App node, which serves an installed program from the sandbox for the life of its run. <!--hash:bcbdd42b-->
+- `test_app_service.py` — Tests the App node, which serves an installed program from the sandbox for the life of its run. <!--hash:912d7796-->
 - `test_basic_nodes.py` — Tests the basic built-in nodes such as condition, display, goal, human input, loop and text. <!--hash:80ba9f78-->
 - `test_codespace_node.py` — Tests the codespace node: starting and running jobs in a GitHub codespace and its deadline and error handling. <!--hash:b23480fe-->
 - `test_display.py` — Tests the display node's ports and its HTML size cap. <!--hash:84169918-->
@@ -907,7 +907,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/render/
 
-- `test_hosting.py` — Tests hosting of rendered images: same-content files share one hosted name and reuse the existing copy. <!--hash:7f2562ce-->
+- `test_hosting.py` — Tests hosting of rendered images: same-content files share one hosted name and reuse the existing copy. <!--hash:45a84119-->
 - `test_ledger.py` — Tests the render ledger's run id format, duplicate-number checks and spec file reading and writing. <!--hash:57b271cd-->
 - `test_providers.py` — Tests the render providers' request building for image and video models, including validation and rejections. <!--hash:14ade5cf-->
 
@@ -919,7 +919,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
 - `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:8bc25a09-->
-- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:5ad3950c-->
+- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:87b0b380-->
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:f4f2c635-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:913f6397-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
@@ -998,7 +998,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:6d99662a-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
-- `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:e735fb05-->
+- `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:57c7212b-->
 - `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:3e32a664-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:860dfb69-->
@@ -1636,7 +1636,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ordinary-work.sh` — Tries an agent's ordinary work under the Operator's Mac profile: native builds, git over ssh, brew, Chromium, Swift; run by test-operator.sh. <!--hash:2388f7ac-->
 - `probe.sh` — Checks on a throwaway CI Mac what TeamAI needs from macOS: sandbox, Operator user and background service. <!--hash:02db6f60-->
 - `stand-in-service.py` — Stands in for the services of Claude Code and Codex in the Mac Operator test, so the real programs run one command without an account. <!--hash:e8514fc1-->
-- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, also where sudo asks for a password, and checks the Mac. <!--hash:bc999245-->
+- `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, also where sudo asks for a password, and checks the Mac. <!--hash:59f8c93c-->
 - `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:16c2a557-->
 
 ## scripts/macos/planted/

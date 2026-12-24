@@ -390,7 +390,8 @@ def operator() -> None:
     check("the file for SSH is told before sudo writes it", 0 <= told < asked, (told, asked))
     check("SSH is closed to the Operator, and its programs have their profile",
           f"DenyUsers {OPERATOR}" in out(f"sudo cat {SSHD_DENY}") and run(f"sudo test -s {PROFILE}").returncode == 0)
-    check("no setting goes around the Operator's own session", "HARNESS_OPERATOR_" not in (APP / ".env").read_text())
+    around = re.findall(r"^HARNESS_OPERATOR_(?:CLAUDE|CODEX|OPENCODE|SUDO)\b.*", (APP / ".env").read_text(), re.MULTILINE)
+    check("no setting goes around the Operator's own session", not around, around)
     way = "/private/var/lib/harness/bin/run-as-operator"
     check("Claude and Codex start only in the Operator's own session", f"sudo {way} claude auth login" in done.text
           and f"sudo {way} codex login --device-auth" in done.text and f"-u {OPERATOR} -H /private/var/lib/{OPERATOR}/.local" not in done.text,

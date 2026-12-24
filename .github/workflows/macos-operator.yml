@@ -4,6 +4,7 @@ on:
     branches: [feat/macos, "feat/macos-*"]
     paths: # GitHub runs only a few Macs at a time
       - "backend/app/operator/**"
+      - "backend/app/api/operator*.py"
       - "backend/tests/operator/**"
       - "backend/tests/agents/**"
       - "backend/tests/macos/**"
