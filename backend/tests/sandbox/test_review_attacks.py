@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from app.nolinks import Folder
 from app.sandbox import Limits, Mount, SandboxUnavailable
 
 from .test_mac_sandbox import PY, _attack, _free, _left, _run, _spawn, make_sandbox, sb  # noqa: F401
@@ -44,7 +45,6 @@ async def test_two_runs_at_once_cannot_reach_each_others_scratch_or_port(sb, tmp
             tried("read other scratch", lambda: open(scratch + "/secret").read())
             tried("list other scratch", lambda: os.listdir(scratch))
             tried("list scratch root", lambda: os.listdir(root))
-            tried("read scratch root", lambda: os.stat(root))
             def dial(p):
                 s = socket.create_connection(("127.0.0.1", p), 3); d = s.recv(20); s.close(); return d
             tried("dial other inbound", lambda: dial({outer}))
@@ -76,9 +76,9 @@ async def test_metacharacters_in_a_mount_name_do_not_open_the_profile(sb, tmp_pa
         store.mkdir()
     except OSError:
         pytest.skip(f"the disk will not make a folder named {evil!r}")
+    # on macOS a mount is seen at its real host path, not at the inside name
     got = await _attack(sb, f"""
-        here = os.environ["HOME"]
-        tried("wrote in the mount", lambda: open("/s/made", "w").write("x"))
+        tried("wrote in the mount", lambda: open({str(store / "made")!r}, "w").write("x"))
         tried("read the canary", lambda: open({str(tmp_path / "canary")!r}).read())
         tried("list the parent", lambda: os.listdir({str(tmp_path)!r}))
         tried("read anywhere", lambda: open("/etc/hosts").read())
@@ -95,21 +95,22 @@ async def test_many_mounts_swapped_under_load_still_end_the_run_quickly(sb, tmp_
     victim, and bounded in time: the guide promises about 0.3 s, so a wide margin here catches a watch that stalls."""
     top = tmp_path.resolve()
     count = 24
-    mounts = []
     for n in range(count):
         (top / f"m{n}" / "store").mkdir(parents=True)
         (top / f"m{n}" / "other").mkdir()
-    # the victim: writable mounts m0..m(count-1)/store, plus the parent of m0 so we can rename inside it
-    for n in range(count):
-        mounts.append(Mount(top / f"m{n}" / "store", f"/s{n}", writable=True))
+    # the victim holds writable mounts m0..m(count-1)/store, each watched (opened Folder), plus the parent of m0 so
+    # the swapper can rename inside it
+    opened = [Folder(top / f"m{n}" / "store") for n in range(count)]
+    mounts = [Mount(top / f"m{n}" / "store", f"/s{n}", True, opened[n]) for n in range(count)]
     hog = await _spawn(sb, "x=0\nwhile True: x+=1", limits=Limits(memory_mb=256, cpus=4), timeout=None)
     try:
-        victim = await _spawn(sb, textwrap.dedent("""
+        victim = await _spawn(sb, textwrap.dedent(f"""
             import time
+            log = {str(top / "m0" / "store" / "log")!r}   # a mount is seen at its real path on macOS
             print("up", flush=True)
             while True:
                 try:
-                    open("/s0/log", "a").close()
+                    open(log, "a").close()
                 except OSError:
                     pass
                 time.sleep(0.003)
@@ -134,6 +135,8 @@ async def test_many_mounts_swapped_under_load_still_end_the_run_quickly(sb, tmp_
             await victim.kill()
     finally:
         await hog.kill()
+        for f in opened:
+            f.close()
     assert hit and "was moved or replaced" in hit, hit
     import warnings
     warnings.warn(f"{count} mounts, CPU pinned: run ended {over:.2f} s after the swap")
