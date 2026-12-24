@@ -163,6 +163,30 @@ async def test_code_can_read_the_computers_name(sb):
     assert out.strip() == socket.gethostname(), err
 
 
+# What stays open on macOS 26 after macprofile.LEFT_OPEN, and fs-info of 27.
+LOOKED_AT = set("""consume-extension dynamic-code-generation exception-entitlement file-clone file-graft file-link file-lock
+    file-map-executable file-test-existence file-ungraft fs-info fs-snapshot-mount mach-bootstrap mach-derive-port
+    mach-task-exception-port-set mach-task-special-port* mach-task-special-port-get mach-task-special-port-set necp-client-open
+    process-codesigning process-exec-update-label process-fork process-info-codesignature process-info-sandbox-container
+    process-iopolicy* process-iopolicy-get process-iopolicy-set sandbox-check socket-ioctl socket-option-get socket-option-set
+    syscall-mach syscall-mig syscall-unix system-fcntl system-mac-syscall system-necp-client-action""".split())
+
+
+async def test_nothing_is_open_that_nobody_looked_at(sb, tmp_path):
+    """Seatbelt leaves some operations open under "deny default", and a new macOS can bring more: then this fails."""
+    folder = tmp_path / "ops"
+    folder.mkdir()
+    subprocess.run(["/usr/bin/clang", "-o", folder / "ops", Path(__file__).with_name("open_operations.c")], check=True)
+    known = subprocess.run([folder / "ops", "list"], capture_output=True, text=True, check=True).stdout
+    (folder / "list").write_text(known)
+    assert len(known.split()) > 150
+    code = f"import subprocess; print(subprocess.run([{str(folder / 'ops')!r}, 'check', {str(folder / 'list')!r}], capture_output=True, text=True).stdout)"
+    done, out, err = await _run(sb, code, mounts=[Mount(folder, "/ops")])
+    found = set(out.split())
+    assert "syscall-unix" in found, (out, err)
+    assert found - LOOKED_AT == set()
+
+
 async def test_the_environment_is_clean(sb, monkeypatch):
     monkeypatch.setenv("SECRET_OF_THE_BACKEND", "s3cret")
     _, out, err = await _run(sb, "import os, json; print(json.dumps(dict(os.environ)))", env={"MINE": "1"})

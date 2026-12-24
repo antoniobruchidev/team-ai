@@ -33,7 +33,8 @@ MACHINE = {
     "netstat": r"""echo "Active Internet connections (including servers)"
 echo "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)"
 echo "tcp4       0      0  127.0.0.1.7440         127.0.0.1.51000        ESTABLISHED"
-[ ! -e "$FAKE/port-taken" ] || echo "tcp4       0      0  127.0.0.1.7440         *.*                    LISTEN" """,
+[ ! -e "$FAKE/port-taken" ] || [ -e "$FAKE/silent" ] || echo "tcp4       0      0  127.0.0.1.7440         *.*                    LISTEN" """,
+    "nc": '[ "$1 $2 $3 $5" = "-z -w 2 7440" ] && [ "$4" = ::1 ] && [ -e "$FAKE/port-taken" ]',
     "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/disk3s5 100 10 ${FREE:-90000000} 10% /"',
     "xcode-select": r"""case "$1" in
   -p) [ -e "$FAKE/tools" ] ;;
@@ -233,6 +234,14 @@ def test_refusals_before_any_change(mac, sign, said):
     mac.run()
     assert mac.code == 1 and said in mac.said and "Nothing was changed." in mac.said
     assert mac.files() == before and not any(call.startswith("sudo") for call in mac.calls)
+
+
+def test_a_taken_port_is_refused_where_netstat_shows_nothing(mac):
+    """macOS 27: netstat ends well and shows a person no connection."""
+    (mac.fake / "port-taken").touch()
+    (mac.fake / "silent").touch()
+    mac.run()
+    assert mac.code == 1 and "Port 7440, which TeamAI uses, is taken" in mac.said
 
 
 def test_anothers_background_program_is_refused_and_ours_is_not(mac):

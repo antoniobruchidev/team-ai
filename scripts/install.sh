@@ -233,6 +233,10 @@ port_in_use() {
     while read -r _ _ _ address _ state _; do
       if [ "${address##*.}" = 7440 ] && [ "$state" = LISTEN ]; then return 0; fi
     done <<<"$(netstat -an -p tcp)"
+    # From macOS 27 on, netstat shows connections only to root, and says nothing about it: so the port is tried too.
+    for address in 127.0.0.1 ::1; do
+      if nc -z -w 2 "$address" 7440 >/dev/null 2>&1; then return 0; fi
+    done
     return 1
   fi
   for table in "$ROOT/proc/net/tcp" "$ROOT/proc/net/tcp6"; do

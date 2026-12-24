@@ -247,7 +247,7 @@ def _is_teamai(address: str) -> bool:
 def _listening(sys: System) -> set[int]:
     """The ports that programs on this computer listen on."""
     if mac.HERE:
-        return mac.listening_ports(sys)
+        return mac.listening_ports(sys, *PORTS)
     shown = sys.run(["ss", "-ltnH"])
     if shown.code:
         raise _GiveUp("Which ports are in use on this computer could not be read, so nothing was served: "

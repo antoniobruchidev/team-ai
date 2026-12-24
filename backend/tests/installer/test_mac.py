@@ -73,6 +73,7 @@ class Launchd:
         import io
         self.m, self.loaded, self.state, self.pid, self.runs = m, False, "running", 500, 1
         self.disabled, self.listening, self.calls, self.stuck, self.results = False, {}, [], False, {}
+        self.netstat_is_silent = False  # as on macOS 27
         self.output = io.StringIO()
         test = self
 
@@ -96,6 +97,11 @@ class Launchd:
             return result(0 if mine else 1, "".join(f"{pid}\n" for pid in mine), "")
         if argv[0] == "/bin/ps":
             return result(1, "", "")
+        if argv[0] == "/usr/bin/nc":
+            assert argv[1:4] == ["-z", "-w", "2"] and argv[4] in ("127.0.0.1", "::1")
+            return result(0 if int(argv[5]) in self.listening else 1, "", "")
+        if argv[0] == "/usr/sbin/netstat" and self.netstat_is_silent:
+            return result(0, "", "")
         if argv[0] == "/usr/sbin/netstat":
             return result(0, "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address  Foreign "
                              "Address  (state)\ntcp4  0  0  127.0.0.1.443  1.2.3.4.5  ESTABLISHED\n"
@@ -312,13 +318,22 @@ def test_a_port_that_opens_between_the_two_looks_is_not_anothers(m):
     assert m.mac.listeners(launchd.sys, 7440) == {500}
 
 
-def test_who_listens(m):
+@pytest.mark.parametrize("silent", [False, True])
+def test_who_listens(m, silent):
     launchd = Launchd(m)
+    launchd.netstat_is_silent = silent
     assert m.mac.listeners(launchd.sys, 7440) == set()
     launchd.listening = {7440: None}
     assert m.mac.listeners(launchd.sys, 7440) == {-1}  # another account's
     launchd.listening = {7440: 500}
     assert m.mac.listeners(launchd.sys, 7440) == {500}
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_the_ports_for_the_phone_that_are_taken(m, silent):
+    launchd = Launchd(m)
+    launchd.netstat_is_silent, launchd.listening = silent, {443: None, 22: None}
+    assert m.vpn._listening(launchd.sys) == {443}
 
 
 def test_a_start_that_fails_stops_trying_and_shows_the_log(m, paths, monkeypatch):

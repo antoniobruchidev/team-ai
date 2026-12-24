@@ -42,7 +42,7 @@ AFTER_A_NO = ("If macOS did not allow it: open System Settings, Privacy & Securi
               "terminal app there. Then quit that app, open it again and run the same command again.")
 _PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp", "du": "/usr/bin/du", "find": "/usr/bin/find",
              "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
-             "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill", "ps": "/bin/ps",
+             "mv": "/bin/mv", "nc": "/usr/bin/nc", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill", "ps": "/bin/ps",
              "rm": "/bin/rm", "rmdir": "/bin/rmdir", "sh": "/bin/sh", "tar": "/usr/bin/tar"}
 NETWORK = ("macOS asks you before a program that runs in the background, as TeamAI does, may reach other devices in your "
            "network. It does not ask for what the Terminal app starts. If a window asks about the local network, click "
@@ -253,7 +253,7 @@ def unload(sys: System) -> str:
         if time.monotonic() >= end:
             return _said(done) if done.code else "it did not end in time"
         time.sleep(POLL_S)
-    while had_port and PORT in listening_ports(sys) and time.monotonic() < end:
+    while had_port and listening_ports(sys, PORT) and time.monotonic() < end:
         time.sleep(POLL_S)  # one that stays taken is told by the next start
     return ""
 
@@ -263,24 +263,29 @@ def _said(done: Result) -> str:
 
 
 def listeners(sys: System, port: int) -> set[int]:
-    """The processes that listen on the port. -1 is one of another account, which only netstat shows."""
+    """The processes that listen on the port. -1 is one of another account, which lsof does not show."""
     def mine() -> set[int]:
         shown = sys.run([program("lsof"), "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"])  # an error when there is none
         return {int(line) for line in shown.out.split() if line.isdigit()}
     if found := mine():
         return found
-    if port not in listening_ports(sys):
+    if not listening_ports(sys, port):
         return set()
     return mine() or {-1}  # again: TeamAI may have opened it between the two looks
 
 
-def listening_ports(sys: System) -> set[int]:
+def listening_ports(sys: System, *asked: int) -> set[int]:
+    """Those of the asked ports that a program of any account listens on. From macOS 27 on, netstat shows connections only
+    to root, and says nothing about it: so each port is tried too, at the two addresses of this Mac's own loopback."""
     shown = sys.run([program("netstat"), "-an", "-p", "tcp"])
     if shown.code:
         raise StepFailed(f"Which ports are in use on this Mac could not be read: {_said(shown)}")
     lines = (line.split() for line in shown.out.splitlines())
     ports = (fields[3].rsplit(".", 1)[-1] for fields in lines if len(fields) > 5 and fields[5] == "LISTEN")
-    return {int(port) for port in ports if port.isdigit()}
+    shown_ports = {int(port) for port in ports if port.isdigit()}
+    answers = lambda port: any(not sys.run([program("nc"), "-z", "-w", "2", address, str(port)]).code  # noqa: E731
+                               for address in ("127.0.0.1", "::1"))
+    return {port for port in asked if port in shown_ports or answers(port)}
 
 
 def folder_of(sys: System, pid: int) -> str:

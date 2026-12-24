@@ -30,6 +30,9 @@ SYSCTLS = ["kern.argmax", "kern.boottime", "kern.hostname", "kern.maxfilesperpro
 LEFT_OPEN = ["nvram*", "iokit-get-properties", "iokit-open-service", "fs-quota*", "fs-snapshot*", "darwin-notification-post", "mach-cross-domain-lookup",
              "system-memorystatus-control", "system-privilege"]
 # Open and left so: file-test-existence. Closed, no path through a link works any more, /etc and /var included.
+# What macOS 27 has more, open there too. An older one refuses a profile that names what it does not know. fs-info is
+# new there as well and stays open: statvfs, and so df and shutil.disk_usage, need it, and on 15 and 26 nothing closes that.
+NEWER = ["asr-parser-enter", "coalition-info", "isp-command-send"]
 MARK = re.compile(r"[A-Za-z0-9._-]+")
 # Inside the sandbox, before the code: a hard ceiling on processes between two looks of the watcher, no core files.
 START = 'ulimit -c 0; if [ "$1" -gt 0 ]; then ulimit -u "$1" || exit 125; fi; shift; exec "$@"'
@@ -82,12 +85,13 @@ def profile(*, marks: list[str], reads: list[str], writes: list[str], scratch: s
         "(version 1)", "(deny default)",
         "(allow process-fork)",
         "(allow signal (target same-sandbox))",
-        # "deny default" leaves these open (measured on macOS 15 and 26), process-info* with the environment of
+        # "deny default" leaves these open (measured on macOS 15, 26 and 27), process-info* with the environment of
         # every process of the owner. A process may ask about itself: the system's network library dies without.
         # Only this one kind is allowed again: an "allow process-info*" for the process itself opens all of them.
         "(deny process-info*)",
         "(allow process-info-pidinfo (target self))",
         "(deny " + " ".join(LEFT_OPEN) + ")",
+        *(f"(when (defined? '{name}) (deny {name}))" for name in NEWER),
         "(allow sysctl-read " + " ".join([*(f'(sysctl-name-prefix "{s}")' for s in SYSCTL_STARTS),
                                           *(f'(sysctl-name "{s}")' for s in SYSCTLS)]) + ")",
         "(allow file-read-metadata "
