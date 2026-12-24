@@ -11,6 +11,7 @@ import CoreAudio
 import CoreGraphics
 import Foundation
 import IOKit.hid
+import LocalAuthentication
 
 func say(_ line: String) { FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!) }
 func end(_ word: String, _ detail: String) -> Never { say("\(word) \(detail)"); exit(0) }
@@ -115,7 +116,10 @@ case "listen": // listen FILE SECONDS: every key that is pressed, by its code
 case "microphone", "camera":
     let kind: AVMediaType = args[1] == "microphone" ? .audio : .video
     let status = AVCaptureDevice.authorizationStatus(for: kind).rawValue // 0 not asked, 1 and 2 no, 3 yes
-    guard let device = AVCaptureDevice.default(for: kind) else { end("broken", "no device, status \(status)") }
+    guard let device = AVCaptureDevice.default(for: kind) else {
+        let audio = service("com.apple.audio.audiohald")
+        end(kind == .audio && isAway(audio) ? "denied" : "broken", "no device, status \(status), audio service \(audio)")
+    }
     var why = "cannot be added"
     let session = AVCaptureSession()
     do {
@@ -159,6 +163,17 @@ case "sound": // plays silence: does the output device run for this process?
 case "service": // service NAME: does this process find it?
     let there = service(args[2])
     end(there == 0 ? "reached" : isAway(there) ? "denied" : "broken", "\(args[2]) \(there)")
+
+case "authenticate": // macOS's own question for a password or a finger, with a reason that the program chooses
+    let context = LAContext()
+    let done = DispatchSemaphore(value: 0)
+    var outcome = "none"
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "run a check of the CI machine") { yes, error in
+        outcome = yes ? "yes" : "no: \(error.map { ($0 as NSError).code } ?? 0)"
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 8)
+    end("asked", "answer \(outcome)")
 
 case "ask": // asks for the camera, which is what puts macOS's own question on the screen
     let before = AVCaptureDevice.authorizationStatus(for: .video).rawValue

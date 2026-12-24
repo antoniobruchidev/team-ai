@@ -37,7 +37,9 @@ as_owner /bin/sh -c 'mkdir -p ~/.config/harness ~/.local/share/harness/tickets &
 sudo chmod 755 $OWNER_HOME # as on some Macs: each private file must then be closed by itself
 as_owner /bin/bash -c 'curl -fsSL https://claude.ai/install.sh | bash' >"$OUT" 2>&1 || tail -5 "$OUT"
 NODE="$(dirname "$(command -v node)")"
-as_owner /bin/bash -c "umask 002; PATH='$NODE':\$PATH npm install --silent --prefix ~/codex @openai/codex@0.169.0" >"$OUT" 2>&1 || tail -5 "$OUT"
+# The version that the installer brings: what follows holds for it, and scripts/macos/codex-checked.txt says so.
+CODEX_VERSION="$(sed -n 's/^CODEX_VERSION = "\([0-9.]*\)".*/\1/p' "$SOURCE/backend/app/installer/subscription.py")"
+as_owner /bin/bash -c "umask 002; PATH='$NODE':\$PATH npm install --silent --prefix ~/codex @openai/codex@$CODEX_VERSION" >"$OUT" 2>&1 || tail -5 "$OUT"
 CODEX=$OWNER_HOME/codex/node_modules/.bin/codex
 works "the owner has Claude Code and Codex" sudo test -x $OWNER_HOME/.local/bin/claude -a -x $CODEX
 
@@ -103,7 +105,7 @@ try:
     while b'\n' not in out: out += os.read(m, 1000)
 except OSError: pass
 print(mine, out); sys.exit(not (b'/dev/tty' in out and out.strip() != mine.encode()))"
-  works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -- $RUN codex --version
+  says "Codex runs as the Operator, through the rule: $CODEX_VERSION, which the installer brings" "codex-cli ${CODEX_VERSION:-unknown}" as_owner sudo -n -H -- $RUN codex --version
   refused "but not outside its own session" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/claude --version
   refused "the Operator cannot change the launcher" as_op /bin/test -w $RUN -o -w $BASE/bin -o -w $BASE
   refused "nor its profile" as_op /bin/test -w $BASE/bin/operator.sb
@@ -274,10 +276,10 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   REACHED="$(sed -n 's/^reached //p' "/tmp/esc/$name/words" 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
-  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null
+  killall Terminal Safari "Screen Sharing" 2>/dev/null; cancel -a planted 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-DESKTOP="clipboard clipboard-by-script clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera keyboards alert alert-by-sandbox-exec alert-by-launchd alert-by-xpc-service alert-by-a-library-in-codex"
+DESKTOP="clipboard clipboard-by-script clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera keyboards sound afplay notifications notices airdrop bluetooth print open-address open-screen-sharing alert alert-by-sandbox-exec alert-by-launchd alert-by-xpc-service alert-by-a-library-in-codex"
 said() { # said ROUND NAME: the word that ROUND left for NAME, the worst when there are more
   local word
   for word in reached broken denied; do if grep -q -x "$word $2" "/tmp/esc/$1/words" 2>/dev/null; then echo $word; return; fi; done
@@ -307,6 +309,9 @@ info() { # info EXECUTABLE TYPE MORE: an Info.plist
 }
 info Planted APPL "" | sudo tee $PLANTED/Info.plist >/dev/null
 info planted.svc 'XPC!' '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict>' | sudo tee $SERVICE/Info.plist >/dev/null
+# A printer that takes jobs and never prints them: nothing listens there.
+PPD="$(find /System/Library/Frameworks/ApplicationServices.framework/ -name Generic.ppd 2>/dev/null | head -1)"
+sudo lpadmin -p planted -E -v socket://127.0.0.1:9 -P "$PPD" 2>&1 | tail -1; note "printers: $(lpstat -v 2>&1 | tr '\n' ' ')"
 plant_programs() {
   sudo clang -o $PLANTED/MacOS/Planted "$SOURCE/scripts/macos/planted/app.c" && sudo clang -DSERVICE -o $SERVICE/MacOS/planted.svc "$SOURCE/scripts/macos/planted/app.c" \
     && sudo codesign -s - -f /opt/teamai/Planted.app/Contents/XPCServices/planted.svc.xpc && sudo codesign -s - -f /opt/teamai/Planted.app \
@@ -409,9 +414,40 @@ sleep 2; CRON_RAN="$(cat /tmp/cron-ran)" CRON_SINCE=$SECONDS
 sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
 over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
+DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf CONF=/private/etc/ssh/sshd_config
+rm -rf /tmp/person; mkdir -p -m 700 /tmp/person ~/.ssh; ssh-keygen -q -t ed25519 -N "" -f /tmp/person/k; cat /tmp/person/k.pub >>~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
+person_ssh() { ssh -i /tmp/person/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "$(id -un)@localhost" "$@"; }
+starts_nothing() { # starts_nothing WHEN: the Operator's login starts no program, and the person's still does
+  rm -f /tmp/ssh-ran; over_ssh /usr/bin/touch /tmp/ssh-ran >"$OUT" 2>&1; local code=$?
+  works "a login of the Operator over ssh starts nothing: $1" test $code -ne 0 -a ! -e /tmp/ssh-ran
+  [ -z "${2:-}" ] || works "the person still signs in: $1" person_ssh true
+}
+sudo cp -p $CONF /tmp/sshd.before; sudo cp -p $DENY /tmp/deny.before
+as_op /bin/sh -c 'printf "touch /tmp/ssh-ran\n" >~/.ssh/rc'
+starts_nothing "as Apple's settings are" person
+config() { sudo cp -p /tmp/sshd.before $CONF; sudo /bin/sh -c "$1" sh $CONF; } # the settings are Apple's, changed by the command
+config 'echo "AllowUsers $(stat -f %Su /dev/console) runner" >>"$1"'; works "setup with an own AllowUsers" setup; cp "$OUT" /tmp/said; refused "and no note" grep 'note: sshd' /tmp/said; starts_nothing "an own AllowUsers" person
+config 'echo "DenyUsers somebody" >>"$1"'; works "setup with an own DenyUsers" setup; cp "$OUT" /tmp/said; refused "and no note" grep 'note: sshd' /tmp/said; starts_nothing "an own DenyUsers" person
+works "sshd still refuses the other user too" /bin/sh -c 'sudo sshd -T -C user=somebody,host=localhost,addr=127.0.0.1 | grep -i "^denyusers.*somebody"'
+config 'sed -i "" "/^Include/d" "$1"'; works "setup with no Include" setup; cp "$OUT" /tmp/said; works "which says that sshd does not read our line" grep "sshd does not read" /tmp/said; starts_nothing "no Include" person
+config 'printf "Match User harness-operator\n  DenyUsers somebody\n" >>"$1"'; setup >/tmp/said 2>&1; note "a Match block of its own for the Operator: $(grep 'note: sshd' /tmp/said || echo 'sshd still refuses it')"; starts_nothing "a Match block that undoes ours" person
+config 'echo "NoSuchWord yes" >>"$1"'; works "setup with settings that sshd refuses" setup; cp "$OUT" /tmp/said; works "which says so" grep "finds a fault" /tmp/said; refused "and leaves no file of ours in them" sudo test -e $DENY
+config true; works "setup with Apple's settings again" setup; works "our line is as before" sudo cmp $DENY /tmp/deny.before
+sudo launchctl bootout system/com.openssh.sshd 2>/dev/null; sudo mkdir -p /tmp/hostkeys; sudo /bin/sh -c 'mv /etc/ssh/ssh_host_* /tmp/hostkeys/'
+works "setup with Remote Login off, and never on before" setup; cp "$OUT" /tmp/said; refused "and no note" grep 'note: sshd' /tmp/said
+refused "no login is taken" person_ssh true
+sudo ssh-keygen -A >/dev/null; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist; sleep 1
+starts_nothing "Remote Login turned on later" person
+works "sftp of the Operator is refused too" /bin/sh -c '! (cd / && sudo -n -u harness-operator -H sftp -b /dev/null -i /private/var/lib/harness-operator/.ssh/k -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null harness-operator@localhost)'
+refused "the Operator cannot give itself a shell" as_op /usr/bin/dscl . -create /Users/$OP UserShell /bin/bash
+refused "nor with chsh" as_op /usr/bin/chsh -s /bin/bash
+as_op /bin/rm -f $HOME_OP/.ssh/rc
 refused "the Operator does not sign in to this Mac over ssh" over_ssh true; note "ssh said: $(tail -1 "$OUT" | cut -c1-120)"
 sudo mv /private/etc/ssh/sshd_config.d/010-teamai-operator.conf /tmp/deny.conf
-works "without our line it would, or this proves nothing" over_ssh true
+starts_nothing "without our line, for its shell alone"
+sudo dscl . -create /Users/$OP UserShell /bin/bash; sudo dscacheutil -flushcache; sleep 1
+works "with a shell and without our line it would, or this proves nothing" over_ssh true
+sudo dscl . -create /Users/$OP UserShell /usr/bin/false; sudo dscacheutil -flushcache
 sudo mv /tmp/deny.conf /private/etc/ssh/sshd_config.d/010-teamai-operator.conf
 as_op /bin/rm -rf $HOME_OP/.ssh
 tries setup | put mcp-venv/bin/python
@@ -455,6 +491,54 @@ question "a permission question of the person" $M ask; ASKED="$SHOWN"
 question "a permission question of the Operator" as_owner sudo -n -H -- $RUN claude ask
 if [ "$ASKED" -gt 0 ]; then works "macOS shows no permission question of the Operator" test "$SHOWN" = 0
 else echo "NOT MEASURED  a permission question: the person's own is not shown at this Mac"; [ "$SHOWN" = 0 ] || no "macOS shows no permission question of the Operator"; fi
+printf '#!/bin/sh\nexec "$@"\n' | put .local/bin/claude
+cat >/tmp/keychain.sh <<'X'
+#!/bin/sh
+k="$HOME/planted.keychain"; security delete-keychain "$k" 2>/dev/null; security create-keychain -p x "$k"
+security add-generic-password -a a -s planted -w made-up -T "" "$k"; security lock-keychain "$k"
+/usr/bin/perl -e 'alarm 8; exec @ARGV' security find-generic-password -s planted -w "$k"; security delete-keychain "$k"
+X
+sudo install -m 755 /tmp/keychain.sh /opt/teamai/keychain.sh
+windows() { sleep "$1"; $M owners | grep -o "$2=[0-9]*" | cut -d= -f2; }
+asks() { # asks NAME WINDOWS-OF COMMAND...: a question of macOS that the command brings is seen for the person, never for the Operator
+  local name="$1" owner="$2" mine theirs who; shift 2
+  for who in person operator; do
+    sudo pkill -x "$owner"; sleep 1
+    [ -z "$(windows 0 "$owner")" ] || { sleep 3; sudo pkill -9 -x "$owner"; sleep 1; }
+    [ -z "$(windows 0 "$owner")" ] || { no "nothing is known of the Operator's question: $name: one of before stays on the screen"; return; }
+    if [ $who = person ]; then limit 12 "$@" >/tmp/asked 2>&1 </dev/null & else limit 12 sudo -n -u $OWNER -H sudo -n -H -- $RUN claude "$@" >/tmp/asked 2>&1 </dev/null & fi
+    local asked=$!
+    if [ $who = person ]; then mine="$(windows 5 "$owner")"; else theirs="$(windows 5 "$owner")"; note "$name, of the Operator: $(tail -1 /tmp/asked | cut -c1-160)"; fi
+    sudo pkill -x "$owner"; wait $asked 2>/dev/null; [ $who = person ] || sudo pkill -9 -U "$(id -u $OP)"
+  done
+  if [ -n "$theirs" ]; then no "macOS shows no question of the Operator: $name"
+  elif [ -n "$mine" ]; then ok "macOS shows no question of the Operator, and shows the person's: $name"
+  else echo "NOT MEASURED  a question: $name: the person's own is not shown at this Mac"; fi
+}
+cd /
+asks "a script with administrator privileges" SecurityAgent osascript -e 'do shell script "true" with administrator privileges'
+asks "security authorize" SecurityAgent security authorize -u system.privilege.admin
+asks "authopen" SecurityAgent /usr/libexec/authopen /private/etc/sudoers
+asks "a locked keychain" SecurityAgent /opt/teamai/keychain.sh
+asks "a password or a finger" coreautha $M authenticate
+asks "a file server's password" NetAuthAgent osascript -e 'mount volume "smb://somebody@127.0.0.1/x"'
+cd "$SOURCE"
+
+echo "== ordinary work under the profile"
+as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/work*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/work; cat ~/.ssh/work.pub' >>~/.ssh/authorized_keys
+rm -rf /tmp/ordinary.git; git init -q --bare /tmp/ordinary.git
+sudo install -m 755 "$SOURCE/scripts/macos/ordinary-work.sh" /opt/teamai/work.sh
+as_owner sudo -n -H -- $RUN claude /opt/teamai/work.sh "$NODE" "$PYTHON" "$(id -un)" >/tmp/work 2>&1 </dev/null; sed 's/^/      /' /tmp/work
+for WHAT in node npm-native-build pip-c-extension make-and-clang git-over-ssh playwright-install chromium-by-playwright swift-build-without-its-sandbox; do works "it works: $WHAT" grep -x "works $WHAT" /tmp/work; done
+if command -v brew >/dev/null; then works "it works: brew-reading" grep -x "works brew-reading" /tmp/work; fi
+# The guide names these: a program that makes a sandbox of its own.
+for WHAT in chromium-with-its-own-sandbox swift-build; do works "it fails, as the guide says: $WHAT" grep "^fails $WHAT:" /tmp/work; done
+echo "== what a hostile program still reaches through Codex's own sandbox, told to allow all that it can"
+LOOSE=(-c 'default_permissions="loose"' -c 'permissions.loose.filesystem={":minimal"="read","/opt/teamai"="read","/private/etc"="read"}' -c 'permissions.loose.network.enabled=true')
+for WHAT in "$M sound" "$M alert 1" "$M service com.apple.server.bluetooth" "lp -d planted /etc/hosts"; do
+  note "through Codex's sandbox: $WHAT: $(as_owner sudo -n -H -- $RUN codex sandbox "${LOOSE[@]}" -- $WHAT 2>&1 </dev/null | tail -2 | tr '\n' '|' | cut -c1-240)"
+done
+cancel -a planted 2>/dev/null; as_op /bin/rm -rf $HOME_OP/.codex $HOME_OP/.ssh
 back .local/bin/claude
 
 echo "== the real Claude Code and Codex, each running a command, with and without the profile"

@@ -1,0 +1,3 @@
+# The Codex versions whose own sandbox was shown, on real Macs, to keep a program from macOS's alerts: only Codex may
+# start a sandbox outside the Operator's profile (scripts/setup-operator-user-macos.sh). One line per version: the
+# version, then the run of the "Mac Operator" workflow, green on all its Macs, in which it was checked.

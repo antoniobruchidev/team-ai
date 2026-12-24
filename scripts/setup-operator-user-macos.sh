@@ -181,12 +181,15 @@ LAUNCHER
 # macOS allows no sandbox in a sandbox, and Codex makes one for each command. So Codex's own binary, which is
 # root's, may start sandbox-exec outside this profile: Codex's sandbox lets a program reach only the services that it
 # names, and the alerts are not among them. No other program may, and Codex loads no library but macOS's, or one of
-# the Operator would do it in its name. ps and top are setuid programs, which macOS otherwise stops in every sandbox.
+# the Operator would do it in its name. Sound, Bluetooth and printers reach the person too, and are the system's, not
+# the session's: the profile closes them. ps and top are setuid programs, which macOS otherwise stops in every sandbox.
 profile_text() {
   cat <<PROFILE
 (version 1)
 (allow default)
 (deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))
+(deny mach-lookup (global-name-prefix "com.apple.audio.") (global-name-prefix "com.apple.server.bluetooth") (global-name-prefix "com.apple.bluetooth"))
+(deny network-outbound (literal "/private/var/run/cupsd"))
 (deny job-creation)
 (allow process-exec* (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))
 (deny process-exec* (literal "/usr/bin/sandbox-exec"))
@@ -356,7 +359,7 @@ free_id() {
 # --- the other ways to start something as the Operator
 # A job of cron or at, and a login over ssh with a key that the Operator puts in its own home, do not pass the
 # launcher. The job is in the system's session, from where a program can take pictures of the screen; the login has
-# a session of its own, but not the profile, so it can show alerts. The lists and the line for sshd name only our
+# a session of its own, but not the profile, so it could show alerts. The lists and the line for sshd name only our
 # user, so for everybody else nothing changes.
 remove_table() { # of cron, for a user who is on the list
   if [ ! -e "$CRON_TABS/$OP_USER" ]; then return 0; fi
