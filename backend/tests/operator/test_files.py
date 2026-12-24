@@ -2,6 +2,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -127,6 +128,27 @@ def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
         ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
 
 
+def test_on_a_mac_the_operator_is_started_by_the_launcher_of_its_own_session(monkeypatch):
+    """`sudo -u` would start it in the owner's desktop session, where what it opens runs as the owner."""
+    monkeypatch.setattr(files, "_MAC", True)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    s = Settings(operator_os_user="harness-operator")
+    run = "/private/var/lib/harness/bin/run-as-operator"
+    assert files.command(s) == ["sudo", "-n", "-H", "--", run, "claude"]
+    assert files.start_as(s, "harness-operator", "codex", None, ["A", "B"]) == \
+        ["sudo", "-n", "-H", "--preserve-env=A,B", "--", run, "codex"]
+    with pytest.raises(RuntimeError, match="harness-operator"):  # the launcher knows no other
+        files.start_as(s, "somebody", "codex", None)
+
+
+def test_elsewhere_it_is_started_as_its_user(monkeypatch):
+    monkeypatch.setattr(files, "_MAC", False)
+    monkeypatch.setattr(files.pwd, "getpwnam", lambda user: SimpleNamespace(pw_dir="/home/of/it"))
+    s = Settings(operator_os_user="somebody")
+    assert files.start_as(s, "somebody", "codex", None, ["A"]) == \
+        ["sudo", "-n", "-H", "--preserve-env=A", "-u", "somebody", "--", "/home/of/it/.local/bin/codex"]
+
+
 def test_command_without_an_os_user_never_runs_the_owners_claude():
     with pytest.raises(RuntimeError, match="operator_os_user is not set"):
         files.command(Settings())
@@ -161,9 +183,10 @@ def test_an_os_user_that_does_not_exist_is_a_clear_error():
         files.command(Settings(operator_os_user="no-such-harness-user"))
 
 
-def test_the_os_user_claude_defaults_to_its_home():
+def test_the_os_user_claude_defaults_to_its_home(monkeypatch):
     import pwd
 
+    monkeypatch.setattr(files, "_MAC", False)
     me = pwd.getpwuid(os.getuid())
     assert files.command(Settings(operator_os_user=me.pw_name))[-1] == f"{me.pw_dir}/.local/bin/claude"
 

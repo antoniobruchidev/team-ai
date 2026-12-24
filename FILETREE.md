@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:bf838a66-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:f1009a4c-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -149,7 +149,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
 - `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
 - `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:29200e48-->
-- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:79c66bc3-->
+- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:96ba674d-->
 - `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:2d4fdad6-->
 
 ## backend/
@@ -356,7 +356,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the operator module; holds no code. <!--hash:e69de29b-->
 - `escalation.py` — Pages the owner over the harness Telegram bot on a growing schedule until they acknowledge or decide, persisted across restarts. <!--hash:90b66296-->
-- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:db101bdb-->
+- `files.py` — Builds the files and argv the Operator is launched with: its prompt, permission rules, memory folder and MCP config. <!--hash:7d98542f-->
 - `handed.py` — Per-workflow store of files the Operator hands the owner, kept as a capped set of readable copies. <!--hash:8b7a4ee7-->
 - `launcher.py` — Spawns the Operator's Claude process under a PTY as its own OS user through sudo, with I/O and signal handling. <!--hash:8d57e2fc-->
 - `macproc.py` — Process owner, parent, start time and name on macOS, read from the kernel because there is no /proc. <!--hash:1e7dfe90-->
@@ -374,10 +374,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Selects the Operator agent (Claude Code, Codex or OpenCode) by the name stored for the workflow. <!--hash:cad4f16b-->
 - `base.py` — Interface every Operator agent implements: its launch context, launched process, and how wakes and text reach it. <!--hash:7dfda318-->
 - `claude_code.py` — Claude Code as the Operator: runs the CLI in a terminal, pulls wakes through its MCP channel and pastes text safely. <!--hash:12b81e69-->
-- `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:bb4e5b5e-->
+- `codex.py` — Codex as the Operator: starts a background app-server and an attached terminal pane under the Operator's OS user. <!--hash:c5e39dfd-->
 - `codex_client.py` — JSON-RPC WebSocket client for the Codex app-server, classifying usage-limit and stale-turn errors. <!--hash:78e29d47-->
 - `codex_config.py` — Builds the Codex config overrides for each Operator mode and pins the supported Codex version. <!--hash:2bcf2e7a-->
-- `opencode.py` — OpenCode as the Operator: a background HTTP server holding the session, a terminal pane attached to it, and its conversation read for the phone. <!--hash:38eac6d5-->
+- `opencode.py` — OpenCode as the Operator: a background HTTP server holding the session, a terminal pane attached to it, and its conversation read for the phone. <!--hash:5de47716-->
 - `opencode_client.py` — Small HTTP client for the OpenCode server API, raising errors that carry the HTTP status. <!--hash:68200aa2-->
 - `opencode_config.py` — Writes the JSON config an OpenCode Operator starts with, keeping real provider keys out of it. <!--hash:df47fcff-->
 - `server_proc.py` — Process helpers for background-server agents: free ports, process trees under sudo, leftover cleanup and the stop sequence. <!--hash:e80e099b-->
@@ -591,7 +591,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:530e027f-->
 - `test_mode.py` — Tests that an Operator's writes are refused in monitor mode and allowed in edit mode, scoped to its workflow. <!--hash:f2daa8d7-->
 - `test_operator_api.py` — Tests the Operator API, including clearing leftover operator tokens and MCP configs after a crash. <!--hash:7257e38a-->
-- `test_operator_codex_api.py` — Tests the Codex Operator over the API with a fake codex binary: start, resume, stop and boot cleanup. <!--hash:b4674c8c-->
+- `test_operator_codex_api.py` — Tests the Codex Operator over the API with a fake codex binary: start, resume, stop and boot cleanup. <!--hash:b0ee03e8-->
 - `test_operator_opencode_api.py` — Tests the OpenCode Operator over the API with a fake opencode binary: start, resume, stop, wakes, replies and its conversation. <!--hash:c6087fb7-->
 - `test_package_health_api.py` — Tests package instances and the signed health posts that deployed packages send back. <!--hash:873c5964-->
 - `test_packages_api.py` — Tests building and downloading workflow packages, including operator scoping and monitor-mode refusal. <!--hash:8ef1f33b-->
@@ -759,7 +759,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/macos/
 
-- `test_operator_real.py` — Real-Mac tests of the Operator's session as its own user: start, stop and cleanup through sudo. <!--hash:2ee8f48e-->
+- `test_operator_real.py` — Real-Mac tests of the Operator's session as its own user: start, stop and cleanup through sudo. <!--hash:40567d74-->
 
 ## backend/tests/nodes/
 
@@ -807,7 +807,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_escalation_budget.py` — Tests budget escalations: their keep-running and stop buttons and hourly reminder text. <!--hash:caea4638-->
 - `test_fake_codex.py` — Tests that the fake codex stand-in behaves as its recorded shapes describe, for the Codex client tests. <!--hash:3f759ef7-->
 - `test_fake_opencode.py` — Tests that the fake opencode stand-in serves the expected HTTP and pane behaviour for the OpenCode tests. <!--hash:f7a9812e-->
-- `test_files.py` — Tests the Operator's system prompt text and the files written for each workflow's Operator. <!--hash:e699d6b0-->
+- `test_files.py` — Tests the Operator's system prompt text and the files written for each workflow's Operator. <!--hash:b6cb3feb-->
 - `test_handed.py` — Tests handed files: storing files given to the Operator per workflow, listing newest first and reading content. <!--hash:6f3c2fa5-->
 - `test_launcher.py` — Tests the launcher that starts Operator processes and streams their output and input. <!--hash:c69cf287-->
 - `test_macproc.py` — Tests of the macOS process reader, including answers of a wrong size or for another process. <!--hash:eb1b7cde-->
@@ -827,7 +827,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_reply_hook.py` — Tests the reply hook script that builds the Operator's MCP configuration and forwards replies. <!--hash:686378d5-->
 - `test_routing.py` — Tests the Operator's wake routing, escalation and Telegram delivery against fake channels and an in-memory run store. <!--hash:58d34500-->
 - `test_setup_script.py` — Tests the operator-user setup script's generated sudoers rules and environment handling, and that root follows no links of the Operator, without changing the system. <!--hash:89481791-->
-- `test_setup_script_macos.py` — Tests of the Mac setup script's options, refusals, sudo rule and write order that run on any system. <!--hash:6c1a172d-->
+- `test_setup_script_macos.py` — Tests of the Mac setup script's options, refusals, sudo rule and write order that run on any system. <!--hash:fc96ccd9-->
 - `test_skill_tools.py` — Checks that the Operator skill document names every new Operator tool and its required sections. <!--hash:7609cbad-->
 - `test_step_mcp.py` — Tests that the agent-step MCP tools map to the right step API routes and refuse unsafe run ids. <!--hash:8923ac95-->
 - `test_step_wakes.py` — Tests that a waiting agent step wakes the Operator until it is answered or its run ends. <!--hash:7a28d684-->
@@ -987,7 +987,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:805d6b84-->
-- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:a6771ac4-->
+- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:f11b1e55-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:860dfb69-->
 - `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:5561a760-->
@@ -1604,7 +1604,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
 - `install.sh` — The one-command installer's first stage, for Linux and Macs: checks the computer, gets packages or Apple's git and a Python with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:ee89bfa0-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
-- `setup-operator-user-macos.sh` — Root setup and uninstall script for the Operator's hidden user, group, folders and sudo rule on macOS. <!--hash:ab49e8d2-->
+- `setup-operator-user-macos.sh` — Root setup and uninstall script for the Operator on macOS: its hidden user, folders, sudo rule and the launcher of its own session. <!--hash:30b49b24-->
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:9cdc1c12-->
 - `shell-password.sh` — Owner helper that sets or clears the shell password remote devices use for Operator shell handoffs. <!--hash:ab9ea84b-->
 - `spike-codex-history.py` — Owner-run spike: counts item types of a Codex thread history; prints no text <!--hash:3560fa49-->
@@ -1617,10 +1617,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## scripts/macos/
 
-- `operator-findings.sh` — Prints what the hidden Operator user can do on a real Mac: sign-in storage, Codex sandbox, clipboard and screen. <!--hash:c0e3e739-->
+- `operator-findings.sh` — Prints what the hidden Operator user can do on a real Mac: where sign-ins are kept, the Codex sandbox and the sign-in pages. <!--hash:fa0bbd14-->
 - `probe.sh` — Checks on a throwaway CI Mac what TeamAI needs from macOS: sandbox, Operator user and background service. <!--hash:02db6f60-->
 - `test-installer.py` — Installs, cuts off, upgrades and uninstalls TeamAI for real on a throwaway CI Mac through a terminal, and checks the Mac. <!--hash:06717eff-->
-- `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:d04644cf-->
+- `test-operator.sh` — Runs the Mac Operator setup for real, attacks it with planted links, tries a session and uninstalls; for throwaway Macs only. <!--hash:90c03ac9-->
+- `operator-attacks.sh` — What a program of the Operator would try against the person at a Mac: run as them, or reach their clipboard, screen and apps; run by test-operator.sh. <!--hash:1f5c9b05-->
 
 ## workflows/
 

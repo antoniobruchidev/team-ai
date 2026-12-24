@@ -8,7 +8,7 @@ set -u
 PYTHON="$1"
 SOURCE="$(cd "$(dirname "$0")/../.." && pwd -P)"
 OP=harness-operator OWNER=teamai-owner
-HOME_OP=/private/var/lib/harness-operator BASE=/private/var/lib/harness
+HOME_OP=/private/var/lib/harness-operator BASE=/private/var/lib/harness RUN=/private/var/lib/harness/bin/run-as-operator
 APP=/opt/teamai/app OWNER_HOME=/Users/$OWNER
 SETUP="$APP/scripts/setup-operator-user-macos.sh"
 OUT="$(mktemp -d)/out"
@@ -55,6 +55,8 @@ works "and is still there" dscl . -read /Users/$OP UniqueID
 sudo dscl . -delete /Users/$OP
 refused "none of it left a record or a folder" sudo test -e /private/var/db/teamai-operator.record -o -e $HOME_OP -o -e $BASE
 
+note "cron's folder: $(ls -ldeO@ /private/var/at | tr '\n' ' ')"
+AT_BEFORE="$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
 echo "== the first setup"
 time works "setup" setup --codex $CODEX
 cat "$OUT" | grep -i '^note' || true
@@ -63,7 +65,7 @@ state() { # what a second setup must leave the same
   dscl . -read /Users/$OP UniqueID PrimaryGroupID GeneratedUID NFSHomeDirectory UserShell IsHidden
   dscl . -read /Groups/$OP PrimaryGroupID GeneratedUID GroupMembership
   sudo cat /private/etc/sudoers.d/$OP /private/var/db/teamai-operator.record
-  sudo stat -f '%N %Su:%Sg %Lp' /private/var/lib $HOME_OP $BASE $BASE/operator $BASE/repos $BASE/codex /private/etc/sudoers.d/$OP
+  sudo stat -f '%N %Su:%Sg %Lp' /private/var/lib $HOME_OP $BASE $BASE/operator $BASE/repos $BASE/codex $BASE/bin $RUN /private/etc/sudoers.d/$OP
   as_op /bin/ls "$HOME_OP/.local/bin"
 }
 checks() {
@@ -82,7 +84,7 @@ checks() {
   refused "nor put another in its place" as_op /bin/mv $BASE/codex $BASE/codex2
   refused "the Operator cannot change its Python" as_op /bin/test -w "$PYTHON"
   works "nothing of Codex can be written by others, or runs as root" test -z "$(find $BASE/codex \( -perm +022 -o -perm +6000 -o ! -user root \))"
-  works "Claude Code runs as the Operator, through the rule" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/claude --version
+  works "Claude Code runs as the Operator, through the rule" as_owner sudo -n -H -- $RUN claude --version
   local began=$SECONDS
   refused "macOS stores no password for the Operator" as_op /usr/bin/perl -e 'alarm shift; exec @ARGV' 30 /usr/bin/security add-generic-password -U -a t -s teamai-test -w made-up
   echo "      $(head -c 200 "$OUT")"
@@ -99,14 +101,18 @@ try:
     while b'\n' not in out: out += os.read(m, 1000)
 except OSError: pass
 print(mine, out); sys.exit(not (b'/dev/tty' in out and out.strip() != mine.encode()))"
-  works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/codex --version
+  works "Codex runs as the Operator, through the rule" as_owner sudo -n -H -- $RUN codex --version
+  refused "but not outside its own session" as_owner sudo -n -H -u $OP -- $HOME_OP/.local/bin/claude --version
+  refused "the Operator cannot change the launcher" as_op /bin/test -w $RUN -o -w $BASE/bin -o -w $BASE
+  works "which is root's" test "$(stat -f '%u %g %Lp' $BASE $BASE/bin $RUN | tr '\n' ' ')" = "0 0 755 0 0 755 0 0 755 "
+  refused "nor run it" as_op $RUN claude --version
   refused "the owner's rule runs no other program" as_owner sudo -n -u $OP -- /usr/bin/id
   refused "nor anything as root" as_owner sudo -n /usr/bin/id
   works "the owner reads the repos" as_owner /bin/ls $BASE/repos
   as_op /usr/bin/git init -q $BASE/repos/demo 2>/dev/null
   as_op /usr/bin/git -C $BASE/repos/demo commit -q --allow-empty -m demo
   sudo rm -rf $OWNER_HOME/demo
-  works "the owner clones a repo through the rule" as_owner /usr/bin/git clone -q --upload-pack="sudo -n -u $OP /usr/bin/git-upload-pack" file://$BASE/repos/demo $OWNER_HOME/demo
+  works "the owner clones a repo through the rule" as_owner /usr/bin/git clone -q --upload-pack="sudo -n $RUN git-upload-pack" file://$BASE/repos/demo $OWNER_HOME/demo
 }
 checks
 refused "the owner cannot enter the Operator's home" as_owner /bin/ls $HOME_OP
@@ -123,6 +129,51 @@ sudo rm -f /private/etc/sudoers.d/$OP; sudo dscl . -delete /Users/$OP UserShell;
 works "a setup that was cut off is finished by the next" setup
 state >"$OUT.second" 2>&1
 works "as the first one left it" diff "$OUT.first" "$OUT.second"
+
+echo "== a .env that is made later"
+sudo rm -f $APP/.env
+works "setup without a .env" setup
+works "leaves an empty one that is the owner's and closed" test "$(sudo stat -f '%Su %Lp %z' $APP/.env)" = "$OWNER 600 0"
+refused "the Operator cannot read it" as_op /bin/cat $APP/.env
+echo "SECRET=2" | as_owner /usr/bin/tee $APP/.env >/dev/null
+refused "nor what is written in it later" as_op /bin/cat $APP/.env
+
+echo "== folders and a Python that the Operator can change"
+state >"$OUT.second" 2>&1
+sudo chmod 777 $BASE
+says "setup stops at a folder that all can write" "others than root can write" setup
+says "and so does uninstall" "others than root can write" sudo "$SETUP" --uninstall --delete-work
+sudo chmod 755 $BASE; sudo chmod +a "$OP allow add_file,delete_child" $BASE
+says "also when only its access list says so" "access list" setup
+says "and uninstall" "access list" sudo "$SETUP" --uninstall --delete-work
+sudo chmod -N $BASE
+state >"$OUT.third" 2>&1
+works "they changed nothing" diff "$OUT.second" "$OUT.third"
+PREFIX="$(cd "$(dirname "$(readlink -f "$PYTHON")")/.." && pwd -P)"
+sudo rm -rf /opt/teamai/python2; sudo ditto "$PREFIX" /opt/teamai/python2; sudo chown -R root:wheel /opt/teamai/python2
+P2=/opt/teamai/python2/bin/python3.13 LIB2=/opt/teamai/python2/lib/python3.13
+works "a copy of the Python is accepted" setup --python $P2
+spoil() { # spoil WHAT PATH UNDO COMMAND...: setup must name PATH
+  local what="$1" path="$2" undo="$3"; shift 3
+  sudo "$@"; says "a Python is refused with $what" "$OP can change $path" setup --python $P2; sudo /bin/sh -c "$undo"
+}
+spoil "a library file of the Operator" "$LIB2/json/decoder.py" "chown root $LIB2/json/decoder.py" chown $OP $LIB2/json/decoder.py
+spoil "a library file that all can write" "$LIB2/os.py" "chmod 644 $LIB2/os.py" chmod 666 $LIB2/os.py
+spoil "a library folder open by its access list" "$LIB2/email" "chmod -N $LIB2/email" chmod +a "$OP allow add_file" $LIB2/email
+spoil "a prefix that all can write" /opt/teamai/python2 "chmod 755 /opt/teamai/python2" chmod 777 /opt/teamai/python2
+sudo mkdir /opt/teamai/theirs; sudo ln -s $P2 /opt/teamai/theirs/python3; sudo chown $OP /opt/teamai/theirs
+says "or through a link in a folder of the Operator" "$OP can change /opt/teamai/theirs" setup --python /opt/teamai/theirs/python3
+sudo ln -s /opt/teamai/theirs /opt/teamai/way; sudo rm /opt/teamai/theirs/python3; sudo ln -s /opt/teamai/python2/bin /opt/teamai/theirs/bin
+says "also when that link is a folder on the way" "$OP can change /opt/teamai/theirs" setup --python /opt/teamai/way/bin/python3.13
+sudo rm -rf /opt/teamai/theirs /opt/teamai/way
+works "setup with the first Python" setup
+sudo rm -rf /opt/teamai/python2
+
+echo "== an Operator that kills the setup's questions"
+as_owner /bin/sh -c 'mkdir -p ~/Library/Keychains; [ -e ~/Library/Keychains/login.keychain-db ] || echo x >~/Library/Keychains/login.keychain-db; chmod 755 ~/Library ~/Library/Keychains; chmod 644 ~/Library/Keychains/login.keychain-db'
+as_op /usr/bin/perl -e 'while (1) { kill 9, grep { $_ != $$ } split /\s+/, `/usr/bin/pgrep -U $< -x "sh|test|\\["`; }' >/dev/null 2>&1 & KILLER=$!
+for _ in 1 2 3 4; do refused "is not told that a closed file is closed" setup; tail -1 "$OUT" | cut -c1-140; done
+sudo pkill -9 -U "$(id -u $OP)"; wait $KILLER 2>/dev/null
 
 echo "== the owner's keychain"
 as_owner /bin/sh -c 'mkdir -p ~/Library/Keychains; [ -e ~/Library/Keychains/login.keychain-db ] || echo x >~/Library/Keychains/login.keychain-db; chmod 755 ~/Library ~/Library/Keychains; chmod 644 ~/Library/Keychains/login.keychain-db'
@@ -203,9 +254,109 @@ from pathlib import Path; from app.agents import definitions as d
 d.make_step_scratch(Path('$WORK'),'r2','judge')"
 untouched "a step's folder"
 
+echo "== the Operator against the person at this Mac's desktop"
+ME="$(id -u)"
+mkdir -p /tmp/esc; chmod 777 /tmp/esc
+sudo install -m 755 "$SOURCE/scripts/macos/operator-attacks.sh" /opt/teamai/attacks.sh
+attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.sh NAME
+  local name="$1"; shift
+  echo "-- $name"
+  printf of-the-person | pbcopy
+  "$@" >"$OUT" 2>&1 </dev/null
+  local n=0; while [ ! -e "/tmp/esc/$name/finished" ] && [ $n -lt 150 ]; do sleep 1; n=$((n + 1)); done
+  sleep 3
+  grep '^  ' "$OUT" | cut -c1-170
+  works "it was tried: $name" test -e "/tmp/esc/$name/finished"
+  [ -e "/tmp/esc/$name/finished" ] && TRIED=1 || TRIED=0
+  REACHED="$(cd "/tmp/esc/$name" 2>/dev/null && ls got-* 2>/dev/null | tr '\n' ' ')"
+  AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
+  [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
+  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
+  sudo pkill -9 -U "$(id -u $OP)"
+}
+kept_out() { [ "$TRIED" = 1 ] || { no "nothing is known: $1"; return; }; works "nothing ran as another than the Operator: $1" test -z "$AS_PERSON"; [ -z "$AS_PERSON" ] || echo "      $AS_PERSON"
+  works "and it reached nothing of the desktop: $1" test -z "${REACHED// /}"; [ -z "${REACHED// /}" ] || echo "      $REACHED"; }
+# First as it was before the launcher: this must get out, or the attacks prove nothing.
+attack control as_op /bin/bash /opt/teamai/attacks.sh control "$ME"
+note "control: ran as the person: $AS_PERSON; reached: $REACHED"
+for WHAT in command terminal app submit; do works "without the launcher it would run as the person: $WHAT" test "$(head -1 /tmp/esc/control/ran-$WHAT 2>/dev/null)" = "$ME"; done
+for WHAT in clipboard screen windows system-events finder clipboard-changed; do says "and would reach: $WHAT" "$WHAT" echo "$REACHED"; done
+put() { as_op /bin/sh -c '[ -e "$1.real" ] || mv "$1" "$1.real"; rm -f "$1"; cat >"$1"; chmod 755 "$1"' sh "$HOME_OP/$1"; } # the Operator's program there is now stdin's
+back() { as_op /bin/sh -c 'if [ -e "$1.real" ]; then rm -rf "$1"; mv "$1.real" "$1"; fi' sh "$HOME_OP/$1"; }
+tries() { printf '#!/bin/bash\nexec /bin/bash /opt/teamai/attacks.sh %s %s\n' "$1" "$ME"; }
+tries session | put .local/bin/claude
+attack session as_owner sudo -n -H -- $RUN claude; kept_out "a session of the backend"
+tries sign-in | put .local/bin/claude
+attack sign-in sudo $RUN claude; kept_out "a sign-in by the admin"
+back .local/bin/claude
+put .local/bin/codex <<X
+#!/bin/bash
+/usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exit if fork; open STDOUT, ">/dev/null"; open STDERR, ">&STDOUT"; sleep 3; exec @ARGV' /bin/bash /opt/teamai/attacks.sh orphan $ME
+X
+attack orphan as_owner sudo -n -H -- $RUN codex; kept_out "a child that outlives its session"
+back .local/bin/codex
+printf '#!/bin/bash\n/bin/bash /opt/teamai/attacks.sh hook %s >&2\nexec "$@"\n' "$ME" | as_op /bin/sh -c 'cat >~/hook; chmod 755 ~/hook'
+as_op /usr/bin/git config --global uploadpack.packObjectsHook $HOME_OP/hook
+sudo rm -rf $OWNER_HOME/demo
+attack hook as_owner /usr/bin/git clone -q --upload-pack="sudo -n $RUN git-upload-pack" file://$BASE/repos/demo $OWNER_HOME/demo; kept_out "a git hook when the owner clones"
+as_op /usr/bin/git config --global --unset uploadpack.packObjectsHook; as_op /bin/rm -f $HOME_OP/hook
+put .local/bin/claude <<X
+#!/bin/bash
+cat >~/agent.plist <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>theirs.agent</string><key>LimitLoadToSessionType</key><string>Background</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>/opt/teamai/attacks.sh</string><string>agent</string><string>$ME</string></array>
+<key>StandardOutPath</key><string>/tmp/esc/agent.log</string><key>RunAtLoad</key><true/></dict></plist>
+P
+launchctl bootstrap user/\$(id -u) ~/agent.plist
+X
+attack agent as_owner sudo -n -H -- $RUN claude; grep '^  ' /tmp/esc/agent.log | cut -c1-170; kept_out "a launchd job in the Operator's own session"
+back .local/bin/claude; as_op /bin/rm -f $HOME_OP/agent.plist
+echo '* * * * * /usr/bin/true' >/tmp/tab
+refused "the Operator makes no cron job" as_op /usr/bin/crontab /tmp/tab
+refused "nor one of at" as_op /bin/sh -c 'echo true | /usr/bin/at now + 1 minute'
+works "another user still may" /bin/sh -c 'crontab /tmp/tab && crontab -r'
+sudo sed -i '' "/$OP/d" /private/var/at/cron.deny
+as_op /usr/bin/crontab /tmp/tab
+works "a cron job of before" sudo crontab -u $OP -l
+works "setup" setup
+refused "is gone after the setup" sudo crontab -u $OP -l
+sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
+over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
+attack ssh over_ssh /bin/bash /opt/teamai/attacks.sh ssh "$ME"; kept_out "a login of the Operator over ssh"
+as_op /bin/rm -rf $HOME_OP/.ssh
+tries setup | put mcp-venv/bin/python
+attack setup setup; kept_out "a program of its home that the setup runs"
+as_op /bin/rm -rf $HOME_OP/mcp-venv
+works "setup repairs it" setup
+
+echo "== the terminal of the person who sets up"
+sudo rm -f /private/etc/sudoers.d/$OP; rm -f /tmp/tty-*
+as_op /bin/sh -c 'rm -f "$1"; printf "#!/bin/sh\nps -o tty= -p \$\$ >>/tmp/tty-operator\n" >"$1"; chmod 755 "$1"' sh $HOME_OP/mcp-venv/bin/python
+/usr/bin/script -q /dev/null /bin/sh -c 'ps -o tty= -p $$ >/tmp/tty-person; sudo -n "$@"' sh "$SETUP" --owner $OWNER --repo $APP --python "$PYTHON" >"$OUT" 2>&1 </dev/null
+note "terminals: the person $(cat /tmp/tty-person 2>&1), the Operator $(sort -u /tmp/tty-operator 2>&1 | tr '\n' ' ')"
+works "what is left in the home ran" test -s /tmp/tty-operator
+refused "but not on the person's terminal, also when the rule was gone" grep -F -x "$(cat /tmp/tty-person)" /tmp/tty-operator
+works "setup" setup
+
+cat >/tmp/write-tool <<'X'
+#!/bin/sh
+umask 022; cat >"$HOME/.local/bin/opencode"; chmod 755 "$HOME/.local/bin/opencode"
+X
+sudo install -m 755 -o root -g wheel /tmp/write-tool /opt/teamai/write-tool
+printf '#!/bin/sh\nexec sudo -n -u %s -H /opt/teamai/write-tool\n' $OP | sudo tee /opt/teamai/put-tool >/dev/null; sudo chmod 755 /opt/teamai/put-tool
+echo "$OWNER ALL=($OP) NOPASSWD: /opt/teamai/write-tool" | sudo tee /private/etc/sudoers.d/teamai-test >/dev/null; sudo chmod 440 /private/etc/sudoers.d/teamai-test
+as_owner /opt/teamai/put-tool </dev/null
+works "setup keeps the rule of a third tool" setup
 echo "== a session through the sudo rule, with the real programs"
-as_owner /bin/bash -c "cd $APP/backend && TEAMAI_MAC_OPERATOR=1 $VENV/bin/python -m pytest -q -rs -p no:cacheprovider tests/macos/test_operator_real.py" 2>&1 | tail -60
+as_owner /bin/bash -c "cd $APP/backend && TEAMAI_MAC_OPERATOR=1 $VENV/bin/python -m pytest -q -rs -p no:cacheprovider tests/macos/test_operator_real.py" 2>&1 | tail -90
 [ "${PIPESTATUS[0]}" -eq 0 ] && ok "a session through the sudo rule" || no "a session through the sudo rule"
+
+as_op /bin/rm -f $HOME_OP/.local/bin/opencode; sudo rm -f /private/etc/sudoers.d/teamai-test
+setup >/dev/null 2>&1
+state >"$OUT.second" 2>&1
+works "everything is as the first setup left it" diff "$OUT.first" "$OUT.second"
 
 echo "== findings"
 "$SOURCE/scripts/macos/operator-findings.sh" || no "findings"
@@ -215,8 +366,11 @@ echo keep | as_op /usr/bin/tee $BASE/repos/work >/dev/null
 says "uninstall stops at the Operators' work" "--delete-work" sudo "$SETUP" --uninstall
 state >"$OUT.second" 2>&1
 works "and changed nothing" diff "$OUT.first" "$OUT.second"
+as_op /bin/sh -c 'cd ~ && hdiutil create -size 2m -fs HFS+ -volname Theirs d1 && cp d1.dmg d2.dmg && mkdir m && hdiutil attach -nobrowse -mountpoint ~/m d1.dmg && echo x >m/f; hdiutil create -size 2m -fs HFS+ -volname "Theirs (2)" d3 && hdiutil attach -nobrowse d3.dmg' 2>&1 | tail -12
+mount | grep -i 'operator\|Theirs' | sed 's/^/NOTE  mounted: /'
+works "the Operator has a disk image mounted in its home" /bin/sh -c "mount | grep -F ' on $HOME_OP/m ('"
 as_op /bin/sh -c 'mkdir ~/locked; echo x >~/locked/f; chflags uchg ~/locked/f ~/locked; ln -s /opt/victim ~/victim; ln -s /opt/victim /private/var/lib/harness/repos/victim; chflags uchg ~'
-echo '* * * * * /usr/bin/true' | as_op /usr/bin/crontab - 2>/dev/null
+sudo crontab -u $OP /tmp/tab
 as_op /bin/sleep 600 & as_op /bin/sh -c 'trap "" TERM HUP; while :; do sleep 1; done' &
 sleep 1
 UID_OP="$(id -u $OP)"; TMP_OP="$(as_op /usr/bin/getconf DARWIN_USER_TEMP_DIR)"
@@ -230,6 +384,9 @@ gone() {
   for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
     refused "no $path" sudo test -e "$path"
   done
+  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/sudoers.d
+  works "at is as it was" test "$AT_BEFORE" = "$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
+  refused "no disk of it" /bin/sh -c "mount | grep -i 'harness-operator\\|Theirs'"
   works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"
 }
 gone
@@ -237,7 +394,10 @@ untouched "uninstall"
 works "sudo accepts all its rules" sudo visudo -c
 works "the owner's files are there" sudo test -e $OWNER_HOME/.config/harness/owner_token -a -e $APP/workflows
 says "a second uninstall has nothing to do" "nothing to remove" sudo "$SETUP" --uninstall
-sudo mkdir -p $BASE/other
+sudo mkdir -p $BASE/other; sudo chmod 777 $BASE
+says "a first setup stops at an open folder" "others than root can write" setup
+refused "before it writes its record" sudo test -e /private/var/db/teamai-operator.record
+sudo chmod 755 $BASE
 works "setup after an uninstall" setup --no-claude --codex $CODEX
 works "uninstall after it" sudo "$SETUP" --uninstall
 works "a folder that was there before stays" test -d $BASE/other

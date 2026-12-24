@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Mac's counterpart of setup-operator-user.sh: creates the hidden harness-operator user that the backend
-# always runs the Operator as (Start is refused without it), and the one sudo rule that lets the owner start it
-# and kill it. Idempotent: run it again after a Claude Code update to copy the new binary. For macOS 15 and later.
+# always runs the Operator as (Start is refused without it), and the sudo rule that lets the owner start it, in a
+# session of its own outside the owner's desktop, and kill it. Idempotent: run it again after a Claude Code update to copy the new binary. For macOS 15 and later.
 #
 #   sudo scripts/setup-operator-user-macos.sh --python PATH [--owner USER] [--repo PATH] [--codex PATH]
 #        [--opencode PATH] [--no-claude] [--owner-reads-home] [--from-installer]
@@ -21,6 +21,7 @@
 # - PATH is fixed: macOS sets no secure_path for sudo, so root would look in the owner's folders (Homebrew's).
 # - Root makes and changes things only in folders that root owns and nobody else can write, by their real paths
 #   (/var is a link to /private/var). What is inside the Operator's own folders is done as the Operator.
+# - Nothing of the Operator's own starts in the session of the person who runs this: see launcher_text.
 # - Codex's copy is root's, in root's folder, not in the Operator's home as on Linux.
 # (SETUP_OPERATOR_TEST_ROOT is read only by the tests and only without root, to find copies of an earlier run.)
 set -euo pipefail
@@ -35,6 +36,10 @@ BASE=$LIB/harness
 OP_FILES=$BASE/operator
 REPOS=$BASE/repos
 CX_LIB=$BASE/codex
+BIN=$BASE/bin
+RUN=$BIN/run-as-operator
+CRON_DENY=/private/var/at/cron.deny
+AT_DENY=/private/var/at/at.deny
 SUDOERS=/private/etc/sudoers.d/harness-operator
 RECORD=/private/var/db/teamai-operator.record
 OWNER="${SUDO_USER:-}"
@@ -135,24 +140,70 @@ git_folder() {
   return 1
 }
 
-# The sudo rules as text. Every environment name is listed literally (no wildcards). macOS lets SSH_AUTH_SOCK
-# through sudo by default; the Operator is not told where the owner's SSH agent listens. use_pty, the default only
-# from sudo 1.9.14 on (some macOS 15 have 1.9.13), gives the Operator's programs a terminal of their own: in the
-# owner's, as at the sign-in, one could type a command that the owner's shell then runs.
+# The way into the Operator's session: root's program, which nobody else can change, and the only one that the
+# owner may run as root. A program started from the owner's desktop session (Aqua) is in that session, whatever
+# its user: it reads the clipboard and the screen, and what it opens there, or gives to launchd, runs as the owner.
+# So each program of the Operator starts in the Mach namespace and the audit session of its own user, which only
+# root can enter (launchctl asuser). It starts four programs and nothing else, as the Operator, and passes the
+# arguments on without reading them. When it is not in that session it starts nothing.
+launcher_text() {
+  cat <<LAUNCHER
+#!/bin/bash -p
+# Written by TeamAI's scripts/setup-operator-user-macos.sh: starts a program of the Operator in the Operator's own
+# session, outside the desktop of the person who uses this Mac.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+if [ "\$EUID" -ne 0 ]; then echo "run this with sudo" >&2; exit 1; fi
+INSIDE=0
+if [ "\${1-}" = --inside ]; then INSIDE=1; shift; fi
+case "\${1-}" in
+  claude|codex|opencode) PROGRAM="$OP_HOME/.local/bin/\$1" ;;
+  git-upload-pack) PROGRAM="$GIT_DIR/git-upload-pack" ;;
+  *) echo "usage: sudo $RUN claude|codex|opencode|git-upload-pack [ARGUMENT...]" >&2; exit 2 ;;
+esac
+if [ "\$INSIDE" -eq 0 ]; then exec /bin/launchctl asuser $OP_ID "$RUN" --inside "\$@"; fi
+if [ "\$(/bin/launchctl manageruid 2>/dev/null)" != $OP_ID ]; then
+  echo "macOS did not open the session of $OP_USER, so nothing was started" >&2; exit 1
+fi
+shift
+# A folder that is closed to the Operator, such as the home where a terminal starts, stops its programs.
+/usr/bin/sudo -n -u $OP_USER -- /bin/sh -c 'pwd -P && [ -r . ] && [ -x . ]' >/dev/null 2>&1 </dev/null || cd "$OP_HOME"
+exec /usr/bin/sudo -n -H -u $OP_USER -- "\$PROGRAM" "\$@"
+LAUNCHER
+}
+
+# macOS lets SSH_AUTH_SOCK through sudo by default; the Operator is not told where the owner's SSH agent listens.
+# use_pty, the default only from sudo 1.9.14 on (some macOS 15 have 1.9.13), gives the Operator's programs a
+# terminal of their own: in the owner's, as at the sign-in, one could type a command that the owner's shell runs.
+pty_text() { echo "Defaults>$OP_USER env_keep -= \"SSH_AUTH_SOCK\", use_pty"; }
+
+# The sudo rules as text. No program of the Operator's own is in them, and no wildcard: every environment name is
+# listed literally, once for the way into the launcher and once for the way from it to the program.
 sudoers_text() {
-  local cmds="/bin/kill"
-  if with_claude; then cmds="$OP_HOME/.local/bin/claude, $cmds"; fi
-  if with_opencode; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
-  if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
-  echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
-  echo "$OWNER ALL=($OP_USER) NOPASSWD: $GIT_DIR/git-upload-pack"
-  echo "Defaults>$OP_USER env_keep -= \"SSH_AUTH_SOCK\", use_pty"
+  local codex="HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN"
+  local opencode="OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME"
+  echo "$OWNER ALL=(root) NOPASSWD: $RUN"
+  echo "$OWNER ALL=($OP_USER) NOPASSWD: /bin/kill"
+  pty_text
+  echo "Defaults!$RUN env_keep -= \"SSH_AUTH_SOCK\""
   if with_opencode; then
-    echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
+    echo "Defaults!$RUN env_keep += \"$opencode\""
+    echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"$opencode\""
   fi
   if with_codex; then
-    echo "Defaults!$OP_HOME/.local/bin/codex env_keep += \"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN\""
+    echo "Defaults!$RUN env_keep += \"$codex\""
+    echo "Defaults!$OP_HOME/.local/bin/codex env_keep += \"$codex\""
   fi
+}
+
+# Puts the rule that it reads in place, after visudo found it valid (sudo skips names with a dot).
+put_rule() {
+  local tmp
+  tmp="$(mktemp /private/etc/sudoers.d/.harness-operator.XXXXXX)"
+  cat >"$tmp"
+  chown root:wheel "$tmp"
+  chmod 440 "$tmp"
+  if ! visudo -cf "$tmp" >/dev/null; then rm -f "$tmp"; fail "the sudo rule is not valid: nothing was put in place"; fi
+  mv -f "$tmp" "$SUDOERS"
 }
 
 if [ "$PRINT_SUDOERS" -eq 1 ]; then
@@ -160,14 +211,26 @@ if [ "$PRINT_SUDOERS" -eq 1 ]; then
   check_owner
   if [ -n "$CODEX_SRC" ]; then resolve_codex_vendor "$CODEX_SRC" >/dev/null || exit 1; fi
   require_a_tool
-  GIT_DIR="$(git_folder || echo /usr/bin)"
   sudoers_text
   exit 0
 fi
 
-# From /, not from the folder of the start: a program that begins in it can read what is open there, also when
-# the folders above are closed. So every path given to it is a whole one.
-as_operator() { (cd / && sudo -u "$OP_USER" -H "$@"); }
+# In the Operator's own session, as the launcher does it, and from /, not from the folder of the start: a program
+# that begins in it can read what is open there, also when the folders above are closed. So every path given to it
+# is a whole one.
+as_operator() { (cd / && launchctl asuser "$OP_ID" sudo -n -u "$OP_USER" -H "$@"); }
+
+# can AS -r|-w|-x PATH: whether a user may do that. The program says it in a word. An exit status alone is no
+# answer: sudo's own failures have it too, and the Operator can kill what runs as its user.
+can() {
+  local answer=""
+  answer="$("$1" /bin/sh -c 'if [ "$1" "$2" ]; then echo yes; else echo no; fi' sh "$2" "$3" </dev/null)" || answer=""
+  case "$answer" in
+    yes) return 0 ;;
+    no) return 1 ;;
+    *) fail "cannot tell whether $3 is open to others: run this again" ;;
+  esac
+}
 
 folders_of_operator() { as_operator /bin/sh -c 'umask 022; mkdir -p "$@" && chmod 755 "$@"' sh "$@"; }
 
@@ -176,6 +239,34 @@ folders_of_operator() { as_operator /bin/sh -c 'umask 022; mkdir -p "$@" && chmo
 copy_for_operator() {
   as_operator /bin/sh -c 'umask 077; rm -f "$1.new" && cat >"$1.new" && chmod 755 "$1.new"' sh "$2" <"$1"
   as_operator "$PYTHON" -I -c 'import os, sys; os.replace(sys.argv[1] + ".new", sys.argv[1])' "$2"
+}
+
+# --- the folders around: root's, and nobody else can put a link in them or change them, also not by an ACL
+acl_opens() { # whether the access list of $1 lets anybody change it, in whatever way
+  ls -lde "$1" | grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null
+}
+
+root_only() { # root_only FOLDER [OWNER]: OWNER is the uid that macOS itself gives FOLDER, when that is not root's
+  local mode owner="${2:-0}"
+  if [ -L "$1" ] || [ ! -d "$1" ]; then fail "$1 is not a folder"; fi
+  mode="$(stat -f '%u %Lp' "$1")"
+  case "$mode" in
+    "$owner "*[2367]|"$owner "*[2367]?) fail "others than root can write in $1: the Operator is not set up there" ;;
+    "$owner "*) ;;
+    *) fail "$1 is not root's: the Operator is not set up there" ;;
+  esac
+  if acl_opens "$1"; then
+    fail "the access list of $1 lets others than root change it (ls -lde $1): the Operator is not set up there"
+  fi
+}
+
+check_folders() {
+  local dir
+  for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d; do root_only "$dir"; done
+  root_only /private/var/at 1 # of the system's user daemon
+  for dir in "$LIB" "$BASE" "$BIN"; do
+    if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi
+  done
 }
 
 # --- the record of what this script made: root's file in root's folder, written before anything is made. The
@@ -226,6 +317,107 @@ free_id() {
   echo "$id"
 }
 
+# --- the other ways to start something as the Operator
+# A job of cron or at does not pass the launcher: it is in the system's session, from where a program can take
+# pictures of the screen. The lists name only our user, so for everybody else nothing changes. (A login over ssh
+# gets a session of its own, which reaches nothing of the desktop: scripts/macos/test-operator.sh tries it.)
+close_other_starts() {
+  local list
+  crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
+  for list in "$CRON_DENY" "$AT_DENY"; do
+    if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
+    if [ -e "$list" ] && grep -F -x "$OP_USER" "$list" >/dev/null; then continue; fi
+    if [ -s "$list" ] && [ -n "$(tail -c 1 "$list")" ]; then echo >>"$list"; fi # its last line has no end
+    echo "$OP_USER" >>"$list" \
+      || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
+    chown root:wheel "$list"
+  done
+}
+
+open_other_starts() { # nothing is left of ours; an empty at.deny stays, for without it only root may use at
+  local list rest
+  for list in "$CRON_DENY" "$AT_DENY"; do
+    if [ -L "$list" ] || [ ! -f "$list" ]; then continue; fi
+    rest="$(grep -v -F -x "$OP_USER" "$list" || true)"
+    if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
+  done
+  if [ ! -s "$CRON_DENY" ]; then rm -f "$CRON_DENY"; fi
+}
+
+# --- the given Python
+
+# Every folder that macOS goes through to PATH, and PATH itself, one per line: also the folders that hold a link on
+# the way, whose owner decides where the link leads.
+way_to() {
+  local rest="$1" at="" part target links=0
+  echo /
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$part" in
+      ''|.) continue ;;
+      ..) at="${at%/*}"; continue ;;
+    esac
+    if [ -L "$at/$part" ]; then
+      links=$((links + 1))
+      if [ "$links" -gt 40 ]; then return 1; fi
+      target="$(readlink "$at/$part")"
+      case "$target" in /*) at="" ;; esac
+      rest="$target/$rest"
+      continue
+    fi
+    at="$at/$part"
+    [ -e "$at" ] || return 1
+    printf '%s\n' "$at"
+  done
+}
+
+# Whether the Operator can change PATH: write it, or do some of that by an access list (test -w means all of it),
+# or give itself the right to because it is the Operator's own.
+can_change() {
+  if [ "$(stat -f %Su "$1")" = "$OP_USER" ] || acl_opens "$1"; then return 0; fi
+  can as_operator -w "$1"
+}
+
+# What the Operator can change in the folder $1, by owner, group or mode. An ACL is asked about one by one.
+open_below() {
+  local groups=() id path
+  for id in $(id -G "$OP_USER"); do groups+=(-o -group "$id" -perm -0020); done
+  find "$1" ! -type l \( -user "$OP_USER" -o -perm -0002 "${groups[@]}" \) -print 2>/dev/null | head -1
+  find "$1" ! -type l -acl -print 2>/dev/null | while IFS= read -r path; do
+    if acl_opens "$path"; then printf '%s\n' "$path"; fi
+  done | head -1
+}
+
+# The Operator's tools run on it for the owner, and this script runs it too. So nothing of it may be changeable by
+# the Operator: each folder on the way of each link to it, the program, and its standard library.
+check_python() {
+  local path part way told open
+  way="$(way_to "$PYTHON")" || fail "no Python at $PYTHON"
+  while IFS= read -r path; do
+    if can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON is in"; fi
+  done <<<"$way"
+  told="$(as_operator "$PYTHON" -I -c 'import sys, ensurepip, os, sysconfig
+if sys.version_info < (3, 11): sys.exit(1)
+paths = [sys.base_prefix, sysconfig.get_config_var("LIBDIR") or sys.base_prefix] + [sysconfig.get_path(n, vars={"base": sys.base_prefix, "installed_base": sys.base_prefix, "platbase": sys.base_exec_prefix, "installed_platbase": sys.base_exec_prefix}) for n in ("stdlib", "platstdlib")]
+print("\n".join(os.path.realpath(p) for p in dict.fromkeys(paths) if os.path.isdir(p)))')" \
+    || fail "$OP_USER cannot use $PYTHON: it must be a whole Python 3.11 or later, in folders that every user can open"
+  while IFS= read -r part; do
+    way="$(way_to "$part")" || fail "$PYTHON is not whole: no $part"
+    while IFS= read -r path; do
+      if can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON uses"; fi
+    done <<<"$way"
+    if [ -e "$part/os.py" ] || [ -e "$part/lib-dynload" ]; then # the standard library: all of it
+      open="$(open_below "$part")"
+      if [ -n "$open" ]; then fail "$OP_USER can change $open, which $PYTHON uses"; fi
+      continue
+    fi
+    for path in "$part"/*; do # beside it: its shared library
+      if [ -e "$path" ] && can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON uses"; fi
+    done
+  done <<<"$told"
+}
+
 # --- uninstall
 
 # Everything that runs as the Operator's user, and what could start it again.
@@ -254,6 +446,36 @@ remove_folder() {
   rm -rf "$gone"
 }
 
+# Disk images and other volumes in the Operator's folders, or that it mounted elsewhere: one path per line.
+mounts_of_operator() {
+  local line path
+  mount | while IFS= read -r line; do
+    path="${line#* on }"
+    path="${path% (*}"
+    case "$path/" in
+      "$OP_HOME"/*|"$OP_FILES"/*|"$REPOS"/*|"$CX_LIB"/*) printf '%s\n' "$path"; continue ;;
+    esac
+    case "${line##* (}" in # what macOS says of the volume: "apfs, local, mounted by NAME)"
+      *", mounted by $OP_USER)"|*", mounted by $OP_USER,"*) printf '%s\n' "$path" ;;
+    esac
+  done
+}
+
+unmount_operator() { # a volume in a folder stops rm, or would be emptied by it
+  local path tries=0
+  while [ -n "$(mounts_of_operator)" ]; do
+    if [ "$tries" -ge 20 ]; then fail "a disk of $OP_USER is still mounted: $(mounts_of_operator | head -1). Eject it, then run this again."; fi
+    mounts_of_operator | while IFS= read -r path; do
+      # The path as the kernel has it, with no link in it that would lead to another volume.
+      if [ "$(cd "$path" 2>/dev/null && pwd -P)" = "$path" ]; then
+        hdiutil detach -force "$path" >/dev/null 2>&1 || umount -f "$path" >/dev/null 2>&1 || true
+      fi
+    done
+    tries=$((tries + 1))
+    if [ "$tries" -gt 1 ]; then sleep 0.5; fi
+  done
+}
+
 uninstall() {
   if ! read_record; then
     if exists Users || [ -e "$SUDOERS" ]; then
@@ -263,6 +485,7 @@ uninstall() {
     return 0
   fi
   check_ours
+  check_folders
   local folder uid temporary=""
   if [ "$DELETE_WORK" -eq 0 ]; then
     for folder in "$REPOS" "$OP_FILES"; do
@@ -271,18 +494,21 @@ uninstall() {
       fi
     done
   fi
-  rm -f "$SUDOERS"
   uid="$(value Users UniqueID)"
+  rm -f "$SUDOERS"
   if [ -n "$uid" ]; then
     # Its folder for temporary files, which macOS makes. Its uid may be given to another user later.
+    OP_ID="$uid"
     temporary="$(as_operator /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
     temporary="$(cd "${temporary:-/}/.." 2>/dev/null && pwd -P || true)"
     stop_operator "$uid"
+    find /private/var/at/jobs -type f -user "$uid" -delete 2>/dev/null || true
+    unmount_operator
     if [[ "$temporary" =~ ^/private/var/folders/[^/]+/[^/]+$ ]] && [ "$(stat -f %u "$temporary")" = "$uid" ]; then
       remove_folder "$temporary"
     fi
   fi
-  for folder in "$OP_HOME" "$OP_FILES" "$REPOS" "$CX_LIB"; do remove_folder "$folder"; done
+  for folder in "$OP_HOME" "$OP_FILES" "$REPOS" "$CX_LIB" "$BIN"; do remove_folder "$folder"; done
   local kind
   for kind in Users Groups; do
     if exists "$kind"; then dscl . -delete "/$kind/$OP_USER" || true; fi
@@ -290,6 +516,7 @@ uninstall() {
       fail "macOS did not let this program delete $OP_USER from its $kind. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
     fi
   done
+  open_other_starts
   rm -rf "$BASE"/.codex.* "$BASE"/.teamai-gone.* "$LIB"/.teamai-gone.*
   if [ "$MADE_BASE" -eq 1 ]; then rmdir "$BASE" 2>/dev/null || true; fi
   if [ "$MADE_LIB" -eq 1 ]; then rmdir "$LIB" 2>/dev/null || true; fi
@@ -324,19 +551,9 @@ GIT_DIR="$(git_folder)" || fail "git not found: install Apple's command line too
 if [ -n "$CODEX_SRC" ]; then CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1; fi
 
 # 2. The folders around: root's, and nobody else can put a link in them.
-root_only() {
-  local mode
-  if [ -L "$1" ] || [ ! -d "$1" ]; then fail "$1 is not a folder"; fi
-  mode="$(stat -f '%u %Lp' "$1")"
-  case "$mode" in
-    "0 "*[2367]|"0 "*[2367]?) fail "others than root can write in $1: the Operator is not set up there" ;;
-    "0 "*) ;;
-    *) fail "$1 is not root's: the Operator is not set up there" ;;
-  esac
-}
-for DIR in /private /private/var /private/var/db /private/etc; do root_only "$DIR"; done
+check_folders
 if ! read_record; then
-  for THERE in "$OP_HOME" "$OP_FILES" "$REPOS" "$CX_LIB" "$SUDOERS"; do
+  for THERE in "$OP_HOME" "$OP_FILES" "$REPOS" "$CX_LIB" "$BIN" "$SUDOERS"; do
     if [ -e "$THERE" ] || [ -L "$THERE" ]; then fail "$THERE is there but this script did not make it: nothing was changed"; fi
   done
   USER_GUID="$(uuidgen)" GROUP_GUID="$(uuidgen)"
@@ -346,10 +563,10 @@ if ! read_record; then
   write_record
 fi
 check_ours
-for DIR in "$LIB" "$BASE"; do
+for DIR in "$LIB" "$BASE" "$BIN"; do
   if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then mkdir -m 755 "$DIR"; fi
-  root_only "$DIR"
 done
+check_folders
 
 # 3. The hidden system user, in a group of its own (not staff, the group of everybody's home folders), with no
 #    password that fits. Each value is set again on every run, so a run that was cut off is finished by the next.
@@ -381,6 +598,18 @@ for GROUP in $(id -G "$OP_USER"); do
   esac
 done
 
+#    Its own session, and its own terminal, before anything runs as it: what is left of its home after an
+#    uninstall may have been changed by it. The whole rule follows at the end.
+if [ "$(launchctl asuser "$OP_ID" launchctl manageruid 2>/dev/null)" != "$OP_ID" ]; then
+  fail "macOS does not open a session of its own for $OP_USER, so its programs could act as $OWNER: not set up"
+fi
+if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
+
+close_other_starts
+if ! (as_operator /usr/bin/crontab -l </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
+  fail "macOS still lets $OP_USER make jobs for cron, which would run outside its session: is it in /private/var/at/cron.allow?"
+fi
+
 #    Its private home: 700, or 750 with --owner-reads-home, when the owner, in its group, reads the transcripts
 #    there. Its logins are files its tools keep at 600. A run without the flag closes the home again.
 OP_HOME_MODE=700
@@ -401,12 +630,8 @@ fi
 as_operator /bin/sh -c 'umask 077; mkdir -p "$1" && { [ -e "$1/login.keychain-db" ] || ln -sfn "$2" "$1/login.keychain-db"; }' \
   sh "$OP_HOME/Library/Keychains" /Library/Keychains/System.keychain
 
-# 4. The Python for the MCP server, tried as the Operator only.
-as_operator "$PYTHON" -I -c 'import sys, ensurepip; sys.exit(sys.version_info < (3, 11))' \
-  || fail "$OP_USER cannot use $PYTHON: it must be a whole Python 3.11 or later, in folders that every user can open"
-if as_operator /bin/test -w "$(readlink -f "$PYTHON")" || as_operator /bin/test -w "$(dirname "$(readlink -f "$PYTHON")")"; then
-  fail "$OP_USER can change $PYTHON"
-fi
+# 4. The Python for the MCP server, tried as the Operator only, and closed to it.
+check_python
 
 # 5. Copies of the owner's Claude Code and OpenCode (the owner's home should be closed to the Operator).
 folders_of_operator "$OP_HOME/.local" "$OP_HOME/.local/bin"
@@ -441,6 +666,12 @@ if [ -n "$CODEX_SRC" ]; then
   copy_for_operator <(printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex") "$OP_HOME/.local/bin/codex"
 fi
 
+# 5c. The way into the Operator's session.
+launcher_text >"$BIN/.new"
+chown root:wheel "$BIN/.new"
+chmod 755 "$BIN/.new"
+mv -f "$BIN/.new" "$RUN"
+
 # 6. A venv for the harness MCP server, which runs from the repo as this user. Made again when its Python finds
 #    no pip: half made, or its Python was replaced by another.
 if ! as_operator "$OP_HOME/mcp-venv/bin/python" -I -c 'import pip' 2>/dev/null; then
@@ -465,54 +696,52 @@ fi
 
 # 8. Close the workflows, the data and the .env, as the owner. Also to the group: on a Mac that is usually
 #    staff, which every person's account is in.
+#    The .env is made, empty, when it is not there: one that an editor makes later is open to every user.
 as_owner() { (cd / && sudo -u "$OWNER" -H "$@"); }
-as_owner /bin/sh -c 'umask 077; mkdir -p "$1/data" && chmod go-rwx "$1/workflows" "$1/data" && if [ -e "$1/.env" ]; then chmod go-rwx "$1/.env"; fi' sh "$REPO"
+close_owners_files() {
+  as_owner /bin/sh -c 'umask 077; mkdir -p "$1/data" && { [ -e "$1/.env" ] || : >"$1/.env"; } && chmod go-rwx "$1/workflows" "$1/data" "$1/.env"' sh "$1"
+}
+close_owners_files "$REPO"
 
 # 8b. The Operator can read the MCP server's code and none of what is the owner's.
-as_operator /bin/test -r "$REPO/backend/app/operator/mcp_server.py" \
+can as_operator -r "$REPO/backend/app/operator/mcp_server.py" \
   || fail "$OP_USER cannot read $REPO/backend/app/operator/mcp_server.py: TeamAI must be in a folder that every user can open, such as /opt/teamai"
 closed() {
   if [ ! -e "$1" ]; then echo "note: $1 does not exist yet (the backend creates it); not checked"; return 0; fi
-  if as_operator /bin/test -r "$1" || as_operator /bin/test -w "$1"; then fail "$OP_USER can read or change $1"; fi
-  if [ -d "$1" ] && as_operator /bin/test -x "$1"; then fail "$OP_USER can enter $1"; fi
+  if can as_operator -r "$1" || can_change "$1"; then fail "$OP_USER can read or change $1"; fi
+  if [ -d "$1" ] && can as_operator -x "$1"; then fail "$OP_USER can enter $1"; fi
 }
 closed "$REPO/workflows"
 closed "$REPO/data"
-if [ -e "$REPO/.env" ]; then closed "$REPO/.env"; fi
+closed "$REPO/.env"
 closed "$OWNER_HOME/.config/harness/owner_token"
 closed "${HARNESS_TICKETS_DIR:-$OWNER_HOME/.local/share/harness/tickets}"
 # The owner's session has their keychain open, and a program of the Operator may be in that session: whoever can
 # read the file then gets passwords out of it, such as Claude Code's own login.
 for FILE in "$OWNER_HOME/Library/Keychains" "$OWNER_HOME/Library/Keychains/login.keychain-db"; do
-  if [ -e "$FILE" ] && as_operator /bin/test -r "$FILE"; then
+  if [ -e "$FILE" ] && can as_operator -r "$FILE"; then
     fail "$OP_USER can read the passwords of $OWNER in $FILE. Close it as $OWNER with: chmod 700 ~/Library ~/Library/Keychains"
   fi
 done
-if as_operator /bin/test -x "$OWNER_HOME"; then
+if can as_operator -x "$OWNER_HOME"; then
   echo "note: $OWNER_HOME is open to every user of this Mac, so the Operator can read each file in it that is not private itself. To close it: chmod 700 $OWNER_HOME"
 fi
 
 # The owner, as a member of the group, can read the repos, and the home only when asked, never the logins.
 as_member() { (cd / && sudo -u "$OWNER" -g "$OP_USER" "$@"); }
 if [ "$OWNER_READS_HOME" -eq 1 ]; then
-  as_member /bin/test -r "$OP_HOME" || fail "$OWNER cannot read $OP_HOME"
+  can as_member -r "$OP_HOME" || fail "$OWNER cannot read $OP_HOME"
   for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do
-    if as_member /bin/test -r "$LOGIN"; then fail "$OWNER can read $LOGIN"; fi
+    if can as_member -r "$LOGIN"; then fail "$OWNER can read $LOGIN"; fi
   done
-elif as_member /bin/test -x "$OP_HOME"; then
+elif can as_member -x "$OP_HOME"; then
   fail "$OWNER can enter $OP_HOME"
 fi
-if ! as_member /bin/test -x "$REPOS" || ! as_member /bin/test -r "$REPOS"; then fail "$OWNER cannot read $REPOS"; fi
+if ! can as_member -x "$REPOS" || ! can as_member -r "$REPOS"; then fail "$OWNER cannot read $REPOS"; fi
 
-# 9. The sudo rules, checked before they are moved into place (sudo skips names with a dot).
-TMP="$(mktemp /private/etc/sudoers.d/.harness-operator.XXXXXX)"
-trap 'rm -f "$TMP"' EXIT
-sudoers_text >"$TMP"
-chown root:wheel "$TMP"
-chmod 440 "$TMP"
-visudo -cf "$TMP" >/dev/null || fail "the sudo rule is not valid: nothing was put in place"
-mv -f "$TMP" "$SUDOERS"
-if ! sudo -l -U "$OWNER" 2>/dev/null | grep -F "($OP_USER) NOPASSWD:" >/dev/null; then
+# 9. The sudo rules.
+sudoers_text | put_rule
+if ! sudo -l -U "$OWNER" 2>/dev/null | grep -F "(root) NOPASSWD: $RUN" >/dev/null; then
   fail "the sudo rule has no effect: does /etc/sudoers still have the line '#includedir /private/etc/sudoers.d'?"
 fi
 
@@ -531,7 +760,7 @@ if with_claude; then
   cat <<DONE
 Log the operator in to Claude Code once:
 
-sudo -iu $OP_USER $OP_HOME/.local/bin/claude
+sudo $RUN claude
 then /login
 
 DONE
@@ -540,14 +769,14 @@ if with_codex; then
   cat <<DONE
 To use Codex, sign the operator in once, by device code:
 
-sudo -iu $OP_USER $OP_HOME/.local/bin/codex login --device-auth
+sudo $RUN codex login --device-auth
 
 DONE
 fi
 cat <<DONE
 Then restart the backend. Clone one of the operator's repos with:
 
-git clone --upload-pack='sudo -n -u $OP_USER $GIT_DIR/git-upload-pack' \\
-  -c remote.origin.uploadpack='sudo -n -u $OP_USER $GIT_DIR/git-upload-pack' \\
+git clone --upload-pack='sudo -n $RUN git-upload-pack' \\
+  -c remote.origin.uploadpack='sudo -n $RUN git-upload-pack' \\
   file://$REPOS/<name> ~/<where you keep it>
 DONE
