@@ -209,12 +209,12 @@ def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int |
     flags |= os.O_CLOEXEC
     if within is None:
         path = os.path.abspath(path)
-    if sys.platform == "darwin":
-        return os.open(path, flags | NOFOLLOW_ANY, mode, dir_fd=within)
-    step = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
     parts = [p for p in str(path).split("/") if p not in ("", ".")]
     if ".." in parts:
         raise OSError(errno.EINVAL, "'..' in a path", str(path))
+    if sys.platform == "darwin":  # in one step, and "" is no path to it
+        return os.open(path or ".", flags | NOFOLLOW_ANY, mode, dir_fd=within)
+    step = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
     fd = os.open("/" if within is None else ".", step | os.O_DIRECTORY, dir_fd=within)
     try:
         for n, name in enumerate(parts or ["."], 1):

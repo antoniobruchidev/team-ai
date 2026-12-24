@@ -102,7 +102,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "library/test_storage.py": {
         "resolve_storage": (".mkdir os.path.realpath real_path", ONCE),
         "scratch_listing": (".open .walk", FOLDER),
-        "_unlock": ("getattr.os os.chmod os.open os.readlink", "by descriptor, and the test's run has ended"),
+        "_unlock": ("os.chmod os.open os.readlink", "by descriptor, and the test's run has ended"),
         "remove_scratch": ("os.path.isdir os.path.islink os.path.lexists os.path.realpath os.unlink os.walk "
                            "shutil.rmtree*2", "the test's run has ended, and no other run is given its scratch folder"),
     },

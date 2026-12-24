@@ -125,7 +125,6 @@ def test_the_walk_gives_files_only_and_follows_no_link(tree):
     assert sorted(p for p, _ in top.walk(others=True)) == ["a/b/f", "a/b/file-link", "a/fifo", "folder-link"]
 
 
-@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="Linux only")
 def test_a_mount_is_a_folder_or_a_file_with_no_link_on_the_way(tree):
     for path in ("a", "a/b/f", "a/fifo"):
         os.close(open_mount(tree / path))
@@ -331,6 +330,18 @@ def test_as_written_never_asks_the_disk_where_a_run_may_write(tmp_path, mac_disk
     for given, found in {"users/ME/films": "Users/me/films", "Users/me/Films": "Users/me/Films", "users/you/x": "Users/you/x"}.items():
         assert nolinks.as_written(top / given) == top / found, given
     assert nolinks.as_written(top / "Users/me/Films") == nolinks.real_path(top / "users/me/films")
+
+
+def test_no_path_leads_up_and_out_on_a_mac(tree, monkeypatch):
+    """There the path is opened in one step, and macOS takes '..' for no link."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(nolinks, "NOFOLLOW_ANY", 0 if hasattr(os, "O_PATH") else nolinks.NOFOLLOW_ANY)
+    with Folder(tree) as top:
+        with top.open_file("a/b/f") as f:
+            assert f.read() == b"x"
+        for path in ("../top/a/b/f", "a/../a/b/f", ".."):
+            with pytest.raises(OSError):
+                top.open_file(path)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS itself")

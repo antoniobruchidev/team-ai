@@ -17,7 +17,7 @@ from app.sandbox import Limits, Mount, systemd
 from app.sandbox.command import FETCH_SCRIPT
 from test_mount_links import PY, _answer, _start, sb  # noqa: F401
 
-pytestmark = pytest.mark.real_sandbox
+pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform == "darwin", reason="bubblewrap; a Mac has its own: test_mac_sandbox.py")]
 RUNTIME = Path(f"/run/user/{os.getuid()}")
 OPEN_FILES = r'''
 import os

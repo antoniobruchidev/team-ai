@@ -18,7 +18,7 @@ from app.config import Settings
 from app.operator.agents.server_proc import free_port
 from app.sandbox import Limits, Mount, SandboxUnavailable
 
-pytestmark = pytest.mark.real_sandbox
+pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform == "darwin", reason="bubblewrap; a Mac has its own: test_mac_sandbox.py")]
 
 PY = sys.executable
 SWAP = """

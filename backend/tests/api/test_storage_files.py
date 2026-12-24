@@ -3,6 +3,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 from PIL import Image
@@ -45,7 +46,7 @@ def test_a_pipe_is_no_file_and_nobody_waits_for_it(client, root):
 def test_requests_leave_no_file_open(client, root):
     (root / "h.txt").write_text("hello world")
     assert client.get(f"{URL}/files/h.txt", headers={"Range": "bytes=6-"}).content == b"world"
-    before = len(os.listdir("/proc/self/fd"))
+    before = len(os.listdir("/dev/fd"))
     for _ in range(50):
         client.get(f"{URL}/files/h.txt")
         client.get(f"{URL}/files/h.txt", headers={"Range": "bytes=99-"})
@@ -53,11 +54,12 @@ def test_requests_leave_no_file_open(client, root):
         client.get(f"{URL}/files")
         client.get(f"{URL}/files/none.txt")
         client.delete(f"{URL}/files/none.txt")
-    assert len(os.listdir("/proc/self/fd")) <= before
+    assert len(os.listdir("/dev/fd")) <= before
 
 
 @pytest.mark.parametrize("folder, file, status", [
-    (0o300, 0o644, 204), (0o700, 0o000, 204), (0o700, 0o200, 204),  # deleting takes no right to read
+    pytest.param(0o300, 0o644, 204, marks=pytest.mark.skipif(sys.platform == "darwin", reason="a Mac cannot open such a folder")),
+    (0o700, 0o000, 204), (0o700, 0o200, 204),  # deleting takes no right to read
     (0o500, 0o644, 403), (0o600, 0o644, 403), (0o000, 0o644, 403)])
 def test_delete_works_without_the_right_to_read_or_says_why_not(client, root, folder, file, status):
     at = root / "d/x"

@@ -4,6 +4,7 @@ import base64
 import ctypes
 import hashlib
 import os
+import sys
 
 import httpx
 import pytest
@@ -38,7 +39,8 @@ class Place:
     def swap(self, *_):
         """Every folder for its link, or back."""
         for port in PORTS:
-            assert libc.renameat2(-100, os.fsencode(self.top / port), -100, os.fsencode(self.top / f"{port}-link"), 2) == 0
+            a, b = os.fsencode(self.top / port), os.fsencode(self.top / f"{port}-link")  # both exchange two names in one step
+            assert (libc.renamex_np(a, b, 2) if sys.platform == "darwin" else libc.renameat2(-100, a, -100, b, 2)) == 0
 
     def files(self, base):
         return {p.relative_to(base).as_posix(): p.read_bytes() for p in base.rglob("*") if p.is_file()}
@@ -120,10 +122,10 @@ async def test_a_swap_before_the_quote_or_the_run_is_refused_and_nothing_is_sent
 @pytest.mark.parametrize("make", [_image, _video])
 async def test_no_descriptor_is_left_open(place, make):
     node, ctx, inputs, config = make(place)
-    before = len(os.listdir("/proc/self/fd"))
+    before = len(os.listdir("/dev/fd"))
     for _ in range(5):
         await node.quote(ctx, inputs, config)
         with respx.mock(assert_all_mocked=True):
             with pytest.raises(Exception):
                 await node.run(ctx, inputs, config)
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert len(os.listdir("/dev/fd")) == before

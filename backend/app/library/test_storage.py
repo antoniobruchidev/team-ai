@@ -20,7 +20,8 @@ from app.engine.runner import CODE_WAITS
 from app.engine.wiring import StorageWire, refuse_containers_storage, wire_mount
 from app.library.tester import TestError
 from app.nodes.base import NodeError, StorageMount
-from app.nolinks import one_lookup, real_path
+from app.nolinks import MAC, one_lookup, real_path
+from app.sandbox.macprocs import wipe
 
 SCRATCH_CAP_GB = 1
 SCRATCH_LIST_MAX = 50
@@ -153,7 +154,7 @@ def _unlock(path: str, root: str) -> None:
     inside it. Pinned by a descriptor that never follows a symlink, and checked under `root` where it
     really is, so a link or a swapped folder never leads the chmod outside."""
     try:
-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return  # gone, not a folder, or a symlink
     try:
@@ -178,6 +179,10 @@ def remove_scratch(path: Path) -> None:
             os.unlink(path)
         except OSError:
             log.warning("could not remove the scratch entry %s", path)
+        return
+    if MAC:  # no /proc there, and more ways to lock a file
+        if not wipe(path):
+            log.warning("could not remove the scratch folder %s", path)
         return
     root = os.path.realpath(path)
     _unlock(root, root)
