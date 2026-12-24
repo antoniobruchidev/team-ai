@@ -145,12 +145,12 @@ class CodeGate:
 
     def _folders(self, rows: list[_Row], written: dict[str, _Row]) -> dict[str, dict[str, bool]]:
         """The folders that a document's nodes name themselves: path as written -> access -> whether a node that names
-        it so is approved as it is now, or is what the owner wrote."""
+        it so is approved, as it is now or as written, or is what the owner wrote."""
         now = {r.node: r for r in rows if not r.changing}
         found: dict[str, dict[str, bool]] = {}
         for node, row in written.items():
             own = [t for t in row.texts if t.wire is None]
-            fine = all(self._owners(t.text) for t in own) or node in now and all(
+            fine = all(self._owners(t.text) or self.is_approved(t.text) for t in own) or node in now and all(
                 self.is_approved(t.text) for t in now[node].texts if t.wire is None)
             for f in (f for t in own for f in t.folders):
                 by_access = found.setdefault(f.written, {})
@@ -166,7 +166,7 @@ class CodeGate:
                     continue
                 if self.is_approved(t.text):
                     approved.append(t.wire)
-                elif not self._owners(w.text):
+                elif not self._owners(w.text) and not self.is_approved(w.text):
                     waiting.append(t.wire)
         return waiting, approved
 

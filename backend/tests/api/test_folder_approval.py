@@ -541,3 +541,89 @@ def test_a_folder_that_is_never_allowed_is_refused_also_when_approved(client, pl
     [wire] = storage_wiring(wf, "py", state.registry)
     with pytest.raises(NodeError, match="hidden folder"):  # and a run that is going on gets no such mount
         wire_mount(wire, state.settings, "flow")
+
+
+# --- a planted link that is gone after an edit, odd names ---
+
+@pytest.mark.parametrize("edit", ["moves a node", "changes the code", "changes the size", "changes the access"])
+def test_an_edit_while_a_planted_link_lay_there_is_approved_when_it_is_gone(client, place, edit):
+    chosen, other = place
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    swap(chosen, other)
+    put(client, _edits(doc(client))[edit])
+    assert "fo" in waiting(client)
+    swap(chosen, other)
+    put(client, doc(client))
+    assert waiting(client) == [] and finishes(client) and approved_places(client, other) == []
+
+
+@pytest.mark.parametrize("edit", ["changes the size", "changes the access"])
+def test_that_does_not_help_a_folder_of_the_operator(client, operator, place, edit):
+    chosen, other = place
+    wf = save(client, "Flow", [], [])
+    wf["nodes"], wf["edges"] = [*wf["nodes"], storage(chosen), py()], WIRES
+    put(operator, wf)
+    swap(chosen, other)
+    put(client, _edits(doc(client))[edit])
+    swap(chosen, other)
+    put(client, doc(client))
+    assert waiting(client) == ["fo", "py"]
+
+
+@pytest.mark.parametrize("odd", ["a\nb", "a\rb", "a\x1bb", "a\u2028b", "a\0b"])
+def test_a_path_with_control_characters_is_refused(client, operator, place, odd):
+    chosen, _ = place
+    path = str(chosen.parent / odd)
+    if "\0" not in odd:
+        Path(path).mkdir()
+    wf = save(client, "Flow", [storage(chosen), py()], WIRES)
+    bad = doc(client)
+    node(bad, "fo")["config"]["path"] = path
+    for who in (client, operator):
+        r = who.put("/api/workflows/flow", json=bad)
+        assert r.status_code == 400 and "control character" in r.text
+    # one saved by an earlier version: it opens and says why, does not run, and can be corrected
+    store = client.app.state.workflow_store
+    store.save(store.load("flow").model_validate({**bad, "revision": wf["revision"]}))
+    r = client.get("/api/workflows/flow")
+    [said] = [i["message"] for i in r.json()["issues"] if i["level"] == "error"]
+    assert r.status_code == 200 and "control character" in said and odd not in said
+    assert client.get("/api/workflows").status_code == client.get("/api/workflows/flow/waiting").status_code == 200
+    r = client.get("/api/workflows/flow/storage/fo/files")
+    assert r.status_code == 409 and "control character" in r.json()["detail"]
+    r = client.post("/api/workflows/flow/runs", json={})
+    assert r.status_code == 400 and "control character" in r.text
+    fixed = doc(client)
+    node(fixed, "fo")["config"]["path"] = str(chosen)
+    put(client, fixed)
+    assert waiting(client) == [] and finishes(client)
+
+
+def test_a_link_to_a_name_with_a_line_break_is_not_used_when_approved(client, place):
+    from app.engine.codegate import node_texts
+    from app.engine.wiring import storage_wiring, wire_mount
+    from app.nodes.base import NodeError
+    chosen, other = place
+    odd = other.parent / "o\nwritten:x"
+    other.rename(odd)
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    swap(chosen, odd)
+    state = client.app.state
+    wf = state.workflow_store.load("flow")
+    client.portal.call(state.code_gate.approve, [t for _, ts in node_texts(wf, state.registry) for t in ts], "test")
+    r = client.get("/api/workflows/flow/storage/fo/files")
+    assert r.status_code == 409 and "control character" in r.json()["detail"]
+    with pytest.raises(NodeError, match="control character"):
+        wire_mount(storage_wiring(wf, "py", state.registry)[0], state.settings, "flow")
+
+
+@pytest.mark.parametrize("name", ["evil\u202etxt", "a\u200bb", "a\nb\x1bc", "x" * 200 + "/" + "y" * 200])
+def test_the_warning_shows_a_target_cleaned(client, place, name):
+    chosen, other = place
+    odd = other / name
+    odd.mkdir(parents=True)
+    save(client, "Flow", [storage(chosen)], [])
+    swap(chosen, odd)
+    [said] = [i["message"] for i in client.get("/api/workflows/flow").json()["issues"] if "through a link" in i["message"]]
+    assert not set(said) & set("\u202e\u200b\n\x1b") and len(said) < 900
+    assert "write that as the path" not in said and "not the folder's exact name" in said

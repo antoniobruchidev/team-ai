@@ -13,7 +13,7 @@ from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.registry import Registry
-from app.nolinks import PathChanged, real_path
+from app.nolinks import PathChanged, path_problem, real_path
 from app.sandbox.paths import managed_dir, managed_storage, refused_reason
 
 if TYPE_CHECKING:
@@ -96,7 +96,7 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
             raise NodeError(f"storage {w.port}: the managed folder leads outside the storage folder")
     else:
         host = Path(w.path)  # already the real path, and the one the owner approved
-        why = refused_reason(host, settings)
+        why = path_problem(w.written, w.path) or refused_reason(host, settings)
         if why:
             raise NodeError(f"storage {w.port}: {why}")
     writable = w.access == "read-write"

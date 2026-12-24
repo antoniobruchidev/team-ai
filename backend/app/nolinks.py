@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -115,6 +116,14 @@ def as_written(path: Path | str) -> Path:
         if target.startswith("/"):
             at = "/"
     return Path(at, *left[::-1])
+
+
+def path_problem(*paths: Path | str) -> str | None:
+    """Why one of these cannot be a Storage folder's path: with a line break in it, its approval could read as the
+    approval of another path. The message does not repeat the path."""
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for p in paths for c in os.fspath(p)):
+        return "the folder's path has a line break or another control character in it; rename the folder or choose another"
+    return None
 
 
 def _only_root_writes(folder: str) -> bool:

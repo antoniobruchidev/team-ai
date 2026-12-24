@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from app.nodes.base import NodeType, Port
-from app.nolinks import as_written, real_path
+from app.nolinks import as_written, path_problem, real_path
 
 
 class StorageConfig(BaseModel):
@@ -59,7 +59,7 @@ class Storage(NodeType):
         from app.config import get_settings
         from app.sandbox.paths import refused_reason
 
-        why = refused_reason(Path(config.path), get_settings())
+        why = path_problem(config.path) or refused_reason(Path(config.path), get_settings())
         return [f"storage: {why}"] if why else []
 
     async def run(self, ctx, inputs, config):

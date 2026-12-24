@@ -70,7 +70,8 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         if cfg.kind == "server":
             _require_copy(port, cfg, settings)
         # Read-only whatever the Storage node allows: a test never writes into real storage.
-        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb, cfg.server, cfg.folder),
+        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb, cfg.server, cfg.folder,
+                                   written=cfg.path),
                        access="read")
         try:
             refuse_containers_storage(wire, volumes, workflow.slug)  # before an empty folder is made

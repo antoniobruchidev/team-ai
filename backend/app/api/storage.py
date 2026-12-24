@@ -23,7 +23,7 @@ from app.engine.runner import MIN_FREE_BYTES
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
 from app.nodes.subprocess_runner import cap_text
-from app.nolinks import Folder, PathChanged, StoragePath, one_lookup, real_path
+from app.nolinks import Folder, PathChanged, StoragePath, one_lookup, path_problem, real_path
 from app.sandbox.paths import managed_storage, refused_reason
 
 router = APIRouter()
@@ -85,6 +85,8 @@ def _readable(request: Request, wf, node, cfg, slug: str, node_id: str) -> Stora
     if cfg.kind == "managed":
         return _managed(request, slug, node_id)
     state = request.app.state
+    if why := path_problem(cfg.path):
+        raise HTTPException(409, why)
     # The real path is looked up once and is the one judged; a link put there later is not followed.
     try:
         with one_lookup():
@@ -96,7 +98,7 @@ def _readable(request: Request, wf, node, cfg, slug: str, node_id: str) -> Stora
         raise HTTPException(409, "the folder is not approved yet")
     if cfg.kind == "server":
         raise HTTPException(400, "a server folder is read on the server, not here")
-    why = refused_reason(real, state.settings)
+    why = path_problem(real) or refused_reason(real, state.settings)
     if why:
         raise HTTPException(409, why)
     return StoragePath(real)
