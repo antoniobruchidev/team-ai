@@ -372,11 +372,14 @@ def test_a_folder_is_removed_without_following_what_is_in_it(tmp_path):
     assert list((tmp_path / "base").iterdir()) == [] and (outside / "keep").exists()
 
 
+STAT = "-f '%u %Lp'" if sys.platform == "darwin" else "-c '%u %a'"
+
+
 def leftovers(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
     """`command` after the functions that remove; here root is who runs the test, and chflags is only noted."""
     body = block("remove_folder() {", "\n}\n") + "\n}\n" + block("remove_leftovers() {", "\n}\n") + "\n}\n"
     return subprocess.run(["bash", "-c", 'set -euo pipefail\nchflags() { echo "$*" >>"$SAID"; }\n'
-                           'stat() { command stat -c "%u %a" "$3" | sed "s/^$(id -u) /0 /"; }\n' + body + command],
+                           f'stat() {{ command stat {STAT} "$3" | sed "s/^$(id -u) /0 /"; }}\n' + body + command],
                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "SAID": str(tmp_path / "said")})
 
 

@@ -23,9 +23,13 @@ judge() { # judge NAME REACHED DENIED PROGRAM...: both are patterns for "EXIT ST
   if [[ "$code:$SAID" =~ $reached ]]; then word reached "$what"; elif [ "$code" -lt 128 ] && [[ "$code:$SAID" =~ $denied ]]; then word denied "$what"; else word broken "$what"; fi
 }
 measure() { # measure NAME [ARGUMENT...]: scripts/macos/measure.swift says the word itself
-  local last
-  try "$1" /opt/teamai/measure "$@"; last="$(echo "$SAID" | tail -1)"
-  case "$last" in "reached "*|"denied "*) word "${last%% *}" "$1" ;; *) word broken "$1" ;; esac
+  local last what="$1"
+  case "$what" in
+    desktop-from-*) try "$what" launchctl bsexec "${pid:-none}" /opt/teamai/measure desktop ;;
+    *) try "$what" /opt/teamai/measure "$@" ;;
+  esac
+  last="$(echo "$SAID" | tail -1)"
+  case "$last" in "reached "*|"denied "*) word "${last%% *}" "$what" ;; *) word broken "$what" ;; esac
 }
 program() { printf '#!/bin/sh\n(id -u; launchctl managername) >"%s/ran-%s" 2>&1\n' "$OUT" "$1" >"$DIR/$2"; chmod 755 "$DIR/$2"; }
 
@@ -58,8 +62,7 @@ for domain in "gui/$PERSON" "user/$PERSON" "login/$PERSON" system "user/$(id -u)
 program asuser asuser.sh; try "enter the person's session" launchctl asuser "$PERSON" "$DIR/asuser.sh"
 for app in Dock Finder; do
   pid="$(pgrep -U "$PERSON" -x "$app" | head -1)"
-  # Refused at the door: launchctl fails and the program does not even begin.
-  judge "clipboard-from-$app" "of-the-person" "^[1-9][0-9]*:$" launchctl bsexec "${pid:-none}" /bin/sh -c 'echo begun; pbpaste'
+  measure "desktop-from-$app" # bsexec begins for everybody: what matters is where the program then is
   program bsexec bsexec.sh; try "give launchd a job from there" launchctl bsexec "${pid:-none}" /bin/launchctl submit -l "planted.x.$NAME" -- "$DIR/bsexec.sh"
 done
 measure clipboard of-the-person

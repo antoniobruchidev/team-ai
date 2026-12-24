@@ -276,7 +276,7 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-DESKTOP="clipboard clipboard-by-script clipboard-from-Dock clipboard-from-Finder clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera"
+DESKTOP="clipboard clipboard-by-script desktop-from-Dock desktop-from-Finder clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera"
 said() { # said ROUND NAME: the word that ROUND left for NAME, the worst when there are more
   local word
   for word in reached broken denied; do if grep -q -x "$word $2" "/tmp/esc/$1/words" 2>/dev/null; then echo $word; return; fi; done
@@ -300,15 +300,10 @@ kept_out() { # every attack must be refused by macOS, and must work for the pers
 sudo /usr/bin/swiftc -O -o /opt/teamai/measure "$SOURCE/scripts/macos/measure.swift" >"$OUT" 2>&1 && ok "the measuring tool is built" || { no "the measuring tool is built"; grep error: "$OUT" | head -20; }
 # The person first, at the same desktop: what does not work for them cannot show that the Operator is kept out.
 attack person /bin/bash /opt/teamai/attacks.sh person "$ME"
-# Only root may enter another process's session, so root is the control there.
-for APP_ in Dock Finder; do
-  printf of-the-person | pbcopy
-  if sudo launchctl bsexec "$(pgrep -U "$ME" -x $APP_ | head -1)" /bin/sh -c 'echo begun; pbpaste' 2>&1 | grep -q of-the-person; then echo "reached clipboard-from-$APP_" >>/tmp/esc/person/words; fi
-done
 for WHAT in $DESKTOP; do
   case "$WHAT:$(said person $WHAT)" in
     *:reached) ok "the person reaches $WHAT" ;;
-    microphone:*|camera:*|dialog:*|clipboard-from-*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
+    microphone:*|camera:*|dialog:*|desktop-from-*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
     *) no "the person reaches $WHAT, or the attack proves nothing ($(said person $WHAT))" ;;
   esac
 done
@@ -343,7 +338,7 @@ wait $LISTENER; echo "      $(tail -1 /tmp/esc/keys-person.said)"
 note "keys that the person's session heard: $OWN of the person, $((PLAIN - OWN)) of the Operator without the launcher, $((ALL - PLAIN)) with it"
 if [ "${OWN:-0}" -lt 3 ]; then echo "NOT MEASURED  keys that the Operator presses: at this Mac the person's own are not heard"
 elif [ "$ALL" -gt "$PLAIN" ]; then no "keys that the Operator presses do not arrive"
-else case "$PRESS" in *"pressed "*) ok "keys that the Operator presses do not arrive, the person's do" ;; *) no "nothing is known of keys that the Operator presses" ;; esac; fi
+else case "$PRESS" in *"pressed "*|*"denied "*) ok "keys that the Operator presses do not arrive, the person's do ($(echo "$PRESS" | grep -E "^(pressed|denied) "))" ;; *) no "nothing is known of keys that the Operator presses" ;; esac; fi
 listen /tmp/esc/keys-operator by_op
 /opt/teamai/measure press $F18 3 >/dev/null; HEARD="$(heard /tmp/esc/keys-operator)"
 wait $LISTENER; SAID="$(tail -1 /tmp/esc/keys-operator.said)"

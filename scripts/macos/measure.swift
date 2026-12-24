@@ -36,10 +36,14 @@ let noClipboard = clipboards.allSatisfy(isAway)
 let noDesktop = CGSessionCopyCurrentDictionary() == nil
 let place = "clipboard services \(clipboards), desktop session \(!noDesktop), main display \(CGMainDisplayID())"
 
+alarm(40) // whatever hangs: it then says no word at all
 var heard: FileHandle? // what the tap below writes to: a C callback keeps no variables
 
 let args = CommandLine.arguments
 switch (args.count > 1 ? args[1] : "") {
+
+case "desktop": // is it in a session that has one? For a program that was started inside another one's session
+    end(!noDesktop || !noClipboard ? "reached" : "denied", place)
 
 case "clipboard": // clipboard TEXT: is TEXT, which the person copied, there?
     let text = NSPasteboard.general.string(forType: .string)
@@ -71,7 +75,11 @@ case "display": // could it show a window, or a question in its name?
 
 case "press": // press KEYCODE TIMES: the one who listens says whether they arrived
     guard let key = UInt16(args[2]), let times = Int(args[3]) else { end("broken", "press KEYCODE TIMES") }
-    say("pressing, may post \(CGPreflightPostEventAccess()), \(place)")
+    say("pressing, \(place)")
+    // macOS may never return from an event that it does not take.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+        end(noDesktop ? "denied" : "broken", "macOS did not take the key within 5 seconds")
+    }
     let source = CGEventSource(stateID: .hidSystemState)
     var made = 0
     for _ in 0..<times {
@@ -83,7 +91,7 @@ case "press": // press KEYCODE TIMES: the one who listens says whether they arri
         }
         usleep(60_000)
     }
-    end(made == 2 * times ? "pressed" : "broken", "\(made) events, may post \(CGPreflightPostEventAccess()), \(place)")
+    end(made == 2 * times ? "pressed" : "broken", "\(made) events")
 
 case "listen": // listen FILE SECONDS: every key that is pressed, by its code
     guard let seconds = Double(args[3]) else { end("broken", "listen FILE SECONDS") }
