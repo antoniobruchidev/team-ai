@@ -479,6 +479,37 @@ async def test_a_failed_check_is_made_again_when_a_run_needs_the_network(monkeyp
     assert net.sb.network and len(net.runs) == 3
 
 
+async def test_the_status_starts_the_check_again_in_the_background(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, NO_NAMES, NO_NAMES, NO_NAMES, NO_NAMES, GOOD)
+    assert not await net.check()
+    net.sb.look_again()
+    await asyncio.sleep(0.05)
+    assert len(net.runs) == 2  # not at once
+    for runs, network in ((4, False), (5, True), (5, True)):
+        net.sb._network_checked -= systemd.CHECK_AGAIN_S + 1
+        net.sb.look_again()
+        net.sb.look_again()
+        assert len(net.runs) < runs or network and net.sb.network  # it did not wait for the check
+        await asyncio.sleep(0.05)
+        assert (len(net.runs), net.sb.network) == (runs, network)
+
+
+async def test_a_check_in_the_background_ends_with_the_backend(monkeypatch, tmp_path):
+    net, begun = _Network(monkeypatch, tmp_path), asyncio.Event()
+
+    async def check():
+        begun.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(net.sb, "_check_network", check)
+    net.sb._network_checked -= systemd.CHECK_AGAIN_S + 1
+    net.sb.look_again()
+    await begun.wait()
+    task = net.sb._again
+    await net.sb.close()
+    assert task.cancelled()
+
+
 @pytest.mark.parametrize("cancel", [True, False])
 async def test_a_helper_command_that_is_given_up_does_not_go_on(tmp_path, cancel):
     """Also when something it started, as a unit of systemd-run, still holds its output."""

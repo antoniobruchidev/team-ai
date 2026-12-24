@@ -47,6 +47,12 @@ class PassthroughSandbox:
     async def sweep(self) -> int:
         return 0
 
+    def look_again(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
 
 class RecordingSandbox(PassthroughSandbox):
     """A passthrough that keeps the keyword arguments of every spawn."""

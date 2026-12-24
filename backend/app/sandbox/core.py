@@ -123,6 +123,11 @@ class Sandbox(Protocol):
 
     async def sweep(self) -> int: ...
 
+    def look_again(self) -> None:
+        """Without a network: have it looked at again in the background, if that is due. Never waits."""
+
+    async def close(self) -> None: ...
+
 
 class UnavailableSandbox:
     """The sandbox failed its start check; every spawn says why."""
@@ -147,3 +152,9 @@ class UnavailableSandbox:
 
     async def sweep(self) -> int:
         return 0
+
+    def look_again(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
