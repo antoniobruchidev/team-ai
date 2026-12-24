@@ -430,3 +430,28 @@ def test_an_approved_command_waits_for_a_password(tmp_path, monkeypatch):
     box._approved.add(("sudo", "x"))
     box.run_approved(["sudo", "x"])
     assert given == [SUDO_TIMEOUT]
+
+
+def test_a_command_that_takes_long_says_so_and_how_to_stop_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.installer.system.STILL_S", 0.05)
+    out = io.StringIO()
+    box = System(tmp_path / "log", stdin=io.StringIO("y\n"), stdout=out)
+    box.hide("a-secret")
+    slow, quick = ["sh", "-c", "sleep 0.5 # a-secret " + "x" * 300], ["true"]
+    box._approved.update(map(tuple, (slow, quick)))
+    box.run_approved(slow)
+    told = [line for line in out.getvalue().splitlines() if "Still waiting for: " in line]
+    assert 1 < len(told) < 5 and "Ctrl-C stops it" in out.getvalue() and "a-secret" not in told[0] and len(told[0]) < 200
+    out.truncate(0)
+    box.run_approved(quick)
+    assert "Still waiting" not in out.getvalue()
+
+
+def test_nothing_is_said_any_more_after_the_command_ended(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr("app.installer.system.STILL_S", 0.05)
+    box = System(tmp_path / "log", stdout=io.StringIO())
+    box._approved.add(("sh", "-c", "sleep 0.1"))
+    before = threading.active_count()
+    box.run_approved(["sh", "-c", "sleep 0.1"])
+    assert threading.active_count() == before

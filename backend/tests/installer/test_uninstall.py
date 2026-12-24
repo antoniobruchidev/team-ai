@@ -1512,3 +1512,11 @@ def test_step_failed_is_what_an_unusable_folder_gives(ready, monkeypatch):
     monkeypatch.setattr(uninstall.os, "getuid", lambda: 12345)
     with pytest.raises(StepFailed, match="not yours"):
         uninstall.uninstall(Ctx(Computer(ready), ready, State.load(ready)))
+
+
+def test_tailscale_gets_a_minute_and_not_longer(ready):
+    box, given = Computer(ready), []
+    run_it = box.run_approved
+    box.run_approved = lambda argv, **options: given.append((argv, options)) or run_it(argv, **options)
+    assert run(box) == 0
+    assert [options.get("timeout") for argv, options in given if "serve" in argv] == [60]

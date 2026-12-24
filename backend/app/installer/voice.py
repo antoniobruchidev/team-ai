@@ -67,10 +67,6 @@ def done(ctx: "Ctx") -> bool:
         ctx.state.save()
     if _health(address)[0] is None:
         ctx.sys.say(f"The voice service at {address} does not answer now, so voice does not work until it does.")
-    elif BLOCKED in ctx.state.skipped and not ctx.state.restart_needed:
-        ctx.sys.say("Testing whether TeamAI itself reaches the voice service now.")
-        if not _through_teamai(ctx.paths):
-            _mark(ctx, blocked=False)
     return True
 
 
@@ -172,7 +168,10 @@ def _set_up(ctx: "Ctx") -> bool:
     _unskip(ctx)
     asks_first = mac.HERE and not _is_here(address)
     _mark(ctx, blocked=asks_first)
-    if not asks_first or _reached_by_teamai(ctx):
+    if asks_first:
+        sys.say(f"The service works from this terminal: the test recording became text in {seconds:.0f} seconds. TeamAI "
+                "itself tries it too, once it has its new settings.")
+    else:
         sys.say(f"Voice works: the test recording became text in {seconds:.0f} seconds.")
     if seconds * CLIPS_IN_LONGEST > min(service_limit, SLOW_LIMIT_S if slow else TEAMAI_LIMIT_S):
         sys.say("That is slow for this service's time limit, so long recordings may fail: the phone records up to 5 "
@@ -363,26 +362,26 @@ def _again(sys: System) -> None:
         raise _Problem("no service was chosen.")
 
 
-def _reached_by_teamai(ctx: "Ctx") -> bool:
-    """What went from here to the service went from the Terminal app, which macOS lets into the local network. TeamAI
-    runs in the background, and macOS may keep it out until the person allows it: https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy"""
-    sys = ctx.sys
-    try:
-        if not service.restart_if_needed(sys, ctx.paths, ctx.state):
-            sys.say("Whether TeamAI itself reaches the service is tested when you run the install command again.")
-            return False
-    except StepFailed as error:
-        sys.say(f"TeamAI did not start again, so voice could not be tested to the end: {error}")
-        return False
-    sys.say("The service works from this terminal. Now TeamAI itself sends it the recording. If macOS asks whether a "
-            "program such as python3.13 may find devices on your local network, that is TeamAI: click Allow.")
-    while problem := _through_teamai(ctx.paths):
-        sys.say(f"TeamAI itself could not use the service: {problem}\n{mac.NETWORK}")
-        if sys.choose("What now?", [("again", "Try again"), ("stop", "Go on. Voice works once TeamAI reaches the service")],
-                      "stop") == "stop":
-            return False
+def test_from_teamai(ctx: "Ctx", *, ask: bool) -> None:
+    """What the voice step sends to a service goes from the Terminal app, which macOS lets into the local network. TeamAI
+    runs in the background, and macOS may keep it out until the person allows it, so only TeamAI's own try counts:
+    https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy
+    To be called after the restart for the new settings. `ask`: the person is setting voice up now."""
+    sys, address = ctx.sys, env_get(ctx.paths.app / ".env", URL)
+    if not address or BLOCKED not in ctx.state.skipped:
+        return
+    if ctx.state.restart_needed:
+        sys.say("TeamAI itself tries the voice service only after its restart: run the install command again then.")
+        return
+    if ask:
+        sys.say("Now TeamAI itself sends the recording to the voice service. If macOS asks whether a program such as "
+                "python3.13 may find devices on your local network, that is TeamAI: click Allow.")
+    while problem := _try_from_teamai(ctx, address, wait=ask):
+        if not ask or sys.choose("What now?", [("again", "Try again"), ("stop", "Go on. Voice works once TeamAI can use the "
+                                               "service")], "stop") == "stop":
+            return
     _mark(ctx, blocked=False)
-    return True
+    sys.say("Voice works: TeamAI itself had the test recording turned into text.")
 
 
 def after_upgrade(ctx: "Ctx") -> None:
@@ -390,10 +389,31 @@ def after_upgrade(ctx: "Ctx") -> None:
     address = env_get(ctx.paths.app / ".env", URL)
     if not address or _is_here(address) or BLOCKED in ctx.state.skipped or _health(address)[0] is None:
         return
-    ctx.sys.say("Testing whether TeamAI still reaches the voice service.")
-    if problem := _through_teamai(ctx.paths):
+    if _try_from_teamai(ctx, address, wait=False):
         _mark(ctx, blocked=True)
-        ctx.sys.say(f"TeamAI could not use the voice service: {problem}\n{mac.NETWORK}")
+
+
+def _try_from_teamai(ctx: "Ctx", address: str, *, wait: bool) -> str:
+    """Returns what went wrong, which it has told, or nothing."""
+    sys = ctx.sys
+    try:
+        if wait:
+            _wait_loaded(sys, address)
+        else:
+            health, problem = _health(address)
+            if health is None:
+                raise _Problem(problem)
+            if health.get("loaded") is not True:
+                raise _Problem("it is still loading its model.")
+    except _Problem as problem:
+        sys.say(f"The voice service is not ready, so TeamAI did not try it: {problem}")
+        return str(problem)
+    sys.say("Testing whether TeamAI itself can use the voice service.")
+    problem = _through_teamai(ctx.paths)
+    if problem:
+        sys.say(f"TeamAI itself could not use the voice service: {problem}"
+                + (f"\n{mac.NETWORK}" if "unreachable" in problem else ""))
+    return problem
 
 
 def _through_teamai(paths: Paths) -> str:

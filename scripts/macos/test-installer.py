@@ -399,6 +399,19 @@ ln -s /etc/hosts outside; git add .; git commit -qm 'by the Operator'; mkdir -p 
     check("the Operator has made something", made.returncode == 0, made)
 
 
+def its_programs() -> None:
+    """What an uninstall waits for: the Operator's own programs by their files, whatever they call themselves."""
+    code = ("import sys, tempfile; from pathlib import Path; from app.installer import mac, system; "
+            f"print(mac.programs_of(system.System(Path(tempfile.mkdtemp()) / 'log'), '{OPERATOR}'))")
+    ask = lambda: out(f"cd {APP}/backend && .venv/bin/python -c {shlex.quote(code)}")  # noqa: E731
+    one = subprocess.Popen(["/bin/bash", "-c", f"cd / && sudo -u {OPERATOR} -H /bin/bash -c 'exec -a /usr/libexec/not-apples /bin/sleep 40'"])
+    found = wait(lambda: "/bin/sleep" in ask(), 15)
+    check("a program of the Operator's that calls itself Apple's is found", found, ask())
+    out(f"sudo pkill -KILL -u {OPERATOR} sleep; sudo pkill -KILL -U {OPERATOR}")
+    one.wait()
+    check("and without one, macOS's own helpers do not count", wait(lambda: ask() == "[]", 15), ask())
+
+
 def upgrade_fails() -> None:
     site_has(BROKEN)
     done = terminal("broken", COMMAND, UPGRADE)
@@ -663,7 +676,7 @@ def main() -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     make_releases(Path(sys.argv[1]).resolve())
     clean_mac()
-    for scenario in (refusals, install, again, operator, upgrade_fails, upgrade, linked, uninstall, come_back, alone,
+    for scenario in (refusals, install, again, operator, its_programs, upgrade_fails, upgrade, linked, uninstall, come_back, alone,
                      with_a_password):
         print(f"\n===== {scenario.__name__}", flush=True)
         try:

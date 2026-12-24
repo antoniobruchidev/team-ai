@@ -292,7 +292,8 @@ _LEFT_OUT = {
                           f"{subscription.GUIDE}",
     NOT_WANTED: "TeamAI on a phone, with voice, the terminal password and pairing",
     voice.SKIPPED: "Talking to the Operator by voice",
-    voice.BLOCKED: "Voice: it is not known that TeamAI itself reaches the service on the other computer. " + mac.NETWORK,
+    voice.BLOCKED: "Voice: TeamAI itself has not yet turned a recording into text with the service on the other computer. "
+                   "To test it again, run the install command again",
     PASSWORD: "The terminal password, so a phone cannot run commands here",
     PAIRING: "Pairing a phone",
 }

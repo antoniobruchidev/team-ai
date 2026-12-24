@@ -9,7 +9,9 @@ import signal
 import subprocess
 import sys
 import termios
-from contextlib import contextmanager
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +19,7 @@ from typing import BinaryIO, TextIO
 
 LOCK_FD = 9  # the descriptor scripts/install.sh locks the home folder on
 NOT_STARTED, TIMED_OUT, INTERRUPTED = 127, 124, 128 + signal.SIGINT
+STILL_S = 30.0  # then a command that shows nothing itself is named, later less often
 SUDO_TIMEOUT = 600  # a captured sudo command may wait for a password first
 
 
@@ -113,7 +116,8 @@ class System:
             raise Declined(self.mask(shlex.join(command)))
         if attach:
             return Result(self.attach(command, cwd=cwd), "", "")
-        result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
+        with self._named_when_slow(command):
+            result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
         _stop_if_interrupted(result.code)
         return result
 
@@ -142,9 +146,30 @@ class System:
         if tuple(argv) not in self._approved:
             raise RuntimeError(f"This command was not approved: {self.mask(shlex.join(argv))}")
         files = {key: file for key, file in (("read_from", read_from), ("write_to", write_to)) if file}
-        result = self.run(argv, timeout=timeout, cwd=cwd, private=private, **files)
+        with self._named_when_slow(argv):
+            result = self.run(argv, timeout=timeout, cwd=cwd, private=private, **files)
         _stop_if_interrupted(result.code)
         return result
+
+    @contextmanager
+    def _named_when_slow(self, argv: list[str]) -> Iterator[None]:
+        ended = threading.Event()
+        what = " ".join(self.mask(shlex.join(argv)).split())
+        what = what if len(what) <= 100 else f"{what[:100]}..."
+
+        def watch() -> None:
+            pause = STILL_S
+            while not ended.wait(pause):
+                with suppress(OSError, ValueError):  # the terminal has gone
+                    self.show(f"\nStill waiting for: {what}\nCtrl-C stops it.")
+                pause *= 2
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            watcher.join()
 
     # --- the person ---
 

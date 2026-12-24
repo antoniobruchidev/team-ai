@@ -121,6 +121,7 @@ def _install(ctx: Ctx) -> int:
             continue
         if step.name == "pairing":  # one restart for what voice and the password changed
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+            voice.test_from_teamai(ctx, ask="voice" in ran)
         if step.name == "subscription" and subscription.repair(ctx):
             ran.append("repair")
         try:
@@ -259,6 +260,7 @@ def _setup(ctx: Ctx) -> int:
         _run(ctx, steps[name])
         if name in ("voice", "password"):  # these leave the restart to their caller
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+            voice.test_from_teamai(ctx, ask=name == "voice")
 
 
 def _open(ctx: Ctx) -> int:

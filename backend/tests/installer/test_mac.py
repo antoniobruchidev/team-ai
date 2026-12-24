@@ -619,11 +619,11 @@ def test_the_commands_of_an_uninstall(m, paths):
     assert "codex" not in " ".join(commands["archive"]).split()  # root's copy of the program
 
 
-APPLES_OWN = "/usr/sbin/cfprefsd\n/System/Library/Frameworks/Security.framework/trustd\n/usr/libexec/lsd\n"
+APPLES_OWN = ["/usr/sbin/cfprefsd", "/System/Library/Frameworks/Security.framework/trustd", "/usr/libexec/lsd"]
 
 
-@pytest.mark.parametrize("left,ends", [([APPLES_OWN], True), (["/bin/bash\n" + APPLES_OWN, APPLES_OWN], True),
-                                       (["/private/var/lib/harness-operator/.local/bin/claude\n"], False)])
+@pytest.mark.parametrize("left,ends", [([APPLES_OWN], True), ([["/bin/bash", *APPLES_OWN], APPLES_OWN], True),
+                                       ([["/private/var/lib/harness-operator/.local/bin/claude"]], False)])
 def test_what_launchd_starts_again_for_the_operators_session_is_not_waited_for(m, paths, monkeypatch, left, ends):
     """Where sudo asks for the password each time, there is always one of them by the next look."""
     ctx = m.cli.Ctx(Launchd(m).sys, paths, operator(m, paths))
@@ -632,18 +632,49 @@ def test_what_launchd_starts_again_for_the_operators_session_is_not_waited_for(m
     ctx.sys._approved.update(map(tuple, plan.commands.values()))
     monkeypatch.setattr(m.uninstall, "WAIT_S", 0.05)
     monkeypatch.setattr(m.uninstall, "POLL_S", 0.01)
-    shown = list(left)
+    shown, now = list(left), []
 
     def run(argv, **_):
         if argv[0] == "/bin/ps":
-            assert argv == ["/bin/ps", "-U", "harness-operator", "-o", "comm="]
-            return m.system.Result(0, shown.pop(0) if len(shown) > 1 else shown[0], "")
+            assert argv == ["/bin/ps", "-U", "harness-operator", "-o", "pid="]
+            now[:] = shown.pop(0) if len(shown) > 1 else shown[0]
+            return m.system.Result(0, "".join(f"  {number}\n" for number in range(len(now))), "")
         return m.system.Result(0, "", "")  # pkill always finds some
     monkeypatch.setattr(ctx.sys, "run", run)
+    monkeypatch.setattr(m.mac, "_program_file", lambda pid: now[pid])
     if ends:
         return m.uninstall._end_processes(ctx.sys, plan)
     with pytest.raises(m.system.StepFailed, match="do not end"):
         m.uninstall._end_processes(ctx.sys, plan)
+
+
+@pytest.mark.parametrize("file,counts", [
+    ("/usr/libexec/lsd", False), ("/bin/sleep", True), (None, False), ("", True),
+    ("/System/Library/Frameworks/Ruby.framework/Versions/2.6/usr/bin/ruby", True)])
+def test_a_program_is_known_by_its_file(m, monkeypatch, file, counts):
+    """None: it has ended. Nothing: macOS does not say, so it counts. A Ruby of Apple's runs anybody's code."""
+    launchd = Launchd(m)
+    monkeypatch.setattr(launchd.sys, "run", lambda argv, **_: m.system.Result(0, " 77\n", ""))
+    monkeypatch.setattr(m.mac, "_program_file", lambda pid: file)
+    assert bool(m.mac.programs_of(launchd.sys, "x")) == counts
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS itself")
+def test_a_program_that_calls_itself_apples_is_found_on_a_real_mac(m, tmp_path):
+    import getpass
+    import time
+    started = [subprocess.Popen(argv) for argv in (["/bin/bash", "-c", "exec -a /usr/libexec/not-apples /bin/sleep 41"],
+                                                   ["/usr/bin/ruby", "-e", "sleep 43"])]
+    try:
+        time.sleep(3)
+        found = m.mac.programs_of(m.system.System(tmp_path / "log"), getpass.getuser())
+        assert "/bin/sleep" in found and any(name.endswith("/ruby") for name in found), found
+        assert not any(name.startswith("/usr/libexec/") for name in found), found
+    finally:
+        for one in started:
+            one.kill()
+            one.wait()
+    assert m.mac._program_file(started[0].pid) is None
 
 
 def test_going_on_after_a_cut_uses_the_copy_that_was_made(m, paths, tmp_path):
@@ -766,16 +797,24 @@ def test_voice_offers_no_install(m, paths):
 ELSEWHERE = "http://box.example:7390"
 
 
-def a_voice_service(m, paths, monkeypatch, answers, *, restarts=True):
-    """On another computer, which the terminal reaches. `answers`: what goes wrong each time TeamAI itself tries."""
+UNREACHABLE, ADVICE = "transcribe service unreachable: ConnectError.", "Privacy & Security, Local Network"
+
+
+def a_voice_service(m, paths, monkeypatch, answers, *, restarts=True, password=False, wait=lambda sys, address: None):
+    """On another computer, which the terminal reaches. `answers`: what goes wrong each time TeamAI itself tries. The
+    install goes through its steps from voice on."""
     launchd = Launchd(m, answers=["y", "other", ELSEWHERE, "y", "its-token", *["again"] * (len(answers) - 1), "stop"])
     (paths.app / ".env").write_text("")
     ctx, tried, texts = m.cli.Ctx(launchd.sys, paths, m.state.State.load(paths)), [], list(answers)
+    ctx.state.phone = "yes"
     monkeypatch.setattr(m.voice, "_health", lambda address: ({"ok": True, "model": "x", "loaded": True}, ""))
     monkeypatch.setattr(m.voice, "_takes", lambda address, token: True)
+    monkeypatch.setattr(m.voice, "_wait_loaded", wait)
     monkeypatch.setattr(m.voice, "_transcribe", lambda address, token: (" ".join(m.voice.WORDS), 3.0))
 
     def restart(sys, paths, state):
+        if not state.restart_needed:
+            return True
         tried.append("restart")
         state.restart_needed = not restarts
         return restarts
@@ -783,44 +822,94 @@ def a_voice_service(m, paths, monkeypatch, answers, *, restarts=True):
     def through(paths):
         tried.append(m.state.env_get(paths.app / ".env", m.voice.URL))
         return texts.pop(0)
+
+    def set_password(ctx):
+        tried.append("password")
+        ctx.state.restart_needed = True
     monkeypatch.setattr(m.service, "restart_if_needed", restart)
     monkeypatch.setattr(m.voice, "_through_teamai", through)
-    m.voice.run(ctx)
+    step = m.cli.Step
+    monkeypatch.setattr(m.cli, "STEPS", [step("voice", m.voice.done, m.voice.run, needs_phone=True),
+                                         *([step("password", lambda c: False, set_password, needs_phone=True)] if password else []),
+                                         step("pairing", lambda c: tried.append("pairing") or True, None, needs_phone=True)])
+    m.cli._install(ctx)
     return ctx, launchd, tried
 
 
 def test_voice_elsewhere_is_tested_by_teamai_itself(m, paths, monkeypatch):
     ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, [""])
-    assert tried == ["restart", ELSEWHERE] and "Voice works" in launchd.said and ctx.state.skipped == []
-    assert "Privacy & Security, Local Network" not in launchd.said
+    assert tried == ["restart", ELSEWHERE, "pairing"] and "Voice works" in launchd.said and ctx.state.skipped == []
+    assert ADVICE not in launchd.said
+
+
+def test_one_restart_is_enough_for_voice_elsewhere_and_a_password(m, paths, monkeypatch):
+    _, launchd, tried = a_voice_service(m, paths, monkeypatch, [""], password=True)
+    assert tried == ["password", "restart", ELSEWHERE, "pairing"] and launchd.said.count("Voice works") == 1
 
 
 def test_when_macos_keeps_teamai_out_of_the_network_it_says_where_to_allow_it(m, paths, monkeypatch):
-    ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, ["transcribe service unreachable: ConnectError.", ""])
-    assert launchd.said.count("Privacy & Security, Local Network") == 1 and "Voice works" in launchd.said
-    assert tried == ["restart", ELSEWHERE, ELSEWHERE] and ctx.state.skipped == []
+    ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, [UNREACHABLE, ""])
+    assert launchd.said.count(ADVICE) == 1 and "Voice works" in launchd.said
+    assert tried == ["restart", ELSEWHERE, ELSEWHERE, "pairing"] and ctx.state.skipped == []
+
+
+@pytest.mark.parametrize("problem", ["transcribe service timed out.", "transcribe service answered 500.",
+                                     "TeamAI did not answer.", "no text came back."])
+def test_what_is_not_the_network_gets_no_advice_about_it(m, paths, monkeypatch, problem):
+    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, [problem])
+    assert problem in launchd.said and ADVICE not in launchd.said and ADVICE not in m.phone._LEFT_OUT[m.voice.BLOCKED]
+    assert "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
+    ctx.state.skipped = []
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: problem)
+    m.voice.after_upgrade(ctx)
+    assert launchd.said.count(problem) == 2 and ADVICE not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
 
 
 def test_voice_that_teamai_cannot_reach_is_kept_told_and_tested_again(m, paths, monkeypatch):
-    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, ["transcribe service unreachable: ConnectError."])
+    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, [UNREACHABLE])
     assert "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
     assert m.state.env_get(paths.app / ".env", m.voice.URL) == ELSEWHERE and m.voice.BLOCKED in m.phone._LEFT_OUT
-    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "no.")
-    assert m.voice.done(ctx) and ctx.state.skipped == [m.voice.BLOCKED]
-    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "")
-    assert m.voice.done(ctx) and ctx.state.skipped == []
+    for problem, left in ((UNREACHABLE, [m.voice.BLOCKED]), ("", [])):  # the same command again asks nothing
+        again = Launchd(m)
+        monkeypatch.setattr(m.voice, "_through_teamai", lambda paths, problem=problem: problem)
+        m.cli._install(m.cli.Ctx(again.sys, paths, ctx.state))
+        assert ctx.state.skipped == left and (ADVICE in again.said) == bool(problem) and "What now?" not in again.said
+
+
+def test_a_service_that_still_loads_is_not_tested_when_nobody_waits(m, paths, monkeypatch):
+    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, [UNREACHABLE])
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: pytest.fail("it was tested"))
+    monkeypatch.setattr(m.voice, "_health", lambda address: ({"ok": True, "model": "x", "loaded": False}, ""))
+    before = launchd.said.count(ADVICE)
+    m.cli._install(ctx)
+    ctx.state.skipped = []
+    m.voice.after_upgrade(ctx)
+    assert launchd.said.count("still loading its model") == 2 and launchd.said.count(ADVICE) == before
+    assert ctx.state.skipped == [m.voice.BLOCKED]  # nobody knows it yet
+
+
+def test_a_service_that_loads_again_is_waited_for_by_the_one_who_sets_it_up(m, paths, monkeypatch):
+    waited = []
+
+    def wait(sys, address):
+        waited.append(address)
+        if len(waited) > 1:
+            raise m.voice._Problem("it is still loading its model.")
+    _, launchd, tried = a_voice_service(m, paths, monkeypatch, [""], wait=wait)
+    assert waited == [ELSEWHERE, ELSEWHERE] and tried == ["restart", "pairing"]
+    assert "still loading its model" in launchd.said and ADVICE not in launchd.said and "Voice works: " not in launchd.said
 
 
 def test_voice_is_not_called_working_when_teamai_was_not_restarted(m, paths, monkeypatch):
     ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, [""], restarts=False)
-    assert tried == ["restart"] and "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
+    assert tried == ["restart", "pairing"] and "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
 
 
 def test_an_upgrade_looks_again_whether_teamai_reaches_the_service(m, paths, monkeypatch):
     ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, [""])
-    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "no.")
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: UNREACHABLE)
     m.voice.after_upgrade(ctx)
-    assert ctx.state.skipped == [m.voice.BLOCKED] and "Privacy & Security, Local Network" in launchd.said
+    assert ctx.state.skipped == [m.voice.BLOCKED] and ADVICE in launchd.said
 
 
 def test_the_command_gets_its_folder_on_a_new_mac(m, paths):

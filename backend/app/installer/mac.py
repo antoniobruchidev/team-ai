@@ -7,6 +7,7 @@ Code, whose sign-in may be in their Keychain. So it starts at the login and not 
 Every program is named by its whole path: macOS lets sudo look through the person's own PATH, where Homebrew may have
 others by the same names. Standard library only: an upgrade runs this while the Python environment's files move."""
 import ctypes
+import errno
 import fcntl
 import os
 import plistlib
@@ -322,11 +323,22 @@ def has_record(kind: str, name: str) -> bool:
 
 
 def programs_of(sys: System, user: str) -> list[str]:
-    """What runs as that user, without macOS's own helpers. launchd starts those again at once for as long as the user
-    has a session, which ends with the user. They touch none of its files that TeamAI keeps."""
-    shown = sys.run([program("ps"), "-U", user, "-o", "comm="])  # an error when there is none
-    return [line for line in map(str.strip, shown.out.splitlines())
-            if line and not line.startswith(("/System/", "/usr/libexec/", "/usr/sbin/"))]
+    """The files of the programs that run as that user, without macOS's own helpers. launchd starts those again at once
+    for as long as the user has a session, which ends with the user. They touch none of its files that TeamAI keeps.
+    Where the file is counts, and not the name that ps shows, which a program can choose. A program of Apple's in a
+    folder named bin, such as Ruby, runs anybody's code."""
+    shown = sys.run([program("ps"), "-U", user, "-o", "pid="])  # an error when there is none
+    files = [_program_file(int(pid)) for pid in shown.out.split() if pid.isdigit()]
+    return [file or "a program that macOS does not name" for file in files if file is not None
+            and not (file.startswith(("/System/", "/usr/libexec/", "/usr/sbin/")) and "/bin/" not in file)]
+
+
+def _program_file(pid: int) -> str | None:
+    """The real path. None when the process has ended, nothing when macOS does not say."""
+    room = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+    if _LIBC.proc_pidpath(pid, room, len(room)) > 0:
+        return os.fsdecode(room.value)
+    return None if ctypes.get_errno() == errno.ESRCH else ""
 
 
 def group_number(name: str) -> int:

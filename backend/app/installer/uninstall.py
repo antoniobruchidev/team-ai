@@ -947,7 +947,7 @@ def _incomplete(archive: Path, plan: _Plan) -> str:
 def _stop_serving(ctx: "Ctx", plan: _Plan) -> list[str]:
     """Returns what is left to the person."""
     port = ctx.state.serve_port
-    failed = "serve" in plan.commands and ctx.sys.run_approved(plan.commands["serve"]).code
+    failed = "serve" in plan.commands and ctx.sys.run_approved(plan.commands["serve"], timeout=60).code
     ctx.state.serve_port = None
     ctx.state.save()
     return [_serve_by_hand(port)] if failed or plan.serve is None else []
