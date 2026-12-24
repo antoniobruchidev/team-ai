@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   operator:
+    if: "!contains(github.event.head_commit.message, '[scratch]')"
     strategy:
       fail-fast: false
       matrix:
@@ -34,3 +35,23 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pytest -q -n 3 --dist loadfile --basetemp "$HOME/t" tests/operator tests/agents \
             tests/api/test_operator_api.py tests/api/test_operator_opencode_api.py tests/api/test_operator_codex_api.py \
             --deselect tests/operator/test_super_scan.py::test_many_reader_constants_on_many_lines_is_fast
+  scratch:
+    if: "contains(github.event.head_commit.message, '[scratch]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: A Python of our own, as the installer will bring it
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sudo mkdir -p /opt/teamai/python && sudo chown "$USER" /opt/teamai /opt/teamai/python
+          export UV_PYTHON_INSTALL_DIR=/opt/teamai/python
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          echo "MAC_PYTHON=$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)" >> "$GITHUB_ENV"
+      - run: scripts/macos/scratch-alert.sh "$MAC_PYTHON"
