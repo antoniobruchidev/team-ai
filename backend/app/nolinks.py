@@ -18,6 +18,7 @@ from typing import BinaryIO
 
 FOLDER = os.O_RDONLY | os.O_DIRECTORY
 PATH_MAX = 4096
+HELD = 32  # folders walk() keeps open at once, beside the one it started in
 
 
 def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int | None = None) -> int:
@@ -117,35 +118,88 @@ def write_file(within: int, name: str, data: bytes, prefix: str) -> None:
         raise
 
 
+class _Level:
+    """One folder on the way down in walk(): `fd` while it is open, `me` to know it again, `todo` still to enter."""
+
+    __slots__ = ("rel", "fd", "me", "todo")
+
+    def __init__(self, rel: str, fd: int):
+        st = os.fstat(fd)
+        self.rel, self.fd, self.me, self.todo = rel, fd, (st.st_dev, st.st_ino), []
+
+
+def _reopen(level: _Level, below: int, top: int) -> int:
+    """The folder of `level` again: the one above the open folder `below`, or else by its path under `top`. A run may
+    have moved either since, so it must be the same folder."""
+    for path, within in (("..", below), (level.rel or ".", top)):
+        try:
+            fd = os.open("..", FOLDER | os.O_CLOEXEC, dir_fd=within) if path == ".." else open_unlinked(path, FOLDER, within=within)
+        except OSError:
+            continue
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) == level.me:
+            return fd
+        os.close(fd)
+    raise FileNotFoundError(errno.ENOENT, "the folder is gone", level.rel)
+
+
 def walk(root: Path | str, stop: threading.Event | None = None) -> Iterator[tuple[str, os.stat_result]]:
-    """(relative path, stat) of every regular file under `root`; what cannot be read is left out."""
+    """(relative path, stat) of every regular file under `root`; what cannot be read, or lies deeper than a path can
+    name, is left out. Each folder is opened from the one above it, so a deep tree costs no more than a flat one; at
+    most HELD of them stay open, and the others are found again on the way up."""
     try:
-        top = open_unlinked(root, FOLDER)
+        levels = [_Level("", open_unlinked(root, FOLDER))]
     except OSError:
         return
+    top = levels[0].fd
     try:
-        todo = [""]
-        while todo and not (stop is not None and stop.is_set()):
-            rel = todo.pop()
-            try:
-                fd = open_unlinked(rel, FOLDER, within=top) if rel else os.dup(top)
-            except OSError:
+        yield from _files(levels[0])
+        while levels and not (stop is not None and stop.is_set()):
+            here = levels[-1]
+            if here.todo:
+                rel = f"{here.rel}/{here.todo[-1]}" if here.rel else here.todo[-1]
+                try:
+                    below = _Level(rel, open_unlinked(here.todo.pop(), FOLDER, within=here.fd))
+                except OSError:
+                    continue
+                levels.append(below)
+                if len(levels) > HELD + 1:  # the first stays open: it is `top`
+                    far = levels[-HELD - 1]
+                    if far.fd >= 0:
+                        os.close(far.fd)
+                        far.fd = -1
+                yield from _files(below)
                 continue
+            levels.pop()
             try:
-                with os.scandir(fd) as entries:
-                    for e in entries:
-                        path = f"{rel}/{e.name}" if rel else e.name
-                        try:
-                            if e.is_dir(follow_symlinks=False):
-                                if len(os.fsencode(path)) < PATH_MAX:
-                                    todo.append(path)
-                            elif e.is_file(follow_symlinks=False):
-                                yield path, e.stat(follow_symlinks=False)
-                        except OSError:
-                            pass
-            except OSError:
-                pass
+                while levels and levels[-1].fd < 0:
+                    try:
+                        levels[-1].fd = _reopen(levels[-1], here.fd, top)
+                    except OSError:
+                        levels.pop()  # moved away or closed to us: what is left in it cannot be read
             finally:
-                os.close(fd)
+                if here.fd != top:
+                    os.close(here.fd)
     finally:
+        for level in levels:
+            if level.fd not in (-1, top):
+                os.close(level.fd)
         os.close(top)
+
+
+def _files(level: _Level) -> Iterator[tuple[str, os.stat_result]]:
+    """The files right in the open folder of `level`; its folders go to `todo`."""
+    try:
+        with os.scandir(level.fd) as entries:
+            for e in entries:
+                path = f"{level.rel}/{e.name}" if level.rel else e.name
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if len(os.fsencode(path)) < PATH_MAX:
+                            level.todo.append(e.name)
+                    elif e.is_file(follow_symlinks=False):
+                        yield path, e.stat(follow_symlinks=False)
+                except OSError:
+                    pass
+    except OSError:
+        pass
