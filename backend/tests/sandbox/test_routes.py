@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fake_computer import HOST, INTERNET, LAN, LOCAL, PORT
+from sandbox_fake import as_run
 
 from app.sandbox.command import build_command
 from app.sandbox.core import Limits
@@ -73,7 +74,7 @@ def _cmd(argv=None, **kw) -> list[str]:
     cmd = build_command(argv, **{"unit": "u", "slice_": "s", "python_paths": [], "limits": Limits(), "network": True, "mounts": [],
                                "env": {}, "blocked": HOST if kw.get("network", True) else [], "ip": shutil.which("ip"),
                                "nft": shutil.which("nft"), **kw})
-    return cmd[cmd.index("--") + 1:]
+    return as_run(cmd)[cmd.index("--") + 1:]
 
 
 def _on_a_computer(routes: str, runs: dict[str, dict]) -> dict[str, dict]:

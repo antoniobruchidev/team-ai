@@ -12,7 +12,7 @@ import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, Mount, SandboxUnavailable, UnavailableSandbox, systemd
 from app.sandbox.command import BLOCK_SCRIPT, FETCH_SCRIPT, build_command, lay_out
-from sandbox_fake import PassthroughSandbox
+from sandbox_fake import PassthroughSandbox, as_run
 
 PY = [Path("/opt/venv"), Path("/opt/python/3.13")]
 
@@ -21,7 +21,7 @@ def _cmd(**kw):
     args = dict(unit="teamai-sbx-abc", slice_="teamai-sandbox.slice", python_paths=PY, limits=Limits(),
                 network=False, mounts=[], env={})
     args.update(kw)
-    return build_command(["python", "-c", "pass"], **args)
+    return as_run(build_command(["python", "-c", "pass"], **args))
 
 
 def _has_seq(cmd, *seq):
@@ -285,9 +285,7 @@ def test_a_default_route_is_added_only_where_none_is(tmp_path, routes, added):
     assert noted.read_text().splitlines() == ["route add blackhole 192.168.7.5", *added]
 
 
-def test_nothing_in_the_scripts_is_for_systemd_to_expand():
-    """systemd puts the value of its own variable for one in braces, also inside a longer word of the command."""
-    assert "${" not in BLOCK_SCRIPT and not any("${" in word for word in systemd.LOOK_UP_IN_SANDBOX)
+def test_only_a_run_with_network_gets_a_default_route():
     assert "default-route" not in _cmd(inbound_ports=[8501]) and "default-route" not in _cmd(network=False)
 
 

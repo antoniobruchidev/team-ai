@@ -88,7 +88,7 @@ def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
 # where a connection goes, so any will do. It comes last: what is closed is closed by then. Without it a run has what
 # pasta gave it, so a failure here does not stop the run.
 BLOCK_SCRIPT = (
-    'second() { echo "$2"; }\n'  # no variable in braces here: systemd would put its own value there
+    'second() { echo "$2"; }\n'
     'ip=$1; nft=$2; rules=$3; shift 3\n'
     'if [ -n "$rules" ]; then\n'
     '  printf \'%s\' "$rules" | "$nft" -f - || { echo "sandbox: cannot block the home network" >&2; exit 125; }\n'
@@ -190,6 +190,15 @@ def _inbound_forwards(inbound_ports: list[int | tuple[int, int]]) -> list[tuple[
     return sorted(forwards.items())
 
 
+def as_it_is(words: list[str]) -> list[str]:
+    """The words of a unit's command, for systemd to pass on unchanged. In every word but the program's path it puts
+    values of its own environment for `$NAME` and `${NAME}`, and a word that is only `$NAME` becomes several or none,
+    so that the ones after it move up; `$$` is a `$`. (Its --expand-environment=no needs systemd 254; Debian 12 has 252.)"""
+    if "$" in words[0]:  # the program's name for itself is changed too, and doubled it would not be found
+        words = ["sh", "-c", 'exec "$@"', "sh", *words]
+    return [words[0], *(w.replace("$", "$$") for w in words[1:])]
+
+
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
@@ -213,7 +222,7 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         props.append(f"RuntimeMaxSec={runtime_max_s}")
     for prop in props:
         cmd += ["-p", prop]
-    cmd.append("--")
+    unit_options, cmd = [*cmd, "--"], []  # from here on: what the unit runs
     rules, routes = ("" if lan else LAN_RULES), list(blocked or [])
     if host_ports and routes:
         rules, routes = host_port_rules(lan, routes, sorted(set(host_ports))), []
@@ -264,4 +273,4 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     for key, value in {**base, **env}.items():
         cmd += ["--setenv", key, value]
     cmd += ["--chdir", "/tmp", "--"]
-    return cmd + list(argv)
+    return unit_options + as_it_is([*cmd, *argv])

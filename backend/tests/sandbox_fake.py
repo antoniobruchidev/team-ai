@@ -59,6 +59,12 @@ class RecordingSandbox(PassthroughSandbox):
         return await super().spawn(argv, **kw)
 
 
+def as_run(cmd: list[str]) -> list[str]:
+    """What build_command gives, with the unit's command as systemd starts it."""
+    at = cmd.index("--") + 1
+    return cmd[:at] + [w.replace("$$", "$") for w in cmd[at:]]
+
+
 def _keys():
     """A KeySource with no keys, for tests that build a RunManager."""
     import tempfile

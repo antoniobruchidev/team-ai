@@ -52,7 +52,7 @@ NAME = "pypi.org"  # any name on the internet; library installs need this one
 LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
 NAMES_FAIL = "no-names"
 NO_ROUTE = "no-ipv4-route"
-# What the start check runs in the sandbox. No variable in braces: systemd would put its own value there.
+# What the network check runs in the sandbox.
 LOOK_UP_IN_SANDBOX = ["sh", "-c", f'"$@" >/dev/null 2>&1 || {{ echo {NAMES_FAIL}; '
                       f"grep -Eq '^[^*[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route || echo {NO_ROUTE}; }}",
                       "sh", *LOOK_UP]

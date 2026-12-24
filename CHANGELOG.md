@@ -8,8 +8,13 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
-- Code with network access reaches IPv4 addresses and finds names again on a computer that has lost the route to its own network, as can happen when it is connected by cable and by Wi-Fi at once. What is closed to that code stays closed. If TeamAI found no network for such code when it started, it now looks again when a run needs it, so a restart is no longer needed.
-- An App that has network access answers again on systems with a newer network helper (`passt`, from the end of 2024 on). Before, it could seem never to start on a computer in a home network.
+- Code with network access reaches IPv4 addresses and finds names again on a computer that has lost the route to its own network, as can happen when it is connected by cable and by Wi-Fi at once. What is closed to that code stays closed. If TeamAI found no network for such code when it started, it now looks again when a run needs it, at most once a minute, so a restart is no longer needed.
+- An App that has network access answers again on systems with a newer network helper (`passt`). Before, it could seem never to start on a computer in a home network.
+- A folder, an argument or an environment value of an App with `$NAME` or `${NAME}` in it reaches the App as you wrote it. Before, it could arrive changed.
+
+### Security
+
+- An App could get more than you approved. You are affected only if you approved, or saved yourself, an App with hostile settings: text with a `$` in its arguments or its environment values. The App could then read values from the environment of your login session, and with certain environment values it could change the sandbox it runs in. The settings were part of what you approved, but nothing said what they would do. All versions since 0.1.0 are affected. Such text now reaches the App as it is. Packages cannot hold an App, so they need nothing.
 
 ## [0.3.3] - 2026-12-24
 

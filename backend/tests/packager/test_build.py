@@ -428,6 +428,9 @@ def test_render_unit():
     assert "{python}" in UNIT_TEMPLATE and "{archive}" in UNIT_TEMPLATE and "{home}" in UNIT_TEMPLATE
     with pytest.raises(ValueError):
         render_unit("py", "/a\nExecStart=evil", "/h")
+    for home in ("/h ome", "/h%h", "/$HOME", "/h\\x", "/h'"):
+        with pytest.raises(ValueError):
+            render_unit("py", "/a", home)
 
 
 def test_manifest_lists_local_services(client):
