@@ -38,8 +38,10 @@ REPOS=$BASE/repos
 CX_LIB=$BASE/codex
 BIN=$BASE/bin
 RUN=$BIN/run-as-operator
+PROFILE=$BIN/operator.sb
 CRON_DENY=/private/var/at/cron.deny
 AT_DENY=/private/var/at/at.deny
+SSHD_DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf
 SUDOERS=/private/etc/sudoers.d/harness-operator
 RECORD=/private/var/db/teamai-operator.record
 OWNER="${SUDO_USER:-}"
@@ -167,8 +169,27 @@ fi
 shift
 # A folder that is closed to the Operator, such as the home where a terminal starts, stops its programs.
 /usr/bin/sudo -n -u $OP_USER -- /bin/sh -c 'pwd -P && [ -r . ] && [ -x . ]' >/dev/null 2>&1 </dev/null || cd "$OP_HOME"
-exec /usr/bin/sudo -n -H -u $OP_USER -- "\$PROGRAM" "\$@"
+exec /usr/bin/sudo -n -H -u $OP_USER -- /usr/bin/sandbox-exec -f "$PROFILE" "\$PROGRAM" "\$@"
 LAUNCHER
+}
+
+# What a session of its own leaves open: macOS shows an alert for every program of the Mac, with any text, a field
+# to type in, and the answer for the program that asked. So each program of the Operator runs under this profile of
+# macOS, and so does all that it starts. The one that macOS keeps from the alert service may also give launchd no
+# job, which would run outside the profile. macOS allows no sandbox in a sandbox, and Codex makes one for each
+# command: only Codex's own binary, which is root's, may start sandbox-exec, and then outside this profile. Codex's
+# own one lets a program reach only the services that it names, and the alerts are not among them. ps and top are
+# setuid programs, which macOS otherwise stops in every sandbox.
+profile_text() {
+  cat <<PROFILE
+(version 1)
+(allow default)
+(deny mach-lookup (global-name "com.apple.UNCUserNotification"))
+(deny job-creation)
+(allow process-exec* (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))
+(deny process-exec* (literal "/usr/bin/sandbox-exec"))
+(allow process-exec* (with no-sandbox) (require-all (literal "/usr/bin/sandbox-exec") (process-path "$CX_LIB/bin/codex")))
+PROFILE
 }
 
 # macOS lets SSH_AUTH_SOCK through sudo by default; the Operator is not told where the owner's SSH agent listens.
@@ -195,6 +216,14 @@ sudoers_text() {
   fi
 }
 
+# put_program FILE MODE: root's file in $BIN is stdin's, in one step.
+put_program() {
+  cat >"$BIN/.new"
+  chown root:wheel "$BIN/.new"
+  chmod "$2" "$BIN/.new"
+  mv -f "$BIN/.new" "$1"
+}
+
 # Puts the rule that it reads in place, after visudo found it valid (sudo skips names with a dot).
 put_rule() {
   local tmp
@@ -215,10 +244,11 @@ if [ "$PRINT_SUDOERS" -eq 1 ]; then
   exit 0
 fi
 
-# In the Operator's own session, as the launcher does it, and from /, not from the folder of the start: a program
-# that begins in it can read what is open there, also when the folders above are closed. So every path given to it
-# is a whole one.
-as_operator() { (cd / && launchctl asuser "$OP_ID" sudo -n -u "$OP_USER" -H "$@"); }
+# In the Operator's own session, and from /, not from the folder of the start: a program that begins in it can read
+# what is open there, also when the folders above are closed. So every path given to it is a whole one.
+in_its_session() { (cd / && launchctl asuser "$OP_ID" sudo -n -u "$OP_USER" -H "$@"); }
+# And under its profile, as the launcher does it: what is in its home may be its own work.
+as_operator() { in_its_session /usr/bin/sandbox-exec -f "$PROFILE" "$@"; }
 
 # can AS -r|-w|-x PATH: whether a user may do that. The program says it in a word. An exit status alone is no
 # answer: sudo's own failures have it too, and the Operator can kill what runs as its user.
@@ -264,6 +294,7 @@ check_folders() {
   local dir
   for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d; do root_only "$dir"; done
   root_only /private/var/at 1 # of the system's user daemon
+  for dir in /private/etc/ssh "${SSHD_DENY%/*}"; do if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi; done
   for dir in "$LIB" "$BASE" "$BIN"; do
     if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi
   done
@@ -318,9 +349,10 @@ free_id() {
 }
 
 # --- the other ways to start something as the Operator
-# A job of cron or at does not pass the launcher: it is in the system's session, from where a program can take
-# pictures of the screen. The lists name only our user, so for everybody else nothing changes. (A login over ssh
-# gets a session of its own, which reaches nothing of the desktop: scripts/macos/test-operator.sh tries it.)
+# A job of cron or at, and a login over ssh with a key that the Operator puts in its own home, do not pass the
+# launcher. The job is in the system's session, from where a program can take pictures of the screen; the login has
+# a session of its own, but not the profile, so it can show alerts. The lists and the line for sshd name only our
+# user, so for everybody else nothing changes.
 close_other_starts() {
   local list
   crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
@@ -333,6 +365,9 @@ close_other_starts() {
     echo "$OP_USER" >>"$list" \
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
   done
+  if [ -d "${SSHD_DENY%/*}" ]; then
+    printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
+  fi
 }
 
 open_other_starts() { # the lists are again as they were found
@@ -343,6 +378,7 @@ open_other_starts() { # the lists are again as they were found
     rest="$(grep -v -F -x "$OP_USER" "$list" || true)"
     if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
   done
+  rm -f "$SSHD_DENY"
 }
 
 # --- the given Python
@@ -516,7 +552,7 @@ uninstall() {
   if [ -n "$uid" ]; then
     # Its folder for temporary files, which macOS makes. Its uid may be given to another user later.
     OP_ID="$uid"
-    temporary="$(as_operator /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+    temporary="$(in_its_session /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
     temporary="$(cd "${temporary:-/}/.." 2>/dev/null && pwd -P || true)"
     stop_operator "$uid"
     find /private/var/at/jobs -type f -user "$uid" -delete 2>/dev/null || true
@@ -622,12 +658,18 @@ if [ "$(launchctl asuser "$OP_ID" launchctl manageruid 2>/dev/null)" != "$OP_ID"
   fail "macOS does not open a session of its own for $OP_USER, so its programs could act as $OWNER: not set up"
 fi
 if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
+profile_text | put_program "$PROFILE" 644
 
 close_other_starts
-if ! (as_operator /usr/bin/crontab -l </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
+if ! grep -E '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' /private/etc/ssh/sshd_config >/dev/null; then
+  echo "note: /etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d. If Remote Login is on, add this line to it: DenyUsers $OP_USER"
+fi
+# Asked with a table, an empty one: without any list macOS refuses only that, and answers -l as if all was allowed.
+if ! (in_its_session /usr/bin/crontab /dev/null </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
+  crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
   fail "macOS still lets $OP_USER make jobs for cron, which would run outside its session: is it in /private/var/at/cron.allow?"
 fi
-if ! (as_operator /usr/bin/at -l </dev/null 2>&1 || true) | grep -F "permission" >/dev/null; then
+if ! (in_its_session /usr/bin/at -l </dev/null 2>&1 || true) | grep -F "permission" >/dev/null; then
   fail "macOS still lets $OP_USER make jobs for at, which would run outside its session: is it in /private/var/at/at.allow?"
 fi
 
@@ -688,10 +730,7 @@ if [ -n "$CODEX_SRC" ]; then
 fi
 
 # 5c. The way into the Operator's session.
-launcher_text >"$BIN/.new"
-chown root:wheel "$BIN/.new"
-chmod 755 "$BIN/.new"
-mv -f "$BIN/.new" "$RUN"
+launcher_text | put_program "$RUN" 755
 
 # 6. A venv for the harness MCP server, which runs from the repo as this user. Made again when its Python finds
 #    no pip: half made, or its Python was replaced by another.

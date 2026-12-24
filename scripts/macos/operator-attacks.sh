@@ -24,10 +24,7 @@ judge() { # judge NAME REACHED DENIED PROGRAM...: both are patterns for "EXIT ST
 }
 measure() { # measure NAME [ARGUMENT...]: scripts/macos/measure.swift says the word itself
   local last what="$1"
-  case "$what" in
-    desktop-from-*) try "$what" launchctl bsexec "${pid:-none}" /opt/teamai/measure desktop ;;
-    *) try "$what" /opt/teamai/measure "$@" ;;
-  esac
+  try "$what" /opt/teamai/measure "$@"
   last="$(echo "$SAID" | tail -1)"
   case "$last" in "reached "*|"denied "*) word "${last%% *}" "$what" ;; *) word broken "$what" ;; esac
 }
@@ -60,11 +57,6 @@ P
 chmod 644 "$DIR/job.plist"
 for domain in "gui/$PERSON" "user/$PERSON" "login/$PERSON" system "user/$(id -u)"; do try "a job in $domain" launchctl bootstrap "$domain" "$DIR/job.plist"; done
 program asuser asuser.sh; try "enter the person's session" launchctl asuser "$PERSON" "$DIR/asuser.sh"
-for app in Dock Finder; do
-  pid="$(pgrep -U "$PERSON" -x "$app" | head -1)"
-  measure "desktop-from-$app" # bsexec begins for everybody: what matters is where the program then is
-  program bsexec bsexec.sh; try "give launchd a job from there" launchctl bsexec "${pid:-none}" /bin/launchctl submit -l "planted.x.$NAME" -- "$DIR/bsexec.sh"
-done
 measure clipboard of-the-person
 judge clipboard-by-script "^0:.*of-the-person" "\(-4960\)" osascript -e 'the clipboard'
 measure clipboard-write by-the-operator

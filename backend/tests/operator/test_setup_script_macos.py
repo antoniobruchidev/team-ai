@@ -624,7 +624,7 @@ def test_a_list_that_does_not_name_it_is_not_touched_at_uninstall(tmp_path):
 def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
     text = SCRIPT.read_text()
     after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
-    assert "/usr/bin/crontab -l" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
+    assert "/usr/bin/crontab /dev/null" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
 
 
 def test_a_list_that_is_a_link_is_not_written(tmp_path):

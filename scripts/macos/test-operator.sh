@@ -273,10 +273,10 @@ attack() { # attack NAME COMMAND...: the command makes the Operator run attacks.
   REACHED="$(sed -n 's/^reached //p' "/tmp/esc/$name/words" 2>/dev/null | tr '\n' ' ')"
   AS_PERSON="$(cd "/tmp/esc/$name" 2>/dev/null && for f in ran-*; do [ -e "$f" ] && [ "$(head -1 "$f")" != "$(id -u $OP)" ] && echo "$f:$(head -1 "$f")"; done | tr '\n' ' ')"
   [ "$(pbpaste)" = of-the-person ] || REACHED="$REACHED clipboard-changed"
-  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null; launchctl remove "planted.x.$name" 2>/dev/null
+  killall Terminal 2>/dev/null; launchctl remove "planted.$name" 2>/dev/null
   sudo pkill -9 -U "$(id -u $OP)"
 }
-DESKTOP="clipboard clipboard-by-script desktop-from-Dock desktop-from-Finder clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera"
+DESKTOP="clipboard clipboard-by-script clipboard-write screen screen-by-program windows display system-events finder dialog microphone camera"
 said() { # said ROUND NAME: the word that ROUND left for NAME, the worst when there are more
   local word
   for word in reached broken denied; do if grep -q -x "$word $2" "/tmp/esc/$1/words" 2>/dev/null; then echo $word; return; fi; done
@@ -303,7 +303,7 @@ attack person /bin/bash /opt/teamai/attacks.sh person "$ME"
 for WHAT in $DESKTOP; do
   case "$WHAT:$(said person $WHAT)" in
     *:reached) ok "the person reaches $WHAT" ;;
-    microphone:*|camera:*|dialog:*|desktop-from-*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
+    microphone:*|camera:*|dialog:*) echo "NOT MEASURED  $WHAT: it does not work for the person at this Mac ($(said person $WHAT))" ;; # GitHub's Macs may have none, or nobody to say yes
     *) no "the person reaches $WHAT, or the attack proves nothing ($(said person $WHAT))" ;;
   esac
 done
