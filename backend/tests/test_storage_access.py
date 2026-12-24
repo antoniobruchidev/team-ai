@@ -44,15 +44,15 @@ PROGRAM = "a program, no path of a Storage in its arguments"
 
 ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "api/storage.py": {
-        "_readable": ("os.path.realpath", ONCE),
+        "_readable": ("real_path", ONCE),
         "_open": (".open", FOLDER),
         "_walk": (".walk", FOLDER),
         "upload": (".for_making .mkdir .open", DATA),
         "_receive": (".rename", FOLDER),
         "open_inside": (".open .resolve", FOLDER),
         "delete_file": (".open .resolve", FOLDER),
-        "_leftovers": (".is_dir*2 os.path.realpath os.scandir*2", DATA),
-        "delete_leftover": (".is_dir .is_symlink .open .rmdir os.path.realpath*2", DATA),
+        "_leftovers": (".is_dir*2 os.scandir*2 real_path", DATA),
+        "delete_leftover": (".is_dir .is_symlink .open .rmdir real_path*2", DATA),
     },
     "api/thumbs.py": {
         "_video_frame": ("asyncio.create_subprocess_exec", "ffmpeg gets the open file"),
@@ -81,12 +81,12 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "ServerFolders.ensure": ".is_dir", "ServerFolders._ensure": ".mkdir .unlink",
         "ServerFolders._unpack": "shutil.rmtree*2"}.items()},
     "engine/wiring.py": {
-        "storage_wiring": ("os.path.realpath", ONCE),
+        "storage_wiring": ("real_path", ONCE),
         "wire_mount": (".mkdir .open", DATA),
         "_server_mount": ("os.path.realpath", OWN),
         "_homes": ("os.path.realpath", TEXT),
         "package_folder_refusal": ("os.path.realpath*2", TEXT),
-        "_package_folder_mount": ("os.access os.path.isdir os.path.realpath",
+        "_package_folder_mount": ("os.access os.path.isdir real_path",
                                   "a package has no folder Storage, so none of its runs can write near it"),
     },
     "library/envs.py": {name: (calls, OWN + ", but for the one environment a build of it writes in") for name, calls in {
@@ -95,11 +95,11 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "LibraryEnvs.purge": ".is_dir*2 .iterdir shutil.rmtree"}.items()},
     "library/node_tests.py": {"_judge_apart": ("asyncio.create_subprocess_exec", PROGRAM)},
     "library/proposals.py": {
-        "folder_text": ("os.path.realpath", TEXT),
-        "ProposalService._inner_folders": ("os.path.realpath", TEXT),
+        "folder_text": ("real_path", TEXT),
+        "ProposalService._inner_folders": ("real_path", TEXT),
     },
     "library/test_storage.py": {
-        "resolve_storage": (".mkdir os.path.realpath*2", ONCE),
+        "resolve_storage": (".mkdir os.path.realpath real_path", ONCE),
         "scratch_listing": (".open .walk", FOLDER),
         "_unlock": ("os.chmod os.open os.readlink", "by descriptor, and the test's run has ended"),
         "remove_scratch": ("os.path.isdir os.path.islink os.path.lexists os.path.realpath os.unlink os.walk "
@@ -115,7 +115,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "opened": (".open", FOLDER),
     },
     "nodes/builtin/app_service.py": {
-        "_real": ("os.path.realpath", ONCE),
+        "_real": ("real_path", ONCE),
         "AppService.run.launch": (".for_mount .open", FOLDER),
     },
     "nodes/builtin/docker_service.py": {
@@ -125,7 +125,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "PodmanContainer.create": ("asyncio.create_subprocess_exec", PROGRAM),
     },
     "nodes/builtin/image_edit.py": {"ImageEdit._write": (".rename", FOLDER)},
-    "nodes/builtin/storage.py": {"Storage.code_texts": ("os.path.realpath", TEXT)},
+    "nodes/builtin/storage.py": {"Storage.code_texts": ("real_path", TEXT)},
     "nodes/builtin/unhost.py": {"Unhost.run": (".open", FOLDER)},
     "nodes/builtin/video_render.py": {
         "_frame": (".resolve", FOLDER),
@@ -150,7 +150,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "_write_archive": ".mkdir .open .read_bytes .unlink"}.items()},
     "render/hosting.py": {"host": (".touch", FOLDER)},
     "sandbox/command.py": {"_top_dir": (".is_symlink .readlink", "the system's /bin, /lib and such")},
-    "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir os.path.realpath*2",
+    "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir os.path.realpath real_path",
                                                     OWN + ", but for the one environment a build of it writes in")},
     "sandbox/systemd.py": {
         "_sweep_hand_overs": ("open_unlinked", "below the open runtime folder, following no link"),
@@ -159,27 +159,28 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         **{name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
             "_run": "asyncio.create_subprocess_exec", "_counts": ".read_text", "_sbin": ".exists",
             "nameserver": ".read_text", "SystemdSandbox.__init__": "os.path.realpath", "SystemdSandbox.start": ".exists",
-            "SystemdSandbox._check_network": ".mkdir .write_text", "SystemdSandbox.python_paths": ".is_file os.path.realpath",
+            "SystemdSandbox._check_network": ".mkdir .write_text", "SystemdSandbox.python_paths": ".is_file real_path",
             "SystemdSandbox.spawn": "asyncio.create_subprocess_exec", "SystemdSpawned._watch_cgroup": ".exists"}.items()}},
     "sandbox/paths.py": {
         "open_mount": ("open_unlinked*2", "opens with no link followed: this is what the sandbox mounts"),
-        "managed_storage": ("os.path.realpath*2", DATA),
-        "_run_or_served": ("os.path.realpath", TEXT),
-        "refused_reason": ("os.path.realpath*2", TEXT),
+        "managed_storage": ("real_path*2", DATA),
+        "_run_or_served": ("real_path", TEXT),
+        "refused_reason": ("real_path", TEXT),
+        "_refused": ("real_path", TEXT),
     },
     "serving/manager.py": {
         "machine_addresses": ("asyncio.create_subprocess_exec os.path.exists", PROGRAM),
         "ServiceManager.sweep": ("asyncio.create_subprocess_exec os.path.exists", PROGRAM),
     },
     "store/volumes.py": {"VolumeRecord._read": (".is_file .read_text os.path.lexists", OWN)},
-    "superop/packet.py": {"_test_reads": ("os.path.realpath", TEXT)},
+    "superop/packet.py": {"_test_reads": ("real_path", TEXT)},
 }
 ITSELF = "nolinks.py"  # the one way
 
 
 def _call(n: ast.AST) -> str | None:
     if isinstance(n, ast.Name):
-        return n.id if n.id in ("open", "open_unlinked", "open_mount") else None
+        return n.id if n.id in ("open", "open_unlinked", "open_mount", "real_path") else None
     if isinstance(n, ast.ImportFrom) and n.module in NO_NAMES_OF:
         return f"from.{n.module}"
     if isinstance(n, ast.Import) and any(a.asname and a.name in NO_NAMES_OF for a in n.names):

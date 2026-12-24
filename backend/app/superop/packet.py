@@ -19,13 +19,13 @@ import difflib
 import hashlib
 import json
 import logging
-import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.engine.paid import _paid
+from app.nolinks import real_path
 from app.superop.scan import Flag, _is_home, scan_code, scan_text
 
 log = logging.getLogger(__name__)
@@ -1146,7 +1146,7 @@ def _test_reads(tester, slug: str, body: dict) -> tuple[list[dict], dict]:
             raise PacketError(f"storage {port}: {sid} is not a Storage node of this workflow now")
         cfg = tester.registry.parse_config("storage", node.config)
         if cfg.kind == "folder":
-            path = os.path.realpath(cfg.path)
+            path = str(real_path(cfg.path))
         elif cfg.kind == "server":
             path = f"server {cfg.server}, folder {cfg.folder}"
         else:

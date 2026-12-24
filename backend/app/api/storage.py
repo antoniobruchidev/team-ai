@@ -23,7 +23,7 @@ from app.engine.runner import MIN_FREE_BYTES
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
 from app.nodes.subprocess_runner import cap_text
-from app.nolinks import Folder, StoragePath
+from app.nolinks import Folder, PathChanged, StoragePath, real_path
 from app.sandbox.paths import managed_storage, refused_reason
 
 router = APIRouter()
@@ -70,8 +70,11 @@ def _find(request: Request, slug: str, node_id: str):
 
 
 def _managed(request: Request, slug: str, node_id: str) -> StoragePath:
-    """The managed folder (it need not exist yet); 404 when it leads outside data/storage."""
-    where = managed_storage(request.app.state.settings, slug, node_id)
+    """The managed folder (it need not exist yet); 404 when it leads outside data/storage, or that cannot be told."""
+    try:
+        where = managed_storage(request.app.state.settings, slug, node_id)
+    except PathChanged:
+        where = None
     if where is None:
         raise HTTPException(404, "storage folder not found")
     return where
@@ -83,10 +86,13 @@ def _readable(request: Request, wf, node, cfg, slug: str, node_id: str) -> Stora
         return _managed(request, slug, node_id)
     state = request.app.state
     # The real path is looked up once and is the one judged; a link put there later is not followed.
-    real = Path(os.path.realpath(cfg.path))
-    if cfg.kind == "folder":
-        cfg = cfg.model_copy(update={"path": str(real)})
-    texts = state.registry.get("storage").code_texts(cfg)
+    try:
+        real = real_path(cfg.path)
+        if cfg.kind == "folder":
+            cfg = cfg.model_copy(update={"path": str(real)})
+        texts = state.registry.get("storage").code_texts(cfg)
+    except PathChanged as exc:
+        raise HTTPException(409, str(exc)) from None
     if not all(state.code_gate.is_approved(t) for t in texts):
         raise HTTPException(409, "the folder is not approved yet")
     if cfg.kind == "server":
@@ -428,7 +434,7 @@ def _owned(request: Request, slug: str, node_id: str) -> bool:
 
 
 def _leftovers(request: Request) -> list[dict]:
-    base = Path(os.path.realpath(request.app.state.settings.data_dir / "storage"))
+    base = real_path(request.app.state.settings.data_dir / "storage")
     out = []
     try:
         slugs = sorted(os.scandir(base), key=lambda e: e.name)
@@ -460,9 +466,9 @@ async def delete_leftover(slug: str, node_id: str, request: Request) -> Response
     for seg in (slug, node_id):
         if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
             raise HTTPException(422, "bad name")
-    base = Path(os.path.realpath(request.app.state.settings.data_dir / "storage"))
+    base = real_path(request.app.state.settings.data_dir / "storage")
     folder = base / slug / node_id
-    if folder.is_symlink() or not folder.is_dir() or Path(os.path.realpath(folder)) != folder:
+    if folder.is_symlink() or not folder.is_dir() or real_path(folder) != folder:
         raise HTTPException(409, "not a leftover folder")
     if _owned(request, slug, node_id):
         raise HTTPException(409, "a workflow still uses this folder")

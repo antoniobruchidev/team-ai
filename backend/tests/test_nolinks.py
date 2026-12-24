@@ -225,3 +225,21 @@ def test_the_walk_can_be_left_halfway(tmp_path):
         next(files)
     files.close()
     assert len(os.listdir("/dev/fd")) == before
+
+
+def test_a_real_path_never_has_a_link_left_on_it(tmp_path, monkeypatch):
+    """Python 3.13 takes the name as it is when a link becomes a folder during the call; it can be a link again."""
+    top = tmp_path.resolve()
+    (top / "folder").mkdir()
+    (top / "l").symlink_to("folder")
+    real, calls = os.path.realpath, []
+
+    def realpath(path):
+        calls.append(path)
+        return os.fspath(path) if len(calls) == 1 else real(path)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    assert nolinks.real_path(top / "l") == top / "folder" and len(calls) > 2
+    monkeypatch.setattr(os.path, "realpath", lambda p: f"{p}x")  # never the same twice
+    with pytest.raises(nolinks.PathChanged, match="keeps changing"):
+        nolinks.real_path(top / "l")

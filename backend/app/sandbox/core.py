@@ -8,6 +8,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from app.nolinks import PathChanged, real_path
+
 if TYPE_CHECKING:
     from app.nolinks import Folder
 
@@ -25,7 +27,11 @@ def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     if not found:
         return "environment has no interpreter"
     for p in found:
-        if os.path.realpath(p) != base:
+        try:
+            real = str(real_path(p))
+        except PathChanged:
+            real = ""
+        if real != base:
             return f"{p.name} in the environment is not the backend's interpreter"
     return None
 

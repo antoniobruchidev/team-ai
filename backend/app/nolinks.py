@@ -2,7 +2,7 @@
 moment after, the Storage folder itself included. Here a path is opened folder by folder and no link is followed,
 whenever it was put there; what comes after goes through the open folder (Folder), never by the path again.
 
-Callers give a real path (os.path.realpath), which they checked: a link the owner made is resolved by then.
+Callers give a real path (real_path), which they checked: a link the owner made is resolved by then.
 tests/test_storage_access.py fails when backend code reaches a Storage folder another way."""
 from __future__ import annotations
 
@@ -21,7 +21,32 @@ FOLDER = os.O_RDONLY | os.O_DIRECTORY  # to list it: this needs the right to rea
 # To work in it by names: on Linux this needs no right to read it.
 SEARCH = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)
 PATH_MAX = 4096
+TRIES = 16  # of real_path, while what it looks at changes
 HELD = 32  # folders a walk keeps open at once, beside the one it started in
+
+
+class PathChanged(OSError):
+    """Where a path leads could not be told: something on it kept changing. Nothing may be done with that path."""
+
+    def __init__(self, path: Path | str):
+        super().__init__(errno.ESTALE, "the path keeps changing", os.fspath(path))
+
+    def __str__(self) -> str:
+        return f"{self.filename} keeps changing, so TeamAI does not use it; try again"
+
+
+def real_path(path: Path | str) -> Path:
+    """Where `path` leads, its links resolved, for a path on which a run may change something meanwhile. PathChanged
+    when that cannot be told. os.path.realpath alone is not enough there: when a link becomes a folder during the call,
+    it raises on Python 3.11 and 3.12, and later ones take the name as it is, link or not."""
+    for _ in range(TRIES):
+        try:
+            found = os.path.realpath(path)
+            if os.path.realpath(found) == found:  # no link is left on it
+                return Path(found)
+        except OSError:
+            pass
+    raise PathChanged(path)
 
 
 def open_unlinked(path: Path | str, flags: int, mode: int = 0o600, within: int | None = None) -> int:
@@ -109,7 +134,7 @@ class Folder:
                 raise OSError(errno.ELOOP, "too many links", rel)
             if target.startswith("/"):
                 if not Path(target).is_relative_to(self.path):  # it may name the folder by way of a link of the owner
-                    target = os.path.realpath(target)
+                    target = os.fspath(real_path(target))
                 if not Path(target).is_relative_to(self.path):
                     raise OSError(errno.EXDEV, "it leads out of the folder", rel)
                 done, target = [], os.fspath(Path(target).relative_to(self.path))

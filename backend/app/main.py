@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, transcript, tv, voice, waits, webhooks, workflows, ws
@@ -50,6 +50,7 @@ from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
+from app.nolinks import PathChanged
 from app.operator.escalation import EscalationService
 from app.operator.handed import HandedFiles
 from app.operator.launcher import Launcher
@@ -603,6 +604,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv, waits, push):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
+
+    @app.exception_handler(PathChanged)  # a folder of a run that keeps changing: refused, whatever asked for it
+    async def path_changed(_, exc: PathChanged) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)

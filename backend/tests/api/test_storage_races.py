@@ -1,5 +1,6 @@
 """A run swaps a folder in its own Storage for a link, again and again, while the owner uses the page or a node of the
 backend works there: nothing outside may be read, listed, written or deleted. TEAMAI_ATTACK_TRIES: how many tries."""
+import errno
 import hashlib
 import io
 import os
@@ -144,8 +145,9 @@ def test_a_node_reads_and_publishes_no_image_from_outside(attack, tmp_path):
     public = tmp_path.resolve() / "public"
     public.mkdir()
     secret = hashlib.sha256(SECRET).hexdigest() + ".png"
-    seen = done = 0
-    for _ in range(TRIES * 5):
+    seen = done = tries = 0
+    while tries < TRIES * 5 or not done and tries < TRIES * 100:  # few get through: the folder must hold still for long
+        tries += 1
         try:
             with Folder(root) as frames, Folder(public) as hosted:
                 frame = _frame(frames, "image", "a/key.png")
@@ -154,7 +156,7 @@ def test_a_node_reads_and_publishes_no_image_from_outside(attack, tmp_path):
                 done += 1
         except (NodeError, ValueError):
             pass
-    warnings.warn(f"of {TRIES * 5}: hosted {done}, fingerprints of the outside file {seen}")
+    warnings.warn(f"of {tries}: hosted {done}, fingerprints of the outside file {seen}")
     assert done and not seen and not (public / secret).exists()
 
 
@@ -219,6 +221,76 @@ class TestAWholeFolder:
             assert "outside-name" not in client.get(f"{url}/files").text
         warnings.warn(f"of {TRIES * 2}: {got}")
         assert got.get(200) and set(got) <= {200, 404, 409}
+
+
+def _realpath_fails(monkeypatch, under, times=None):
+    """os.path.realpath as Python 3.11 and 3.12 have it when a link below `under` becomes a folder during the call:
+    EINVAL, `times` times or always. Gives the list of the calls that failed."""
+    real, failed = os.path.realpath, []
+
+    def realpath(path, *args, **kw):
+        if os.fspath(path).startswith(os.fspath(under)) and (times is None or len(failed) < times):
+            failed.append(path)
+            raise OSError(errno.EINVAL, "Invalid argument", path)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    return failed
+
+
+@pytest.fixture
+def chosen(client, tmp_path):
+    """A Storage on a folder that the owner chose, with one picture; and its files' address."""
+    folder = tmp_path.resolve() / "chosen"
+    folder.mkdir()
+    (folder / "key.png").write_bytes(OWN)
+    save(client, "Other", [{"id": "fo", "type": "storage", "config": {
+        "kind": "folder", "path": str(folder), "access": "read"}}], [])
+    return folder, "/api/workflows/other/storage/fo"
+
+
+def test_the_page_refuses_a_folder_whose_path_keeps_changing(client, chosen, monkeypatch):
+    folder, url = chosen
+    failed = _realpath_fails(monkeypatch, folder)
+    for path in ("files", "files/key.png", "thumbs/key.png"):
+        failed.clear()
+        r = client.get(f"{url}/{path}")
+        assert r.status_code == 409 and "keeps changing" in r.json()["detail"], path
+        assert 1 < len(failed) < 100, path  # tried again, and not without end
+
+
+def test_the_page_works_when_the_path_changed_only_once(client, chosen, monkeypatch):
+    folder, url = chosen
+    for path in ("files", "files/key.png", "thumbs/key.png"):
+        with monkeypatch.context() as m:
+            failed = _realpath_fails(m, folder, times=1)
+            assert client.get(f"{url}/{path}").status_code == 200 and failed, path
+
+
+def test_delete_and_upload_refuse_a_managed_folder_whose_path_keeps_changing(client, monkeypatch):
+    save(client, "Flow", [ST], [])
+    root = client.app.state.settings.data_dir.resolve() / "storage/flow/st"
+    root.mkdir(parents=True)
+    (root / "key.png").write_bytes(OWN)
+    with monkeypatch.context() as m:
+        _realpath_fails(m, root)
+        assert client.delete(f"{URL}/files/key.png").status_code == 404
+        assert client.get(f"{URL}/thumbs/key.png").status_code == 404
+        assert client.post(f"{URL}/files", files={"file": ("a.txt", b"x")}).status_code == 404
+        client.delete("/api/workflows/flow")
+        assert client.delete("/api/storage/leftover/flow/st").status_code == 409
+    assert [p.name for p in root.iterdir()] == ["key.png"]
+
+
+def test_a_link_in_the_storage_whose_target_keeps_changing_is_not_found(client, monkeypatch, tmp_path):
+    save(client, "Flow", [ST], [])
+    root = client.app.state.settings.data_dir / "storage/flow/st"
+    root.mkdir(parents=True)
+    (root / "l").symlink_to(tmp_path.resolve() / "swapped/key.png")
+    _realpath_fails(monkeypatch, tmp_path.resolve() / "swapped")
+    for r in (client.get(f"{URL}/files/l"), client.get(f"{URL}/thumbs/l"), client.delete(f"{URL}/files/l")):
+        assert r.status_code == 404
+    assert (root / "l").is_symlink()
 
 
 def test_a_link_inside_the_storage_still_opens(client):

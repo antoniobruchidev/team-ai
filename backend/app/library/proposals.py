@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -29,6 +28,7 @@ from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSp
 from app.library.store import KindError
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
+from app.nolinks import real_path
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
@@ -93,7 +93,7 @@ def folder_text(wf, node, registry) -> str:
     if node.type == "storage":
         cfg = registry.parse_config("storage", node.config)
         if cfg.kind == "folder":
-            found.append((os.path.realpath(cfg.path), cfg.access))
+            found.append((str(real_path(cfg.path)), cfg.access))
     else:
         found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
     return _folder_lines(found)
@@ -854,7 +854,7 @@ class ProposalService:
                 continue
             for nid, _ in fed.get(e.target_port, []):
                 path = nid.removeprefix(NODE_ID + SEP)
-                found.setdefault(path, []).append((os.path.realpath(cfg.path), cfg.access))
+                found.setdefault(path, []).append((str(real_path(cfg.path)), cfg.access))
         return {path: _folder_lines(f) for path, f in found.items()}
 
     def _node_facts(self, node: NodeProposal, folders: str, *, draft: bool) -> str:

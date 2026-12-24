@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.nolinks import FOLDER, Folder, open_unlinked
+from app.nolinks import FOLDER, Folder, PathChanged, open_unlinked, real_path
 
 from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
 from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
@@ -358,7 +358,11 @@ class SystemdSandbox:
         bin/python could be any script. It must resolve to the backend's own interpreter (checked on
         every call); that trusted interpreter is the one inspected (once), and a virtualenv's folder
         is found by its pyvenv.cfg, read as a file only."""
-        if os.path.realpath(python) != self.base_python:
+        try:
+            real = str(real_path(python))
+        except PathChanged:
+            real = ""
+        if real != self.base_python:
             raise SandboxUnavailable(f"{python} is not the backend's interpreter")
         venv = next((f for f in (Path(python).parent, Path(python).parent.parent) if (f / "pyvenv.cfg").is_file()),
                     None)

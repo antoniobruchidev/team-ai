@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
-from app.nolinks import Folder
+from app.nolinks import Folder, PathChanged, real_path
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
@@ -34,14 +34,17 @@ SYSTEM_PROGRAM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
 
 
 def _real(path: str) -> Path:
-    return Path(os.path.realpath(path))
+    return real_path(path)
 
 
 def mount_problem(path: str, settings) -> str | None:
     """Why a host folder may not be mounted into an app, or None. Checks its real path."""
     if not Path(path).is_absolute():
         return f"mount {path}: the path must be absolute"
-    real = _real(path)
+    try:
+        real = _real(path)
+    except PathChanged as exc:
+        return f"mount {exc}"
     why = next((f"it would hide the sandbox's own {d}" for d in SHADOWED if _inside(_real(d), real)), None)
     if why is None:
         why = refused_reason(real, settings)
@@ -55,7 +58,10 @@ def program_problem(program: str, settings) -> str | None:
     the backend's own interpreter or in a system folder every sandbox shows read-only."""
     if not Path(program).is_absolute():
         return "program must be an absolute path"
-    real = _real(program)
+    try:
+        real = _real(program)
+    except PathChanged as exc:
+        return f"program {exc}"
     if real == _real(sys.executable) or any(_inside(real.parent, _real(d)) for d in SYSTEM_PROGRAM_DIRS):
         return None
     why = refused_reason(real.parent, settings)
@@ -204,7 +210,10 @@ class AppService(NodeType):
         storage = ctx.storage_mounts(self, config) if config.storage else []
         from app.config import get_settings
 
-        real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
+        try:
+            real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
+        except PathChanged as exc:
+            raise NodeError(f"mount {exc}") from None
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
         if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked

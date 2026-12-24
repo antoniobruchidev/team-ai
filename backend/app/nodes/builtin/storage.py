@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.nodes.base import NodeType, Port
+from app.nolinks import real_path
 
 
 class StorageConfig(BaseModel):
@@ -40,7 +40,7 @@ class Storage(NodeType):
             return [f"storage:managed\ncap_gb:{config.cap_gb:g}"]
         if config.kind == "server":
             return [f"storage:server\nserver:{config.server}\nfolder:{config.folder}\ncap_gb:{config.cap_gb:g}"]
-        real = os.path.realpath(config.path)
+        real = real_path(config.path)
         return [f"storage:folder\npath:{real}\naccess:{config.access}\ncap_gb:{config.cap_gb:g}"]
 
     def problems(self, config):

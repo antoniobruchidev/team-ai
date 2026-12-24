@@ -1,5 +1,6 @@
 """Wired Storage folders are mounted into the code that runs, and only those."""
 import asyncio
+import errno
 import json
 import os
 import sys
@@ -146,6 +147,56 @@ async def test_refused_at_run(manager, settings, tmp_path, sb):
     await _approve(manager, wf)
     assert await _failures(manager, wf) == ["storage media: this folder holds the harness tokens"]
     assert sb.calls == []
+
+
+def _keeps_changing(monkeypatch, under):
+    """os.path.realpath as Python 3.11 and 3.12 have it when a link becomes a folder during the call."""
+    real = os.path.realpath
+
+    def realpath(path, *args, **kw):
+        if os.fspath(path).startswith(os.fspath(under)):
+            raise OSError(errno.EINVAL, "Invalid argument", path)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+@pytest.mark.parametrize("kind", ["folder", "managed"])
+async def test_a_folder_whose_path_keeps_changing_is_not_mounted(manager, settings, tmp_path, sb, monkeypatch, kind):
+    media = tmp_path.resolve() / "media" if kind == "folder" else settings.data_dir.resolve() / "storage/t/s1"
+    media.mkdir(parents=True)
+    wf = _wf({"kind": kind, "access": "read", **({"path": str(media)} if kind == "folder" else {})})
+    await _approve(manager, wf)
+    _keeps_changing(monkeypatch, media)
+    [why] = await _failures(manager, wf)
+    assert (why == CODE_WAITS if kind == "folder" else "keeps changing" in why) and sb.calls == []
+
+
+async def test_a_folder_that_keeps_changing_after_the_gate_is_not_mounted(manager, tmp_path, sb, monkeypatch):
+    media = tmp_path.resolve() / "media"
+    media.mkdir()
+    wf = _wf({"kind": "folder", "path": str(media), "access": "read"})
+    await _approve(manager, wf)
+    approved = manager._code_approved
+
+    def then_it_changes(*args):
+        said = approved(*args)
+        if args[1] == "py":
+            _keeps_changing(monkeypatch, media)
+        return said
+
+    monkeypatch.setattr(manager, "_code_approved", then_it_changes)
+    [why] = await _failures(manager, wf)
+    assert "keeps changing" in why and sb.calls == []
+
+
+def test_an_app_gets_no_folder_or_program_whose_path_keeps_changing(settings, tmp_path, monkeypatch):
+    from app.nodes.builtin.app_service import mount_problem, program_problem
+    from app.sandbox.paths import refused_reason
+    _keeps_changing(monkeypatch, tmp_path.resolve() / "app")
+    path = str(tmp_path.resolve() / "app")
+    for why in (mount_problem(path, settings), program_problem(path, settings), refused_reason(path, settings)):
+        assert why and "keeps changing" in why
 
 
 async def test_swap_after_gate_waits(manager, settings, tmp_path, sb):

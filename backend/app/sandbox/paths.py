@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import REPO
-from app.nolinks import StoragePath, open_unlinked
+from app.nolinks import PathChanged, StoragePath, open_unlinked, real_path
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -37,9 +37,9 @@ def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
 
 def managed_storage(settings: Settings, slug: str, node_id: str) -> StoragePath | None:
     """The managed folder of a Storage node, links of the owner resolved (it need not exist yet); None when it leads
-    outside data/storage. No run can write in the folders above it."""
-    root = Path(os.path.realpath(managed_dir(settings, slug, node_id)))
-    base = Path(os.path.realpath(settings.data_dir / "storage"))
+    outside data/storage. No run can write in the folders above it. PathChanged when it cannot be told."""
+    root = real_path(managed_dir(settings, slug, node_id))
+    base = real_path(settings.data_dir / "storage")
     return StoragePath(root) if base in root.parents else None
 
 
@@ -63,7 +63,7 @@ def _run_or_served(settings: Settings) -> list[tuple[Path, str]]:
         exe = getattr(settings, field, None)
         if exe is not None:
             why = f"this folder holds a program the harness runs ({field})"
-            found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
+            found += [(_install_root(Path(exe)), why), (_install_root(real_path(exe)), why)]
     for field, folder in (("frontend_dist", settings.frontend_dist), ("models_yaml", Path(settings.models_yaml).parent),
                           ("workflows_dir", settings.workflows_dir)):
         if folder is not None:
@@ -81,8 +81,15 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     """Why this folder may not be given to a node, or None. Works on the real path."""
     if not Path(path).is_absolute():
         return "the path must be absolute"
-    p = Path(os.path.realpath(path))
-    real = lambda x: Path(os.path.realpath(x))  # noqa: E731
+    try:
+        return _refused(real_path(path), settings)
+    except PathChanged as exc:
+        return str(exc)
+
+
+def _refused(p: Path, settings: Settings) -> str | None:
+    """refused_reason() of the real path `p`."""
+    real = real_path
     home = real(Path.home())
     if _inside(home, p):  # the home folder itself, or a folder holding it (this covers "/")
         return "this folder is, or contains, the home folder"

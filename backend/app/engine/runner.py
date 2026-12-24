@@ -21,7 +21,7 @@ from app.engine.wiring import MIN_FREE_BYTES, StorageWire, refuse_containers_sto
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
-from app.nolinks import StoragePath
+from app.nolinks import PathChanged, StoragePath
 from app.sandbox.paths import managed_storage
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
@@ -394,6 +394,8 @@ class NodeContext:
                    for sid in sorted({w.storage_id for w in wires})}
         except NodeError:
             raise
+        except PathChanged as exc:
+            raise NodeError(f"storage: {exc}") from None
         except Exception:  # noqa: BLE001 - fails closed, as the gate does
             raise NodeError(CODE_WAITS) from None
         if m.code_gate is None or not all(m.code_gate.is_approved(t) for t in texts):
