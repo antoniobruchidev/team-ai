@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Installs TeamAI for real on a throwaway Mac in CI, through a terminal as a person would, and then looks at the
 Mac: refusals, a missing git, an install that is killed twice, running it again, the Operator, a release that does not
-start, an upgrade that is killed, an upgrade with another Python, uninstalling with and without the data.
+start, an upgrade that is killed, an upgrade with another Python, uninstalling with and without the data, starting it by
+hand, voice on another computer, a git of Homebrew, and all of it once more where sudo asks for a password.
 
     python3.13 scripts/macos/test-installer.py FRONTEND.tar.gz
 
 The releases are made here from the checked out commit; the web pages come built. It prints PASS or FAIL for each
 check, and all that the terminals showed is in ~/teamai-test. What a CI Mac has and a new one lacks is moved away
-first: Homebrew, Python, and for the first install Apple's developer tools. What stays different: sudo asks for no
-password, and nobody sits at the screen."""
+first: Homebrew, Python, and for the first install Apple's developer tools. What stays different: sudo asks for
+a password only in the last scenario, and nobody sits at the screen."""
 import http.server
 import json
 import os
@@ -138,7 +139,7 @@ def site_has(version: str) -> None:
 # --- a Mac as new as it can be made ---
 
 def clean_mac() -> None:
-    print(out("sw_vers; uname -m; echo; xcode-select -p; ls -d /Library/Developer/CommandLineTools /usr/local /opt/* 2>&1; "
+    print(out("sw_vers; uname -m; echo; xcode-select -p; du -sh /Library/Developer/CommandLineTools; ls -d /Library/Developer/CommandLineTools /usr/local /opt/* 2>&1; "
               "ls -ld /etc/sudoers.d ~ ~/Library ~/Library/LaunchAgents 2>&1"))
     for place in ("/opt/homebrew", "/Library/Frameworks/Python.framework"):
         if Path(place).exists():
@@ -190,7 +191,8 @@ def terminal(name: str, command: str, answers: list[Answer], stop: Stop | None =
 
 
 def kill_all(_keys) -> int:
-    """As when the computer loses its power: everything that this terminal started, at once and without a word."""
+    """Everything that this terminal started, at once and without a word. What was written stays, also what a computer
+    that loses its power would forget: that case is not tried here."""
     table = [tuple(map(int, line.split())) for line in out("ps -axo pid=,ppid=").splitlines()]
     mine = {os.getpid()}
     while more := {pid for pid, parent in table if parent in mine} - mine:
@@ -253,9 +255,16 @@ def look(when: str, version: str, operator: bool = False) -> None:
     check(f"the data and the tokens are closed {when}", mode(DATA) == "0o700" and mode(CONFIG / "owner_token") == "0o600",
           (mode(DATA), mode(CONFIG / "owner_token")))
     if operator:
-        for file in (APP / ".env", CONFIG / "owner_token", DATA):
-            check(f"the Operator cannot read {file.name} {when}",
-                  run(f"cd / && sudo -u {OPERATOR} -H /bin/cat {file} || sudo -u {OPERATOR} -H /bin/ls {file}/").returncode != 0)
+        for program, open_one, closed in (("cat", APP / "backend/pyproject.toml", [APP / ".env", CONFIG / "owner_token"]),
+                                          ("ls", APP / "backend/app", [DATA])):
+            reads = lambda place: run(f"cd / && sudo -u {OPERATOR} -H /bin/{program} {shlex.quote(str(place))}")  # noqa: E731,B023
+            control = reads(open_one)
+            if not check(f"the Operator can use {program} on what is open to it {when}", control.returncode == 0 and control.stdout, control):
+                continue  # then a refusal below would prove nothing
+            for place in closed:
+                shown = reads(place)
+                check(f"the Operator cannot read {place.name} {when}", shown.returncode != 0 and not shown.stdout
+                      and "Permission denied" in shown.stderr, shown)
     python = Path(os.path.realpath(APP / "backend/.venv/bin/python"))
     check(f"it uses its own Python, which only the person can change {when}",
           python.is_relative_to(ROOT / "python") and not out(f"find {ROOT}/python -perm +022 ! -type l | head -3"), python)
@@ -328,6 +337,14 @@ def install() -> None:
     check("it was killed while it downloaded Python", done.code == GONE, done.text[-500:])
     done = terminal("3-cut", COMMAND, PLAIN, stop=killed_at("Python environment"))
     check("it was killed while it made the environment", done.code == GONE and not APP.exists(), done.text[-1500:])
+    folder = AGENT.parent
+    folder.mkdir(exist_ok=True)
+    out(f"sudo chown root {folder}; sudo chmod 755 {folder}")
+    done = terminal("3-root", COMMAND, PLAIN)
+    repair = re.search(rf"^  (sudo chown \S+ {re.escape(str(folder))})$", done.text, re.MULTILINE)
+    check("a LaunchAgents folder of root's is told with its repair", done.code == 1 and repair and "To continue, run the same" not in
+          done.text, done.text[-1500:])
+    out(repair[1] if repair else f"sudo chown {os.getuid()} {folder}")
     done = terminal("4-install", COMMAND, PLAIN)
     check("the install goes on to its end", done.code == 0 and "TeamAI 0.4.0 is installed" in done.text, done.text)
     check("it says that TeamAI starts at the login and not before", "when you log in to this Mac, not before" in done.text)
@@ -349,11 +366,15 @@ def again() -> None:
           and job().get("pid") == pid, done.text)
 
 
-def operator() -> None:
+def make_claude() -> None:
     claude = HOME / ".local/bin/claude"
     claude.parent.mkdir(parents=True, exist_ok=True)
     claude.write_text(STAND_IN)
     claude.chmod(0o755)
+
+
+def operator() -> None:
+    make_claude()
     setup = [Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subscription", limit=1),
              Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=1),
              Answer(r"Which one do you want to connect\?[\s\S]*Choose \[\d+\]: ?$", "both", limit=1),
@@ -455,6 +476,184 @@ def come_back() -> None:
     note(f"what else stays: {out('ls -ld /usr/local/bin /private/var/lib 2>&1')}")
 
 
+# --- without an Operator ---
+
+def alone() -> None:
+    """Without Claude or Codex, so the uninstall has no user to remove and deletes its own Python right away."""
+    site_has(OLD)
+    done = terminal("alone", COMMAND, PLAIN)
+    check("a new install without an Operator ends well", done.code == 0, done.text)
+    for scenario in (started_by_hand, voice_elsewhere, homebrews_git):
+        print(f"\n----- {scenario.__name__}", flush=True)
+        scenario()
+    done = terminal("alone-delete", "teamai uninstall", DELETE)
+    left = leftovers() - HERE_BEFORE
+    check("with `delete` and no Operator nothing is left either", done.code == 0 and not left and "Traceback" not in done.text,
+          (left, done.text))
+
+
+def started_by_hand() -> None:
+    """What `teamai open` tells a person to type, typed."""
+    def told(name: str) -> tuple[str, str]:
+        text = terminal(name, "teamai open", []).text
+        found = re.search(r"(launchctl (?:enable|bootstrap|kickstart) .*)$", text, re.MULTILINE)
+        return text, found[1] if found else "false"
+    service = f"gui/{os.getuid()}/{LABEL}"
+    for how, stop in (("stopped", f"launchctl bootout {service}"),
+                      ("switched off", f"launchctl bootout {service}; launchctl disable {service}")):
+        out(stop)
+        wait(lambda: not job(), 40)
+        text, command = told(f"open-{how.replace(' ', '-')}")
+        shown = run(command)
+        check(f"one that was {how} starts with the command that is shown", shown.returncode == 0 and wait(answers), (text, shown))
+    program, away = APP / "backend/app/main.py", APP / "backend/app/main.away"
+    program.rename(away)
+    out(f"kill -9 {job().get('pid')}")
+    wait(lambda: "pid" not in job() and int(job().get("runs", 0)) > 2, 60)
+    text, command = told("open-failing")
+    look_at = re.search(r"run: (tail .*)$", text, re.MULTILINE)
+    check("one that keeps failing is told as that, with its log", "keeps failing" in text and look_at
+          and "app.main" in out(look_at[1]), (text, job()))
+    away.rename(program)
+    shown = run(command)
+    check("and once it is repaired, starts with the command that is shown", shown.returncode == 0 and wait(answers), (text, shown))
+
+
+class VoiceService(http.server.BaseHTTPRequestHandler):
+    """In the place of transcribe. It hangs up on TeamAI the first time, as a network that macOS keeps closed."""
+    clips: list[str] = []
+    refused = 0
+
+    def answer(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        by_teamai = "httpx" in self.headers.get("User-Agent", "")
+        if by_teamai and not VoiceService.refused:
+            VoiceService.refused += 1
+            self.close_connection = True
+            return
+        if self.path == "/v1/audio/transcriptions":
+            self.clips.append("TeamAI" if by_teamai else "the terminal")
+        body = json.dumps({"ok": True, "model": "a stand-in", "loaded": True, "data": [], "text":
+                           "weather workflow lunch summary bicycle garden chain kitchen"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = answer
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def voice_elsewhere() -> None:
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 7391), VoiceService)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    interface = out("route -n get default | sed -n 's/.*interface: //p'")
+    address = f"http://{out(f'ipconfig getifaddr {interface}')}:7391"
+    done = terminal("voice", "teamai setup", [
+        Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "voice", limit=1),
+        Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=1),
+        Answer(r"by voice\? \[y/N\] ?$", "y", limit=1), Answer(r"Which transcribe service[\s\S]*Choose \[\d+\]: ?$", "other", limit=1),
+        Answer(r"The service's address[^\n]*: ?$", address, limit=1), Answer(r"Use it anyway\? \[y/N\] ?$", "y", limit=1),
+        Answer(r"The service's token[^\n]*: ?$", "a-token", secret=True, limit=1),
+        Answer(r"What now\?[\s\S]*Choose \[\d+\]: ?$", "again", limit=1)])
+    check("voice on another computer is tested by the running TeamAI, not only by the terminal",
+          done.code == 0 and "Voice works" in done.text and VoiceService.clips == ["the terminal", "TeamAI"], (VoiceService.clips, done.text))
+    check("when only TeamAI does not reach it, it says where macOS allows that", VoiceService.refused == 1
+          and "Privacy & Security, Local Network" in done.text, done.text)
+    server.shutdown()
+    server.server_close()
+    try_the_local_network(interface)
+
+
+def try_the_local_network(interface: str) -> None:
+    """Whether this Mac shows what macOS 15 and later do: a background program that nobody allowed is kept from the
+    network's own addresses, and the terminal is not. Only noted: GitHub's Macs may be set up to allow it."""
+    router = out("route -n get default | sed -n 's/.*gateway: //p'")
+    code = (f"import socket, sys, time\ntry:\n    socket.create_connection(({router!r}, 53), 5).close(); print('reached')\n"
+            "except OSError as error: print(repr(error))\nsys.stdout.flush(); time.sleep(5)\n")
+    program, agent, shown = WORK / "network.py", WORK / "network.plist", WORK / "network.txt"
+    program.write_text(code)
+    python = APP / "backend/.venv/bin/python"
+    from_terminal = out(f"{python} {program}")
+    agent.write_text(f"""<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>network-probe</string>
+<key>ProgramArguments</key><array><string>{python}</string><string>{program}</string></array><key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>{shown}</string></dict></plist>""")
+    out(f"launchctl bootstrap gui/{os.getuid()} {agent}")
+    wait(lambda: shown.exists() and shown.read_text(), 20)
+    note(f"the router at {interface}: from the terminal {from_terminal}; from a LaunchAgent "
+         f"{shown.read_text().strip() if shown.exists() else 'nothing was said'}")
+    out(f"launchctl bootout gui/{os.getuid()}/network-probe")
+
+
+def homebrews_git() -> None:
+    """Apple's git refuses, as after an update of Xcode, and Homebrew's works."""
+    apples, brew = f"{TOOLS}/usr/bin", "/opt/homebrew/bin"
+    (WORK / "git").write_text("#!/bin/sh\necho You have not agreed to the Xcode license agreements >&2\nexit 69\n")
+    out(f"sudo cp -p {apples}/git {apples}/git-real; sudo install -m 755 {WORK}/git {apples}/git; sudo mkdir -p {brew}; "
+        f"sudo ln -s {apples}/git-real {brew}/git; sudo ln -s {apples}/git-upload-pack {brew}/")
+    refuses = run("/usr/bin/git --version")
+    check("Apple's git refuses", refuses.returncode == 69, refuses)
+    site_has(NEWER)
+    settings = APP / "config/models.yaml"
+    settings.write_text(settings.read_text().replace("https://api.together.xyz/v1", "https://example.com/mine"))
+    done = terminal("homebrew", COMMAND, UPGRADE)
+    check("an upgrade works with Homebrew's git", done.code == 0 and "was upgraded from 0.4.0 to 0.4.1" in done.text, done.text)
+    check("and the changed settings are kept", "https://example.com/mine" in settings.read_text(), settings.read_text()[-300:])
+    out(f"sudo mv {apples}/git-real {apples}/git; sudo rm -rf /opt/homebrew")
+
+
+# --- where sudo asks ---
+
+SECRET, RULE, RULES_AWAY = "only-on-this-throwaway-mac", "/private/etc/sudoers.d/00-asks", "/private/etc/sudoers-away"
+
+
+def with_a_password() -> None:
+    """The password is root's, because GitHub's account keeps its own. sudo asks for every command, as after five
+    minutes on a person's Mac. The last rule that fits counts, so the Operator's must sort after this one."""
+    rule = f"Defaults rootpw, timestamp_timeout=0\n{os.environ['USER']} ALL=(ALL) PASSWD: ALL\n"
+    (WORK / "rule").write_text(rule)
+    out(f"sudo dscl . -passwd /Users/root {SECRET}; sudo install -m 440 -o root -g wheel {WORK}/rule {RULE}; sudo mkdir -p {RULES_AWAY}; "
+        f"sudo /bin/sh -c 'for f in $(grep -l NOPASSWD /private/etc/sudoers.d/*); do mv $f {RULES_AWAY}/; done'; sudo -k")
+    try:
+        if not check("sudo now needs a password", run("sudo -n true").returncode != 0):
+            return
+        password = lambda: Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=80)  # noqa: E731
+        site_has(OLD)
+        done = terminal("p1-install", COMMAND, [password(), *PLAIN])
+        check("an install with a password ends well", done.code == 0 and wait(answers), done.text)
+        first = next((one.text for one in done.asked if one.reply == SECRET), "")
+        explained = "the one you log in to this Mac with. Nothing shows while you type"
+        check("before the first question for it, it says which password and that nothing shows", explained in " ".join(first.split()), first)
+        make_claude()
+        done = terminal("p2-setup", "teamai setup", [password(),
+            Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "subscription", limit=1),
+            Answer(r"What do you want to set up\?[\s\S]*Choose \[\d+\]: ?$", "nothing", limit=1),
+            Answer(r"Which one do you want to connect\?[\s\S]*Choose \[\d+\]: ?$", "claude", limit=1),
+            Answer(r"May the super-operator read[^\n]*\[Y/n\] ?$", "", limit=1), ALLOW, *YES_TO_SUDO])
+        check("the Operator is set up with a password", done.code == 0 and "Claude Code is signed in for the Operator" in done.text, done.text)
+        out("mkdir -p /private/var/lib/harness/operator/own && echo note >/private/var/lib/harness/operator/own/note.md")
+        site_has(NEWER)
+        done = terminal("p3-upgrade", COMMAND, [password(), *UPGRADE])
+        check("an upgrade with a password ends well", done.code == 0 and "was upgraded from 0.4.0 to 0.4.1" in done.text and wait(answers),
+              done.text)
+        asked = [sum(one.reply == SECRET for one in done.asked)]
+        done = terminal("p4-uninstall", "teamai uninstall", [password(), *KEEP])
+        asked.append(sum(one.reply == SECRET for one in done.asked))
+        check("an uninstall with a password ends well", done.code == 0 and "Your data is still here" in done.text, done.text)
+        note(f"how often the upgrade and the uninstall asked for the password: {asked}")
+        tars = sorted((DATA / "operator-archive").glob("*.tar"))
+        check("and has kept the Operator's files", any("operator/own/note.md" in tarfile.open(tar).getnames() for tar in tars), tars)
+    finally:
+        out(f"echo {SECRET} | sudo -S /bin/sh -c 'mv {RULES_AWAY}/* /private/etc/sudoers.d/; rmdir {RULES_AWAY}; rm -f {RULE}'")
+    check("sudo without a password is back", run("sudo -k; sudo -n true").returncode == 0)
+    left = leftovers() - HERE_BEFORE
+    named = {str(DATA), str(CONFIG), str(HOME / ".local/share/harness"), str(HOME / ".local/state/teamai"),
+             str(HOME / ".local/share/teamai-backups")}
+    check("only what it named is left, with a password too", left <= named, left - named)
+
+
 def main() -> int:
     if sys.platform != "darwin" or os.environ.get("CI") != "true":
         print("only for a throwaway Mac in CI", file=sys.stderr)
@@ -462,7 +661,8 @@ def main() -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     make_releases(Path(sys.argv[1]).resolve())
     clean_mac()
-    for scenario in (refusals, install, again, operator, upgrade_fails, upgrade, linked, uninstall, come_back):
+    for scenario in (refusals, install, again, operator, upgrade_fails, upgrade, linked, uninstall, come_back, alone,
+                     with_a_password):
         print(f"\n===== {scenario.__name__}", flush=True)
         try:
             scenario()
