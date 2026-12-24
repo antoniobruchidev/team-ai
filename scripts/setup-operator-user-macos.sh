@@ -40,7 +40,6 @@ BIN=$BASE/bin
 RUN=$BIN/run-as-operator
 CRON_DENY=/private/var/at/cron.deny
 AT_DENY=/private/var/at/at.deny
-SSHD_DENY=/private/etc/ssh/sshd_config.d/010-teamai-operator.conf
 SUDOERS=/private/etc/sudoers.d/harness-operator
 RECORD=/private/var/db/teamai-operator.record
 OWNER="${SUDO_USER:-}"
@@ -263,7 +262,7 @@ root_only() { # root_only FOLDER [OWNER]: OWNER is the uid that macOS itself giv
 
 check_folders() {
   local dir
-  for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d /private/etc/ssh /private/etc/ssh/sshd_config.d; do root_only "$dir"; done
+  for dir in /private /private/var /private/var/db /private/etc /private/etc/sudoers.d; do root_only "$dir"; done
   root_only /private/var/at 1 # of the system's user daemon
   for dir in "$LIB" "$BASE" "$BIN"; do
     if [ -e "$dir" ] || [ -L "$dir" ]; then root_only "$dir"; fi
@@ -319,9 +318,9 @@ free_id() {
 }
 
 # --- the other ways to start something as the Operator
-# A job of cron or at, and a login over ssh with a key that the Operator puts in its own home, do not pass the
-# launcher: they are in the system's session, from where a program can take pictures of the screen. The lists name
-# only our user, so for everybody else nothing changes.
+# A job of cron or at does not pass the launcher: it is in the system's session, from where a program can take
+# pictures of the screen. The lists name only our user, so for everybody else nothing changes. (A login over ssh
+# gets a session of its own, which reaches nothing of the desktop: scripts/macos/test-operator.sh tries it.)
 close_other_starts() {
   local list
   crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
@@ -333,7 +332,6 @@ close_other_starts() {
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
     chown root:wheel "$list"
   done
-  printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
 }
 
 open_other_starts() { # nothing is left of ours; an empty at.deny stays, for without it only root may use at
@@ -344,7 +342,6 @@ open_other_starts() { # nothing is left of ours; an empty at.deny stays, for wit
     if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
   done
   if [ ! -s "$CRON_DENY" ]; then rm -f "$CRON_DENY"; fi
-  rm -f "$SSHD_DENY"
 }
 
 # --- the given Python
@@ -611,9 +608,6 @@ if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
 close_other_starts
 if ! (as_operator /usr/bin/crontab -l </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
   fail "macOS still lets $OP_USER make jobs for cron, which would run outside its session: is it in /private/var/at/cron.allow?"
-fi
-if ! grep -E '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' /private/etc/ssh/sshd_config >/dev/null; then
-  echo "note: /etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d. If Remote Login is on, add this line to it: DenyUsers $OP_USER"
 fi
 
 #    Its private home: 700, or 750 with --owner-reads-home, when the owner, in its group, reads the transcripts

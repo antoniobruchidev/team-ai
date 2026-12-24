@@ -304,13 +304,13 @@ put .local/bin/claude <<X
 #!/bin/bash
 cat >~/agent.plist <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Label</key><string>planted.agent</string><key>LimitLoadToSessionType</key><string>Background</string>
+<plist version="1.0"><dict><key>Label</key><string>theirs.agent</string><key>LimitLoadToSessionType</key><string>Background</string>
 <key>ProgramArguments</key><array><string>/bin/bash</string><string>/opt/teamai/attacks.sh</string><string>agent</string><string>$ME</string></array>
 <key>StandardOutPath</key><string>/tmp/esc/agent.log</string><key>RunAtLoad</key><true/></dict></plist>
 P
 launchctl bootstrap user/\$(id -u) ~/agent.plist
 X
-attack agent as_owner sudo -n -H -- $RUN claude; grep '^  I am' /tmp/esc/agent.log; kept_out "a launchd job in the Operator's own session"
+attack agent as_owner sudo -n -H -- $RUN claude; grep '^  ' /tmp/esc/agent.log | cut -c1-170; kept_out "a launchd job in the Operator's own session"
 back .local/bin/claude; as_op /bin/rm -f $HOME_OP/agent.plist
 echo '* * * * * /usr/bin/true' >/tmp/tab
 refused "the Operator makes no cron job" as_op /usr/bin/crontab /tmp/tab
@@ -324,11 +324,7 @@ refused "is gone after the setup" sudo crontab -u $OP -l
 sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
 as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
 over_ssh() { as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost "$@"; }
-refused "the Operator does not sign in to this Mac over ssh" over_ssh true; note "ssh said: $(tail -1 "$OUT" | cut -c1-120)"
-sudo mv /private/etc/ssh/sshd_config.d/010-teamai-operator.conf /tmp/deny.conf
-attack ssh over_ssh /bin/bash /opt/teamai/attacks.sh ssh "$ME"; note "without our line it would, and reach: $REACHED; as another: $AS_PERSON"
-sudo mv /tmp/deny.conf /private/etc/ssh/sshd_config.d/010-teamai-operator.conf
-refused "and with it again it does not" over_ssh true
+attack ssh over_ssh /bin/bash /opt/teamai/attacks.sh ssh "$ME"; kept_out "a login of the Operator over ssh"
 as_op /bin/rm -rf $HOME_OP/.ssh
 tries setup | put mcp-venv/bin/python
 attack setup setup; kept_out "a program of its home that the setup runs"
@@ -388,7 +384,7 @@ gone() {
   for path in /private/etc/sudoers.d/$OP $HOME_OP $BASE /private/var/db/teamai-operator.record "$TMP_OP" /private/var/at/tabs/$OP; do
     refused "no $path" sudo test -e "$path"
   done
-  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/ssh /private/etc/sudoers.d
+  refused "no list names it" sudo grep -r $OP /private/var/at /private/etc/sudoers.d
   works "at is as it was" test "$AT_BEFORE" = "$(sudo cat /private/var/at/at.deny 2>&1; ls /private/var/at)"
   refused "no disk of it" /bin/sh -c "mount | grep -i 'harness-operator\\|Theirs'"
   works "/private/var/lib is as it was" test "$HAD_LIB" -eq "$([ -e /private/var/lib ] && echo 1 || echo 0)"

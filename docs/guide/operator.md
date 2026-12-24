@@ -145,7 +145,7 @@ Do not start them with `sudo -u harness-operator` from your desktop: that goes a
 
 To clone one of the Operator's repos, use the command that the script prints at its end.
 
-What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. It cannot use `cron` or `at`, and cannot sign in to the Mac over SSH, because programs started that way would be outside its session (the script puts its name in `cron.deny` and `at.deny`, and a line in `/etc/ssh/sshd_config.d`). A launchd job that it makes in its own session can go on after Stop. The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
+What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. It cannot use `cron` or `at`, because their jobs are outside its session and could take pictures of your screen (the script puts its name in `/var/at/cron.deny` and `at.deny`). A launchd job that it makes in its own session can go on after Stop. The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
 
 ### The Operator's own repos
 

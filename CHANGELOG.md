@@ -14,7 +14,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 - Install TeamAI with one command, which also connects Claude or Codex, phone access, voice and the terminal password. `teamai setup`, `teamai status` and `teamai uninstall` manage it afterwards.
 - The Operator can be set up with Codex alone, without Claude Code.
-- On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen, and it cannot use `cron`, `at` or SSH on that Mac.
+- On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen, and it cannot use `cron` or `at`.
 - A new setting, `HARNESS_DEFAULT_OPERATOR_AGENT` in `.env`, chooses the agent of a new workflow's Operator, for example Codex.
 
 ### Fixed
