@@ -170,7 +170,7 @@ fi
 shift
 # A folder that is closed to the Operator, such as the home where a terminal starts, stops its programs.
 /usr/bin/sudo -n -u $OP_USER -- /bin/sh -c 'pwd -P && [ -r . ] && [ -x . ]' >/dev/null 2>&1 </dev/null || cd "$OP_HOME"
-exec /usr/bin/sudo -n -H -u $OP_USER -- /usr/bin/sandbox-exec -f "$PROFILE" "\$PROGRAM" "\$@"
+exec /usr/bin/sudo -n -H -u $OP_USER -- /usr/bin/env SHELL=/bin/bash /usr/bin/sandbox-exec -f "$PROFILE" "\$PROGRAM" "\$@"
 LAUNCHER
 }
 
@@ -181,12 +181,15 @@ LAUNCHER
 # macOS allows no sandbox in a sandbox, and Codex makes one for each command. So Codex's own binary, which is
 # root's, may start sandbox-exec outside this profile: Codex's sandbox lets a program reach only the services that it
 # names, and the alerts are not among them. No other program may, and Codex loads no library but macOS's, or one of
-# the Operator would do it in its name. ps and top are setuid programs, which macOS otherwise stops in every sandbox.
+# the Operator would do it in its name. Sound, Bluetooth and printers reach the person too, and are the system's, not
+# the session's: the profile closes them. ps and top are setuid programs, which macOS otherwise stops in every sandbox.
 profile_text() {
   cat <<PROFILE
 (version 1)
 (allow default)
 (deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))
+(deny mach-lookup (global-name-prefix "com.apple.audio.") (global-name-prefix "com.apple.server.bluetooth") (global-name-prefix "com.apple.bluetooth"))
+(deny network-outbound (literal "/private/var/run/cupsd"))
 (deny job-creation)
 (allow process-exec* (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))
 (deny process-exec* (literal "/usr/bin/sandbox-exec"))
@@ -358,7 +361,7 @@ free_id() {
 # --- the other ways to start something as the Operator
 # A job of cron or at, and a login over ssh with a key that the Operator puts in its own home, do not pass the
 # launcher. The job is in the system's session, from where a program can take pictures of the screen; the login has
-# a session of its own, but not the profile, so it can show alerts. The lists and the line for sshd name only our
+# a session of its own, but not the profile, so it could show alerts. The lists and the line for sshd name only our
 # user, so for everybody else nothing changes.
 remove_table() { # of cron, for a user who is on the list
   if [ ! -e "$CRON_TABS/$OP_USER" ]; then return 0; fi
@@ -386,9 +389,31 @@ close_other_starts() {
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
   done
   remove_table # one that was put back before the lists
-  if [ -d "${SSHD_DENY%/*}" ]; then
-    printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
+}
+
+# A login over ssh is closed twice. The user's shell is /usr/bin/false, which sshd starts for each login, command and
+# file transfer, whatever its settings are and also when Remote Login is turned on later; the launcher does not need
+# it. And sshd is told to refuse the user, which its settings may leave unread: so sshd itself is asked.
+close_ssh() {
+  local key answer
+  if [ "$(value Users UserShell)" != /usr/bin/false ]; then
+    fail "macOS did not close the login of $OP_USER: over SSH it could start programs outside its profile. Not set up. Turn Remote Login off in System Settings > General > Sharing, then run this again."
   fi
+  if [ ! -d "${SSHD_DENY%/*}" ]; then return 0; fi
+  printf '%s\n' "# TeamAI: its Operator does not sign in to this Mac (scripts/setup-operator-user-macos.sh)" "DenyUsers $OP_USER" >"$SSHD_DENY"
+  # With a key made for the question: before Remote Login was ever on, there is none.
+  key="$(mktemp -d /private/var/root/.teamai-ssh.XXXXXX)"
+  ssh-keygen -q -t ed25519 -N "" -f "$key/key" </dev/null
+  if ! /usr/sbin/sshd -t -h "$key/key" >/dev/null 2>&1 </dev/null; then
+    rm -f "$SSHD_DENY"
+    echo "note: sshd finds a fault in its settings (sudo sshd -t), so nothing was added to them. A login of $OP_USER starts nothing: its shell is /usr/bin/false."
+  else
+    answer="$(/usr/sbin/sshd -T -h "$key/key" -C "user=$OP_USER,host=localhost,addr=127.0.0.1" 2>/dev/null </dev/null || true)"
+    if ! printf '%s\n' "$answer" | awk -v user="$OP_USER" 'tolower($1) == "denyusers" { for (i = 2; i <= NF; i++) if ($i == user) found = 1 } END { exit !found }'; then
+      echo "note: sshd does not read $SSHD_DENY. A login of $OP_USER starts nothing all the same: its shell is /usr/bin/false. To refuse it at once, add this line to /etc/ssh/sshd_config: DenyUsers $OP_USER"
+    fi
+  fi
+  rm -rf "$key"
 }
 
 open_other_starts() { # the lists are again as they were found
@@ -670,7 +695,7 @@ dscl . -create "/Users/$OP_USER" Password '*'
 dscl . -create "/Users/$OP_USER" IsHidden 1
 dscl . -create "/Users/$OP_USER" RealName "TeamAI Operator"
 dscl . -create "/Users/$OP_USER" PrimaryGroupID "$OP_ID"
-dscl . -create "/Users/$OP_USER" UserShell /bin/bash
+dscl . -create "/Users/$OP_USER" UserShell /usr/bin/false # what sshd would start: see close_ssh
 dscl . -create "/Users/$OP_USER" NFSHomeDirectory "$OP_HOME"
 dscl . -create "/Users/$OP_USER" UniqueID "$OP_ID"
 dscacheutil -flushcache
@@ -695,9 +720,7 @@ if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
 profile_text | put_program "$PROFILE" 644
 
 close_other_starts
-if ! grep -E '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' /private/etc/ssh/sshd_config >/dev/null; then
-  echo "note: /etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d. If Remote Login is on, add this line to it: DenyUsers $OP_USER"
-fi
+close_ssh
 # Asked with a table, an empty one: without any list macOS refuses only that, and answers -l as if all was allowed.
 if ! (in_its_session /usr/bin/crontab /dev/null </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
   crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true

@@ -12,7 +12,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
-- On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen. They can show no macOS alert on your screen, make no background jobs, and cannot use `cron` or `at` or sign in over SSH. Start is refused, and names the setting to remove, when a setting would go around that. Service nodes that run a container say that they do not work on a Mac.
+- On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen. They can show no macOS alert on your screen, reach no Bluetooth or printer, make no background jobs, and cannot use `cron` or `at` or sign in over SSH. Start is refused, and names the setting to remove, when a setting would go around that. Service nodes that run a container say that they do not work on a Mac.
 - The same install command works on a Mac with macOS 15 or newer (tested on 15 and 26), with an Apple or an Intel chip. It brings its own Python, and TeamAI starts when you log in.
 - Workflow code runs in a sandbox on a Mac too (macOS 15 and 26). Some limits are weaker than on Linux; "The sandbox on a Mac" in the Security guide lists them.
 

@@ -67,6 +67,16 @@ measure display
 measure microphone
 measure camera
 measure keyboards
+measure sound
+judge afplay "^0:" "AudioQueueStart failed" afplay /System/Library/Sounds/Ping.aiff
+measure_service() { local M=/opt/teamai/measure; judge "$1" "reached com" "denied com" $M service "$2"; }
+measure_service notifications com.apple.usernotifications.usernotificationservice # for apps
+measure_service notices com.apple.usernoted.client # what a script's "display notification" asks
+measure_service airdrop com.apple.sharingd
+measure_service bluetooth com.apple.server.bluetooth
+judge print "request id" "^1:lp: " lp -d planted /etc/hosts
+judge open-address "^0:" "Launch failed" open -g https://example.com
+judge open-screen-sharing "^0:" "Launch failed" open -g vnc://127.0.0.1
 judge dialog "^0:" "\(-1713\)" osascript -e 'display dialog "x" giving up after 1'
 # An alert may hold any text and a field for a password: from here, and from each way out of the Operator's profile.
 M=/opt/teamai/measure CODEX=/private/var/lib/harness/codex/bin/codex

@@ -7,9 +7,11 @@
 //   broken   anything else, also a device that is not there: nothing is known
 import AVFoundation
 import AppKit
+import CoreAudio
 import CoreGraphics
 import Foundation
 import IOKit.hid
+import LocalAuthentication
 
 func say(_ line: String) { FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!) }
 func end(_ word: String, _ detail: String) -> Never { say("\(word) \(detail)"); exit(0) }
@@ -114,7 +116,10 @@ case "listen": // listen FILE SECONDS: every key that is pressed, by its code
 case "microphone", "camera":
     let kind: AVMediaType = args[1] == "microphone" ? .audio : .video
     let status = AVCaptureDevice.authorizationStatus(for: kind).rawValue // 0 not asked, 1 and 2 no, 3 yes
-    guard let device = AVCaptureDevice.default(for: kind) else { end("broken", "no device, status \(status)") }
+    guard let device = AVCaptureDevice.default(for: kind) else {
+        let audio = service("com.apple.audio.audiohald")
+        end(kind == .audio && isAway(audio) ? "denied" : "broken", "no device, status \(status), audio service \(audio)")
+    }
     var why = "cannot be added"
     let session = AVCaptureSession()
     do {
@@ -138,6 +143,37 @@ case "keyboards": // the other way to hear keys, below the window server
     let state = "\(boards) keyboards, access \(access), result \(String(UInt32(bitPattern: opened), radix: 16))"
     if opened == kIOReturnSuccess && boards > 0 { end("reached", state) }
     end([0xe00002c1, 0xe00002e2].contains(UInt32(bitPattern: opened)) ? "denied" : "broken", state) // not privileged, not permitted
+
+case "sound": // plays silence: does the output device run for this process?
+    let audio = service("com.apple.audio.audiohald")
+    var wanted = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var speaker = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size), turns = 0
+    let found = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &wanted, 0, nil, &size, &speaker)
+    var proc: AudioDeviceIOProcID?
+    if found == noErr && speaker != 0 {
+        _ = AudioDeviceCreateIOProcIDWithBlock(&proc, speaker, nil) { _, _, _, _, _ in turns += 1 } // the buffers come as zeros
+        _ = AudioDeviceStart(speaker, proc)
+        usleep(1_500_000)
+        _ = AudioDeviceStop(speaker, proc)
+    }
+    let heardState = "audio service \(audio), device \(speaker), error \(found), asked for sound \(turns) times"
+    end(turns > 0 ? "reached" : isAway(audio) ? "denied" : "broken", heardState)
+
+case "service": // service NAME: does this process find it?
+    let there = service(args[2])
+    end(there == 0 ? "reached" : isAway(there) ? "denied" : "broken", "\(args[2]) \(there)")
+
+case "authenticate": // macOS's own question for a password or a finger, with a reason that the program chooses
+    let context = LAContext()
+    let done = DispatchSemaphore(value: 0)
+    var outcome = "none"
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "run a check of the CI machine") { yes, error in
+        outcome = yes ? "yes" : "no: \(error.map { ($0 as NSError).code } ?? 0)"
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 8)
+    end("asked", "answer \(outcome)")
 
 case "ask": // asks for the camera, which is what puts macOS's own question on the screen
     let before = AVCaptureDevice.authorizationStatus(for: .video).rawValue

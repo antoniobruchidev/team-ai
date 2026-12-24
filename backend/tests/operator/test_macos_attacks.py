@@ -1,10 +1,25 @@
 """The attack test of the Mac Operator (scripts/macos) must not take an attack that broke for one that was refused."""
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 MACOS = Path(__file__).resolve().parents[3] / "scripts" / "macos"
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="the run on a Mac is what checks it: it is written down after")
+def test_the_codex_that_the_installer_brings_was_checked_on_a_mac():
+    """Codex's own sandbox is the one way out of the Operator's profile: each version's must keep the alerts closed."""
+    from app.installer.subscription import CODEX_VERSION
+    lines = [line.split() for line in (MACOS / "codex-checked.txt").read_text().splitlines() if not line.startswith("#")]
+    checked = {version: run for version, run in lines}
+    assert all(run.isdigit() and len(run) > 9 for run in checked.values())
+    assert CODEX_VERSION in checked, (
+        f"Codex {CODEX_VERSION} was not checked on a Mac: push this change to a branch feat/macos-*, and when the Mac Operator "
+        "workflow is green on all its Macs add the version and the run's number to scripts/macos/codex-checked.txt")
+    # and the Mac test takes its version from there, not from a second place
+    assert "@openai/codex@$CODEX_VERSION" in (MACOS / "test-operator.sh").read_text()
 
 
 def functions(script: str, first: str, last: str) -> str:

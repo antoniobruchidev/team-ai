@@ -224,14 +224,16 @@ def test_the_launcher_goes_into_the_operators_session_and_then_becomes_it(tmp_pa
     assert log[question[0]:question[1]][:6] == ["sudo", "-n", "-u", "harness-operator", "--", "/bin/sh"]
     del log[question[0]:question[1] + 1]
     assert log == ["launchctl", "asuser", "351", str(tmp_path / "run-as-operator"), "--inside", name, *odd, "-",
-                   "sudo", "-n", "-H", "-u", "harness-operator", "--", "/usr/bin/sandbox-exec", "-f", "/p/operator.sb", program, *odd, "-"]
+                   "sudo", "-n", "-H", "-u", "harness-operator", "--", "/usr/bin/env", "SHELL=/bin/bash", "/usr/bin/sandbox-exec", "-f", "/p/operator.sb", program, *odd, "-"]
 
 
 def test_only_codex_leaves_the_operators_profile_and_only_into_its_own_sandbox():
     script = 'CX_LIB=/private/var/lib/harness/codex\n' + block("profile_text() {", "\n}\n") + "\n}\nprofile_text"
     lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
     assert lines[:4] == ["(version 1)", "(allow default)", '(deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))',
-                         "(deny job-creation)"]
+                         '(deny mach-lookup (global-name-prefix "com.apple.audio.") (global-name-prefix "com.apple.server.bluetooth")'
+                         ' (global-name-prefix "com.apple.bluetooth"))']
+    assert "(deny job-creation)" in lines and '(deny network-outbound (literal "/private/var/run/cupsd"))' in lines
     free = [line for line in lines if "no-sandbox" in line]
     assert len(free) == 2 and all("(subpath" not in line and "regex" not in line for line in free)
     assert free[0].endswith('(literal "/bin/ps") (literal "/usr/bin/top"))')
@@ -638,7 +640,7 @@ def test_an_uninstall_unmounts_before_it_removes():
 # --- the ways to start a program of the Operator that do not pass the launcher ---
 
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
-    names = f"CRON_TABS={tmp_path}/tabs CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny SSHD_DENY={tmp_path}/ssh/ours.conf OP_USER=harness-operator"
+    names = f"CRON_TABS={tmp_path}/tabs CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny OP_USER=harness-operator"
     body = block("remove_table() {", "\n}\n") + "\n}\n" + block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
     return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\nsleep() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
@@ -652,10 +654,8 @@ def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, a
     for name, text in before.items():
         if text is not None:
             (tmp_path / name).write_text(text)
-    (tmp_path / "ssh").mkdir()
     for _ in range(2):
         r = other_starts(tmp_path, "close_other_starts")
-        assert (tmp_path / "ssh" / "ours.conf").read_text().splitlines()[-1] == "DenyUsers harness-operator"
         assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
         for name, text in before.items():
             if text is None:  # only root may use it then: a list of ours would open it to all
@@ -681,7 +681,6 @@ def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
     text = SCRIPT.read_text()
     after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
     assert "/usr/bin/crontab /dev/null" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
-    assert "sshd_config" in after
 
 
 def test_a_leftover_that_another_removes_meanwhile_is_no_error(tmp_path):
@@ -692,6 +691,37 @@ def test_a_leftover_that_another_removes_meanwhile_is_no_error(tmp_path):
               + block("remove_leftovers() {", "\n}\n") + f'\n}}\nremove_leftovers "{tmp_path}"\n')
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
     assert r.returncode == 0 and not gone.exists(), r.stderr
+
+
+def ssh(tmp_path: Path, shell: str = "/usr/bin/false", settings_ok: bool = True, denied: str = "denyusers harness-operator") -> subprocess.CompletedProcess:
+    fake = tmp_path / "sshd"
+    fake.write_text(f'#!/bin/sh\ncase "$1" in -t) exit {0 if settings_ok else 1} ;; -T) printf "port 22\\n{denied}\\n" ;; esac\n')
+    fake.chmod(0o755)
+    (tmp_path / "ssh").mkdir()
+    body = (block("close_ssh() {", "\n}\n") + "\n}\n").replace("/usr/sbin/sshd", str(fake)).replace("/private/var/root", str(tmp_path))
+    return subprocess.run(["bash", "-c", f"set -euo pipefail\nOP_USER=harness-operator SSHD_DENY={tmp_path}/ssh/ours.conf\n"
+                           + f"value() {{ echo {shell}; }}\nssh-keygen() {{ :; }}\n" + 'fail() { echo "$*" >&2; exit 9; }\n'
+                           + body + "close_ssh"], capture_output=True, text=True, timeout=20)
+
+
+@pytest.mark.parametrize("denied, noted", [("denyusers harness-operator", False), ("denyusers someone harness-operator", False),
+                                           ("DenyUsers someone\\ndenyusers harness-operator", False), ("denyusers harness-operator2", True),
+                                           ("allowusers harness-operator", True), ("", True)])
+def test_sshd_itself_is_asked_whether_it_refuses_the_operator(tmp_path, denied, noted):
+    r = ssh(tmp_path, denied=denied)
+    assert r.returncode == 0 and ("does not read" in r.stdout) == noted, r.stderr
+    assert (tmp_path / "ssh" / "ours.conf").read_text().splitlines()[-1] == "DenyUsers harness-operator"
+    assert not list(tmp_path.glob(".teamai-ssh.*"))
+
+
+def test_a_file_of_ours_does_not_stay_in_settings_that_sshd_refuses(tmp_path):
+    r = ssh(tmp_path, settings_ok=False)
+    assert r.returncode == 0 and "nothing was added" in r.stdout and not (tmp_path / "ssh" / "ours.conf").exists()
+
+
+def test_setup_stops_when_the_operator_still_has_a_shell_for_a_login(tmp_path):
+    r = ssh(tmp_path, shell="/bin/bash")
+    assert r.returncode == 9 and "Remote Login off" in r.stderr
 
 
 def test_a_table_of_cron_goes_while_crontab_still_takes_it():
@@ -705,7 +735,6 @@ def test_a_table_of_cron_goes_while_crontab_still_takes_it():
 def test_a_table_that_came_back_before_the_list_is_removed(tmp_path):
     (tmp_path / "tabs").mkdir()
     (tmp_path / "tabs" / "harness-operator").write_text("* * * * * x\n")
-    (tmp_path / "ssh").mkdir()
     assert other_starts(tmp_path, "close_other_starts").returncode == 0
     assert not (tmp_path / "tabs" / "harness-operator").exists()
 
