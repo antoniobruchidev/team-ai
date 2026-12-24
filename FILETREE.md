@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:a48c2266-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:cbc29803-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -205,7 +205,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `settings_services.py` — Owner-only Settings API for paid services, their prices, keys and sites. <!--hash:2ae5bcd9-->
 - `shell.py` — Shell handoff API and socket where the owner runs, cancels or closes commands the Operator hands over. <!--hash:28762524-->
 - `shell_lock.py` — Shell lock API where a remote device unlocks, locks and checks its shell unlock state. <!--hash:5af0d4f0-->
-- `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:9772b2d4-->
+- `storage.py` — HTTP routes for Storage node files: list, upload, download and delete, plus cleanup of folders no workflow owns. <!--hash:0f5b765c-->
 - `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:b9159bca-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
@@ -596,7 +596,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:b97bf572-->
 - `test_storage_races.py` — Swaps a folder in a Storage for a link while the Storage page and the image nodes use it: nothing outside may be touched. <!--hash:e23698bf-->
-- `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:22b643ec-->
+- `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:265c21ff-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:c44949c6-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
 - `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs, text and menu keys, the app's output-only terminal, a browser typing while unlocked, and its conversation feed behind the unlock. <!--hash:88e4c3da-->

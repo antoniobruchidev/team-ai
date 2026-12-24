@@ -410,6 +410,8 @@ async def delete_file(slug: str, node_id: str, path: str, request: Request) -> R
                 elif there is None or not stat.S_ISREG(there.st_mode):
                     raise HTTPException(404, "file not found")
                 folder.drop(name)  # the name that was asked for: a link goes, never the file it points at
+    except PermissionError:
+        raise HTTPException(403, "the folder's permissions do not let TeamAI delete this file") from None
     except OSError:
         raise HTTPException(404, "file not found") from None
     return Response(status_code=204)

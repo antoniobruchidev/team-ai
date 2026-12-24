@@ -54,3 +54,21 @@ def test_requests_leave_no_file_open(client, root):
         client.get(f"{URL}/files/none.txt")
         client.delete(f"{URL}/files/none.txt")
     assert len(os.listdir("/proc/self/fd")) <= before
+
+
+@pytest.mark.parametrize("folder, file, status", [
+    (0o300, 0o644, 204), (0o700, 0o000, 204), (0o700, 0o200, 204),  # deleting takes no right to read
+    (0o500, 0o644, 403), (0o600, 0o644, 403), (0o000, 0o644, 403)])
+def test_delete_works_without_the_right_to_read_or_says_why_not(client, root, folder, file, status):
+    at = root / "d/x"
+    at.parent.mkdir()
+    at.write_text("x")
+    at.chmod(file)
+    at.parent.chmod(folder)
+    try:
+        r = client.delete(f"{URL}/files/d/x")
+    finally:
+        at.parent.chmod(0o700)
+    assert r.status_code == status and at.exists() == (status == 403)
+    if status == 403:
+        assert "permissions" in r.json()["detail"]

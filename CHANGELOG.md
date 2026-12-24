@@ -25,6 +25,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Code nodes with network work on Debian 12, and TeamAI notices when names cannot be looked up in the sandbox.
 - When the sandbox cannot start because your account has no D-Bus, as on Debian's cloud images, TeamAI says what to install.
 - After a system upgrade that brings a new Python, running the setup of the Operator's user again repairs the Operator's tools. Before, it stopped with an error.
+- Deleting a file on the Storage page says so when the folder's permissions forbid it, instead of failing with a server error.
 
 ## [0.3.2] - 2026-12-23
 
