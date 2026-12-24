@@ -63,7 +63,7 @@ NEW_S = 60  # a hand-over folder younger than this may not be locked yet
 
 
 async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
-    """Run a helper command; a missing binary or a hang reads as a failure."""
+    """Run a helper command; a missing binary or a hang reads as a failure. It ends with a cancel of the caller too."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -71,9 +71,12 @@ async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
         return 127, "", str(e)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except BaseException as e:
+        # Kills it and closes our ends of its pipes. wait() waits for those too, and what it started may hold them.
+        proc._transport.close()
         await proc.wait()
+        if not isinstance(e, asyncio.TimeoutError):
+            raise
         return -1, "", f"{cmd[0]} timed out"
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
@@ -340,8 +343,12 @@ class SystemdSandbox:
         cmd = build_command(LOOK_UP_IN_SANDBOX, unit=unit,
                             slice_=self.slice, python_paths=[], limits=Limits(), network=True, mounts=[], env={},
                             resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip, nft=self.nft,
-                            nameserver=self._nameserver())
-        rc, out, err = await _run(*cmd)
+                            nameserver=self._nameserver(), runtime_max_s=RUNTIME_SLACK_S)
+        try:
+            rc, out, err = await _run(*cmd)
+        except BaseException:  # the end of systemd-run is not the end of its unit
+            await asyncio.shield(self._stop_units([f"{unit}.service"]))
+            raise
         if rc != 0:
             await self._stop_units([f"{unit}.service"])
         return rc, out, err

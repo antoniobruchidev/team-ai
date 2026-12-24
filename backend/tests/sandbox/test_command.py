@@ -479,6 +479,23 @@ async def test_a_failed_check_is_made_again_when_a_run_needs_the_network(monkeyp
     assert net.sb.network and len(net.runs) == 3
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_a_helper_command_that_is_given_up_does_not_go_on(tmp_path, cancel):
+    """Also when something it started, as a unit of systemd-run, still holds its output."""
+    pid = tmp_path / "pid"
+    helper = asyncio.ensure_future(systemd._run("sh", "-c", f"sleep 5 & echo $$ >{pid}; wait", timeout=60 if cancel else 1))
+    async with asyncio.timeout(3):
+        while not (pid.exists() and pid.read_text().strip()):
+            await asyncio.sleep(0.01)
+        if cancel:
+            helper.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await helper
+        else:
+            assert await helper == (-1, "", "sh timed out")
+    assert not Path(f"/proc/{pid.read_text().strip()}").exists()
+
+
 async def test_a_network_that_does_not_start_is_told_as_before(monkeypatch, tmp_path):
     net = _Network(monkeypatch, tmp_path, (1, "", "pasta: no\n"))
     assert not await net.check() and net.sb.network_reason == "network helper failed: pasta: no"

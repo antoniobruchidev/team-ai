@@ -11,6 +11,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Code with network access reaches IPv4 addresses and finds names again on a computer that has lost the route to its own network, as can happen when it is connected by cable and by Wi-Fi at once. What is closed to that code stays closed. If TeamAI found no network for such code when it started, it now looks again when a run needs it, at most once a minute, so a restart is no longer needed.
 - An App that has network access answers again on systems with a newer network helper (`passt`). Before, it could seem never to start on a computer in a home network.
 - A folder, an argument or an environment value of an App with `$NAME` or `${NAME}` in it reaches the App as you wrote it. Before, it could arrive changed.
+- When a check of the network is broken off, nothing of it goes on running.
 
 ### Security
 

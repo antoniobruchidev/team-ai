@@ -546,3 +546,31 @@ async def test_an_inbound_pair_reaches_another_port_inside(make_sandbox, network
     # before the app listens a dial is accepted, then closed or reset (sending into the closed connection)
     assert early or any("ConnectionReset" in e or "BrokenPipe" in e for e in errors), (early, errors)
     assert all(g == b"" for g in early), early
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_a_network_check_that_is_given_up_leaves_nothing_running(make_sandbox, monkeypatch, cancel):
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    monkeypatch.setattr(systemd, "LOOK_UP_IN_SANDBOX", ["sleep", "20"])
+    real, limits = systemd._run, []
+
+    async def run(*cmd, **kw):
+        if cmd[0] == "systemd-run":
+            limits.extend(w for w in cmd if w.startswith("RuntimeMaxSec="))
+            kw = {} if cancel else {"timeout": 2}
+        return await real(*cmd, **kw)
+
+    monkeypatch.setattr(systemd, "_run", run)
+    async with asyncio.timeout(12):
+        check = asyncio.ensure_future(sb._look_up(await sb.host_addresses()))
+        while "running" not in _units(sb):
+            await asyncio.sleep(0.05)
+        if cancel:
+            check.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await check
+        else:
+            assert (await check)[0] == -1
+    assert _units(sb) == "" and len(limits) == 1
