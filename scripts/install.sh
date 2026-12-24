@@ -18,6 +18,7 @@ SOURCE="https://github.com/antoniobruchidev/team-ai"
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2 dbus-user-session)
 NEEDED_GB=2
+TOOLS_GB=3 # Apple's command line tools
 
 # For a Mac, which has no Python that TeamAI could use: the self-contained one that uv uses too.
 PYTHON_VERSION="3.13.18"
@@ -26,6 +27,7 @@ PYTHON_SOURCE="https://github.com/astral-sh/python-build-standalone/releases/dow
 PYTHON_SUM_ARM="d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
 PYTHON_SUM_INTEL="f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0"
 OLDEST_MACOS=15
+TESTED_MACOS="15 26" # what CI installs on; a newer one is told and goes on
 AGENT=dev.antoniobruchi.teamai # TeamAI's name for launchd, as in backend/app/installer/mac.py
 
 say() { printf '%s\n' "$*"; }
@@ -201,6 +203,10 @@ If this Mac can have a newer macOS, install it in System Settings, under General
   launchctl print "gui/$(id -u)" >/dev/null 2>&1 ||
     die "TeamAI runs in the background of your desktop session, and you are not logged in at this Mac's screen.
 Log in there as $ACCOUNT and run this command in the Terminal app. Nothing was changed."
+  case " $TESTED_MACOS " in
+    *" ${version%%.*} "*) ;;
+    *) say "This Mac has macOS $version. TeamAI was tested on macOS ${TESTED_MACOS// / and }, so something may not work on this one yet." ;;
+  esac
 }
 
 check_computer() {
@@ -470,6 +476,7 @@ check_sudo() {
 It asks for the root password. Then restart the computer."
   fi
   say "Some steps need administrator rights. Checking that you have them; sudo may ask for your password."
+  if [ "$MAC" = yes ]; then say "It is the one you log in to this Mac with. Nothing shows while you type it: type it and press Enter."; fi
   # The first is enough for an account that needs no password: there `sudo -v` can still ask for one.
   sudo -n true 2>/dev/null 9<&- || status=$?
   stop_if_killed "$status"
@@ -607,19 +614,25 @@ get_git() {
     ask_yes "Open it?" || die_resumable "TeamAI cannot be installed without git."
     xcode-select --install >/dev/null 2>&1 9<&- || true # an error also when the window is open already
     printf "Now click Install in that window, and accept Apple's licence. If you do not see it, look behind the other windows.\n" >&4
-    printf 'The download is large: it can take from a few minutes to an hour, whatever the window says.\n' >&4
+    printf 'The tools need about %s GB of disk space. The download can take from a few minutes to an hour, whatever the\n' "$TOOLS_GB" >&4
+    printf 'window says. If you closed the window, press Enter here to open it again.\n' >&4
   fi
   printf 'The installer waits here and goes on by itself. Ctrl-C stops it.\n' >&4
   told=$SECONDS
   while ! find_git; do
     start=$SECONDS
     # Waits 5 seconds, or until Enter. When it ends sooner without one, the terminal is gone.
-    if ! IFS= read -r -t 5 _ <&3 && [ $((SECONDS - start)) -lt 3 ]; then
+    if IFS= read -r -t 5 _ <&3; then
+      if [ -z "$GIT_ERRORS" ]; then xcode-select --install >/dev/null 2>&1 9<&- || true; fi
+    elif [ $((SECONDS - start)) -lt 3 ]; then
       die_resumable "TeamAI cannot be installed without git."
     fi
     if [ $((SECONDS - told)) -ge 60 ]; then
-      printf "Still waiting for git. If the window said that it failed, press Ctrl-C and run this command again, or get\n" >&4
-      printf 'the "Command Line Tools for Xcode" from https://developer.apple.com/download/all/ and leave this open.\n' >&4
+      if [ -n "$GIT_ERRORS" ]; then printf 'Still waiting for git, which does not work yet.\n' >&4
+      else
+        printf "Still waiting for git. If the window is closed or said that it failed, press Enter to open it again. Or get\n" >&4
+        printf 'the "Command Line Tools for Xcode" from https://developer.apple.com/download/all/ and leave this open.\n' >&4
+      fi
       told=$SECONDS
     fi
   done
@@ -673,7 +686,8 @@ download() {
   say "Downloading TeamAI $VERSION."
   must "What is left of an earlier download, $next, could not be deleted." rm -rf -- "$next"
   if [ -n "${GIT:-}" ]; then PATH="$PATH:$GIT"; fi # a Mac without Apple's tools
-  GIT_TERMINAL_PROMPT=0 "${GIT:+$GIT/}git" -c advice.detachedHead=false -c init.defaultBranch=main \
+  # git finds its own helpers through PATH, where Apple's, which may not work, would come first.
+  PATH="${GIT:+$GIT:}$PATH" GIT_TERMINAL_PROMPT=0 "${GIT:+$GIT/}git" -c advice.detachedHead=false -c init.defaultBranch=main \
     -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
     die_resumable "TeamAI could not be downloaded. Check the internet connection."
 

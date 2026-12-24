@@ -37,7 +37,7 @@ echo "tcp4       0      0  127.0.0.1.7440         127.0.0.1.51000        ESTABLI
     "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/disk3s5 100 10 ${FREE:-90000000} 10% /"',
     "xcode-select": r"""case "$1" in
   -p) [ -e "$FAKE/tools" ] ;;
-  --install) (sleep 1; cat /dev/null >"$FAKE/tools") >/dev/null 2>&1 & ;;
+  --install) if [ -e "$FAKE/closes" ]; then rm "$FAKE/closes"; else (sleep 1; cat /dev/null >"$FAKE/tools") >/dev/null 2>&1 & fi ;;
 esac""",
 }
 WORLD = {
@@ -48,6 +48,7 @@ WORLD = {
 esac""",
     "git": r"""if [ "$1" = --version ]; then
   if [ ! -e "$FAKE/tools" ]; then echo "UNSTUBBED git without the tools opens a dialog" >>"$CALLS"; exit 97; fi
+  if [ -e "$FAKE/refuses" ]; then echo "You have not agreed to the Xcode license agreements."; exit 69; fi
   if [ -e "$FAKE/licence" ]; then rm "$FAKE/licence"; echo "You have not agreed to the Xcode license agreements."; exit 69; fi
   echo "git version 2.50.1"; exit 0
 fi
@@ -212,9 +213,15 @@ def test_an_older_macos_is_refused_before_any_change(mac, version):
     assert mac.files() == before and not any(call.startswith(("sudo", "curl")) for call in mac.calls)
 
 
-@pytest.mark.parametrize("version", ["15.0", "26.2", "27.0"])
-def test_newer_ones_are_not(mac, version):
+@pytest.mark.parametrize("version,told", [("15.0", 0), ("26.2", 0), ("27.0", 1)])
+def test_newer_ones_are_not_and_an_untested_one_is_told(mac, version, told):
     assert mac.run("y\n", MACOS=version).code == 0
+    assert mac.said.count(f"This Mac has macOS {version}. TeamAI was tested on macOS 15 and 26") == told
+
+
+def test_which_password_and_that_it_does_not_show_is_said_before_sudo_asks(mac):
+    mac.run("y\n")
+    assert mac.said.index("Nothing shows while you type it") < mac.said.index("Downloading Python")
 
 
 @pytest.mark.parametrize("sign,said", [("no-desktop", "not logged in at this Mac's screen"),
@@ -263,6 +270,14 @@ def test_without_apples_tools_it_opens_their_window_waits_and_goes_on(mac):
     assert "xcode-select --install" in mac.said and "waits here and goes on by itself" in mac.said and "git is here." in mac.said
 
 
+def test_apples_window_that_was_closed_is_opened_again_by_enter(mac):
+    (mac.fake / "tools").unlink()
+    (mac.fake / "closes").touch()
+    mac.run("y\n\n", end=False)
+    assert mac.code == 0 and "press Enter here to open it again" in mac.said, mac.said
+    assert mac.calls.count("xcode-select --install") == 2 and "GB of disk space" in mac.said
+
+
 def test_a_no_to_apples_tools_stops_with_how_to_go_on(mac):
     (mac.fake / "tools").unlink()
     mac.run("\n")
@@ -288,11 +303,16 @@ def test_a_licence_that_was_not_accepted_is_named(mac):
     assert mac.code == 0 and "have not agreed" in mac.said and "sudo xcodebuild -license" in mac.said
 
 
-def test_homebrews_git_is_enough(mac):
-    (mac.fake / "tools").unlink()
+@pytest.mark.parametrize("apples", ["missing", "refuses"])
+def test_homebrews_git_is_enough(mac, apples):
+    if apples == "missing":
+        (mac.fake / "tools").unlink()
+    else:
+        (mac.fake / "refuses").touch()
     folder = mac.root / "opt/homebrew/bin"
     folder.mkdir(parents=True)
-    mac.stub(folder / "git", WORLD["git"])
+    mac.stub(folder / "git", f'[ "${{PATH%%:*}}" = "{folder}" ] || {{ echo "UNSTUBBED: Apple\'s helpers first" >>"$CALLS"; exit 9; }}\n'
+             + WORLD["git"])
     mac.stub(folder / "git-upload-pack", "")
     mac.run("y\n")
     assert mac.code == 0 and "xcode-select --install" not in mac.said, mac.said
