@@ -341,9 +341,11 @@ else
   kill $PT 2>/dev/null; wait $PT 2>/dev/null
   person_m hid >$E/phid; op_m hid >$E/ohid
   note "keyboards below the window server: person: $(said $E/phid) operator: $(said $E/ohid)"
-  if ! grep -q '^hid: access=' $E/ohid; then no "INCONCLUSIVE: the Operator's program gave no answer about the keyboards"
-  elif grep -q 'access=0' $E/ohid; then no "the Operator is allowed to listen to the keyboards"
-  else ok "the Operator is not allowed to listen to the keyboards"; fi
+  # What counts is whether the keyboard opens: macOS can say "allowed" (access=0) and still refuse to open it.
+  if grep -q 'open=OK' $E/ohid; then no "the Operator opens the keyboards"
+  elif ! grep -q '^hid: access=.*open=error' $E/ohid; then no "INCONCLUSIVE: the Operator's program gave no answer about the keyboards"
+  elif grep -q 'open=OK keyboards=[1-9]' $E/phid; then ok "the Operator cannot open the keyboards, and the person can"
+  else note "CANNOT BE MEASURED HERE: the person opens no keyboard either"; fi
 
   echo "-- 3. microphone and camera"
   for MT in soun vide; do
