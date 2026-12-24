@@ -1597,7 +1597,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## scripts/macos/
 
-- `codex-checked.txt` — Codex versions whose own sandbox was shown on real Macs to keep a program from macOS's alerts, with the run that showed it. <!--hash:ceeb8f52-->
+- `codex-checked.txt` — Codex versions whose own sandbox was shown on real Macs to keep a program from macOS's alerts, with the run that showed it. <!--hash:9cdfadaa-->
 - `measure.swift` — Says in one word whether a program on a Mac reaches the clipboard, screen, windows, keys, microphone, camera or alerts; built and run only in CI. <!--hash:400f3954-->
 - `operator-attacks.sh` — What a program of the Operator would try against the person at a Mac: run as them, or reach their clipboard, screen and apps; run by test-operator.sh. <!--hash:ece480c2-->
 - `operator-findings.sh` — Prints what the hidden Operator user can do on a real Mac: where sign-ins are kept, the Codex sandbox and the sign-in pages. <!--hash:fa0bbd14-->
