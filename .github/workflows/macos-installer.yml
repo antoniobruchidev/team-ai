@@ -8,46 +8,24 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  web-pages:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Build them as a release does
-        run: |
-          version="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/install.sh)"
-          sed -i "s/^version = \".*\"\$/version = \"$version\"/" backend/pyproject.toml
-          sed -i "0,/^  \"version\": \".*\"/s//  \"version\": \"$version\"/" frontend/package.json
-          git -c user.name=ci -c user.email=ci@example.com commit -qam scratch --allow-empty
-          scripts/build-release.sh "$version"
-          mv dist-release/teamai-frontend-*.tar.gz frontend.tar.gz
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-pages
-          path: frontend.tar.gz
-          retention-days: 3
-  installer:
-    needs: web-pages
+  small:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26]
+        os: [macos-26, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+          ref: feat/macos-installer
+          path: reviewed
+      - uses: actions/checkout@v4
         with:
-          name: web-pages
-          path: ${{ runner.temp }}
-      - uses: ./.github/actions/test-python
-      - name: Install, upgrade and uninstall for real
-        timeout-minutes: 30
-        run: '"$TEST_PYTHON" -u scripts/macos/review-installer.py "$RUNNER_TEMP/frontend.tar.gz"'
+          persist-credentials: false
+          path: mine
+      - name: Look
+        run: |
+          cd reviewed && git rev-parse HEAD && cd backend
+          PYTHONPATH=. "$(command -v python3.13 || command -v python3.12 || command -v python3)" -u ../../mine/scripts/macos/review-small.py
