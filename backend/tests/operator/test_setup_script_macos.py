@@ -488,6 +488,18 @@ def test_nothing_is_taken_as_closed_from_a_bare_exit_status():
 ENV = block("close_owners_files() {", "\n}\n") + "\n}\n"
 
 
+def close_files(repo: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", "-c", f'set -eu; umask 022\nfail() {{ echo "$*" >&2; exit 9; }}\nas_owner() {{ "$@"; }}\n{ENV}\nclose_owners_files "$1"',
+                           "sh", str(repo)], capture_output=True, text=True)
+
+
+def test_no_env_file_is_made_where_a_dead_link_leads(tmp_path):
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / ".env").symlink_to(tmp_path / "elsewhere")
+    r = close_files(tmp_path)
+    assert r.returncode == 9 and "leads to nothing" in r.stderr and not (tmp_path / "elsewhere").exists()
+
+
 @pytest.mark.parametrize("before", [None, "KEY=1\n"])
 def test_the_env_file_is_there_and_closed(tmp_path, before):
     """One that is made later, by an editor, would be open to every user of the computer."""
@@ -495,8 +507,7 @@ def test_the_env_file_is_there_and_closed(tmp_path, before):
     if before is not None:
         (tmp_path / ".env").write_text(before)
         (tmp_path / ".env").chmod(0o644)
-    r = subprocess.run(["bash", "-c", f'set -eu; umask 022\nas_owner() {{ "$@"; }}\n{ENV}\nclose_owners_files "$1"', "sh", str(tmp_path)],
-                       capture_output=True, text=True)
+    r = close_files(tmp_path)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / ".env").read_text() == (before or "") and (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "data").stat().st_mode & 0o777 == 0o700
@@ -569,6 +580,32 @@ def test_what_counts_as_changeable(tmp_path, owner, writable, acl, answer):
                'as_operator() { echo "$WRITABLE"; }\n' + block("acl_opens() {", "\n}\n") + "\n}\n" + block("can_change() {", "\n}\n")
                + f"\n}}\nOP_USER=harness-operator OWNER_={owner} WRITABLE={writable} ACL='{acl}'\nif can_change /x; then exit 0; else exit 1; fi")
     assert r.returncode == answer, r.stderr
+
+
+@pytest.mark.parametrize("fails", ["stat", "ls"])
+def test_a_look_that_fails_is_not_taken_for_closed(tmp_path, fails):
+    r = helper(tmp_path, 'fail() { echo "$*" >&2; exit 9; }\nstat() { echo root; }\nls() { echo x; }\nas_operator() { echo no; }\n'
+               + f"{fails}() {{ return 1; }}\n" + block("acl_opens() {", "\n}\n") + "\n}\n" + block("can_change() {", "\n}\n")
+               + "\n}\nOP_USER=harness-operator\nif can_change /x; then exit 0; else exit 1; fi")
+    assert r.returncode == 9 and "/x" in r.stderr
+
+
+@pytest.mark.parametrize("find, code, found", [
+    ("return 1", 9, ""),                                                     # it could not look
+    ('case "$*" in *-acl*) return 1 ;; esac', 9, ""),
+    ('case "$*" in *-acl*) printf "/a\\n/b\\n" ;; esac', 0, "/b\n"),            # the one that its list opens
+    ('case "$*" in *-acl*) ;; *) printf "/a\\n/b\\n" ;; esac', 0, "/a\n"),
+    ("true", 0, "")])
+def test_what_is_open_below_a_folder(tmp_path, find, code, found):
+    r = helper(tmp_path, 'fail() { echo "$*" >&2; exit 9; }\nid() { echo "350 12"; }\nacl_opens() { [ "$1" = /b ]; }\n'
+               + f"find() {{ {find}; }}\n" + block("open_below() {", "\n}\n") + '\n}\nOP_USER=op\nopen="$(open_below /x)" || exit $?\n[ -z "$open" ] || echo "$open"')
+    assert (r.returncode, r.stdout) == (code, found), r.stderr
+
+
+def test_a_test_that_itself_fails_is_no_answer(tmp_path):
+    """The shell's `[` ends with 2 then, which is neither yes nor no."""
+    r = helper(tmp_path, 'fail() { echo "$*" >&2; exit 9; }\nas_operator() { "$@" 2>/dev/null; }\nif can as_operator -Q /x; then exit 0; else exit 1; fi')
+    assert r.returncode == 9, (r.returncode, r.stderr)
 
 
 def test_a_question_does_not_read_what_the_script_is_reading(tmp_path):

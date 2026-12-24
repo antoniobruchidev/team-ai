@@ -259,7 +259,7 @@ as_operator() { in_its_session /usr/bin/sandbox-exec -f "$PROFILE" "$@"; }
 # answer: sudo's own failures have it too, and the Operator can kill what runs as its user.
 can() {
   local answer=""
-  answer="$("$1" /bin/sh -c 'if [ "$1" "$2" ]; then echo yes; else echo no; fi' sh "$2" "$3" </dev/null)" || answer=""
+  answer="$("$1" /bin/sh -c '[ "$1" "$2" ]; case $? in 0) echo yes ;; 1) echo no ;; *) exit 1 ;; esac' sh "$2" "$3" </dev/null)" || answer=""
   case "$answer" in
     yes) return 0 ;;
     no) return 1 ;;
@@ -278,7 +278,9 @@ copy_for_operator() {
 
 # --- the folders around: root's, and nobody else can put a link in them or change them, also not by an ACL
 acl_opens() { # whether the access list of $1 lets anybody change it, in whatever way
-  ls -lde "$1" | grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null
+  local list
+  list="$(ls -lde "$1")" || fail "cannot read the access list of $1: run this again"
+  grep -E '^ *[0-9]+: .* allow .*(write|append|delete|add_|chown)' >/dev/null <<<"$list"
 }
 
 root_only() { # root_only FOLDER [OWNER]: OWNER is the uid that macOS itself gives FOLDER, when that is not root's
@@ -430,18 +432,24 @@ way_to() {
 # Whether the Operator can change PATH: write it, or do some of that by an access list (test -w means all of it),
 # or give itself the right to because it is the Operator's own.
 can_change() {
-  if [ "$(stat -f %Su "$1")" = "$OP_USER" ] || acl_opens "$1"; then return 0; fi
+  local owner
+  owner="$(stat -f %Su "$1")" || fail "cannot tell whose $1 is: run this again"
+  if [ "$owner" = "$OP_USER" ] || acl_opens "$1"; then return 0; fi
   can as_operator -w "$1"
 }
 
-# What the Operator can change in the folder $1, by owner, group or mode. An ACL is asked about one by one.
+# One thing that the Operator can change in the folder $1, by owner, group or mode. An ACL is asked about one by one.
+# A look that fails is no answer.
 open_below() {
-  local groups=() id path
-  for id in $(id -G "$OP_USER"); do groups+=(-o -group "$id" -perm -0020); done
-  find "$1" ! -type l \( -user "$OP_USER" -o -perm -0002 "${groups[@]}" \) -print 2>/dev/null | head -1
-  find "$1" ! -type l -acl -print 2>/dev/null | while IFS= read -r path; do
-    if acl_opens "$path"; then printf '%s\n' "$path"; fi
-  done | head -1
+  local groups=() ids id path found
+  ids="$(id -G "$OP_USER")" || fail "cannot tell which groups $OP_USER is in: run this again"
+  for id in $ids; do groups+=(-o -group "$id" -perm -0020); done
+  found="$(find "$1" ! -type l \( -user "$OP_USER" -o -perm -0002 "${groups[@]}" \) -print)" || fail "cannot look through $1: run this again"
+  if [ -n "$found" ]; then printf '%s\n' "${found%%$'\n'*}"; return 0; fi
+  found="$(find "$1" ! -type l -acl -print)" || fail "cannot look through $1: run this again"
+  while IFS= read -r path; do
+    if [ -n "$path" ] && acl_opens "$path"; then printf '%s\n' "$path"; return 0; fi
+  done <<<"$found"
 }
 
 # The Operator's tools run on it for the owner, and this script runs it too. So nothing of it may be changeable by
@@ -463,7 +471,7 @@ print("\n".join(os.path.realpath(p) for p in dict.fromkeys(paths) if os.path.isd
       if can_change "$path"; then fail "$OP_USER can change $path, which $PYTHON uses"; fi
     done <<<"$way"
     if [ -e "$part/os.py" ] || [ -e "$part/lib-dynload" ]; then # the standard library: all of it
-      open="$(open_below "$part")"
+      open="$(open_below "$part")" || exit 1 # it has said why
       if [ -n "$open" ]; then fail "$OP_USER can change $open, which $PYTHON uses"; fi
       continue
     fi
@@ -782,10 +790,14 @@ fi
 
 # 8. Close the workflows, the data and the .env, as the owner. Also to the group: on a Mac that is usually
 #    staff, which every person's account is in.
-#    The .env is made, empty, when it is not there: one that an editor makes later is open to every user.
+#    The .env is made, empty, when it is not there: one that an editor makes later is open to every user. It is not
+#    made through a link that leads to nothing: that would put a file in a place that nobody has looked at.
 as_owner() { (cd / && sudo -u "$OWNER" -H "$@"); }
 close_owners_files() {
-  as_owner /bin/sh -c 'umask 077; mkdir -p "$1/data" && { [ -e "$1/.env" ] || : >"$1/.env"; } && chmod go-rwx "$1/workflows" "$1/data" "$1/.env"' sh "$1"
+  if as_owner /bin/test -L "$1/.env" && ! as_owner /bin/test -e "$1/.env"; then
+    fail "$1/.env is a link that leads to nothing: remove it, or make the file that it leads to, and run this again"
+  fi
+  as_owner /bin/sh -c 'umask 077; set -C; mkdir -p "$1/data" && { [ -e "$1/.env" ] || : >"$1/.env"; } && chmod go-rwx "$1/workflows" "$1/data" "$1/.env"' sh "$1"
 }
 close_owners_files "$REPO"
 
@@ -793,6 +805,7 @@ close_owners_files "$REPO"
 can as_operator -r "$REPO/backend/app/operator/mcp_server.py" \
   || fail "$OP_USER cannot read $REPO/backend/app/operator/mcp_server.py: TeamAI must be in a folder that every user can open, such as /opt/teamai"
 closed() {
+  if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 is a link that leads to nothing: what is put there later would not be checked"; fi
   if [ ! -e "$1" ]; then echo "note: $1 does not exist yet (the backend creates it); not checked"; return 0; fi
   if can as_operator -r "$1" || can_change "$1"; then fail "$OP_USER can read or change $1"; fi
   if [ -d "$1" ] && can as_operator -x "$1"; then fail "$OP_USER can enter $1"; fi
