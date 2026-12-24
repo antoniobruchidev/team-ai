@@ -21,16 +21,18 @@ def found(what, value):
     print(f"FOUND {what}:\n" + "\n".join(f"      {line}" for line in str(value).splitlines()[-45:]), flush=True)
 
 
-RULE = "/private/etc/sudoers.d/zz-review"
+RULE = "/private/etc/sudoers.d/00-review"
 PASSWORD = Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=40)
 
 
 def with_a_password():
-    """The last rule that fits counts. The password is root's here, because GitHub's account keeps its own. Every
+    """The last rule that fits counts, so the Operator's must stay after this one, as on a real Mac. The password is root's here, because GitHub's account keeps its own. Every
     sudo asks again, as after five minutes on a real Mac."""
     print("password set:", run(f"sudo dscl . -passwd /Users/root {SECRET}").returncode)
     text = f"Defaults rootpw, timestamp_timeout=0\n{os.environ['USER']} ALL=(ALL) PASSWD: ALL"
-    out(f"printf '%s\\n' '{text}' >/tmp/rule; sudo install -m 440 -o root -g wheel /tmp/rule {RULE}; sudo -k")
+    out(f"printf '%s\\n' '{text}' >/tmp/rule; sudo install -m 440 -o root -g wheel /tmp/rule {RULE}; sudo mkdir -p /private/etc/review-away; "
+        "sudo /bin/sh -c 'for f in $(grep -l NOPASSWD /private/etc/sudoers.d/*); do mv $f /private/etc/review-away/; done'; sudo -k")
+    print("rules in the main file without a password:", run(f"echo {SECRET} | sudo -S grep -c '^[^#].*NOPASSWD' /private/etc/sudoers").stdout.strip())
     ready = t.check("sudo now needs a password", run("sudo -n true").returncode != 0)
     try:
         if not ready:
@@ -50,14 +52,15 @@ def with_a_password():
         t.check("the Operator is set up with a password", done.code == 0 and "Claude Code is signed in for the Operator" in done.text, done.text)
         found("the setup", done.text)
     finally:
-        out(f"echo {SECRET} | sudo -S rm -f {RULE}")
+        out(f"echo {SECRET} | sudo -S /bin/sh -c 'mv /private/etc/review-away/* /private/etc/sudoers.d/; rm -f {RULE}'")
     t.check("sudo without a password is back", run("sudo -k; sudo -n true").returncode == 0)
 
 
 def a_licence_and_homebrew():
     """Apple's git refuses, as after an update of Xcode, and Homebrew's works."""
     git = f"{t.TOOLS}/usr/bin/git"
-    out(f"sudo cp -p {git} {git}-real; printf '#!/bin/sh\\necho You have not agreed to the Xcode license agreements >&2; exit 69\\n' >/tmp/git; "
+    out("sudo mkdir -p /Applications/away; sudo mv /Applications/Xcode*.app /Applications/away/; "
+        f"sudo xcode-select --switch {t.TOOLS}; sudo cp -p {git} {git}-real; printf '#!/bin/sh\\necho You have not agreed to the Xcode license agreements >&2; exit 69\\n' >/tmp/git; "
         f"sudo install -m 755 /tmp/git {git}; sudo mkdir -p /opt/homebrew/bin; sudo ln -s {git}-real /opt/homebrew/bin/git; "
         f"sudo ln -s {t.TOOLS}/usr/bin/git-upload-pack /opt/homebrew/bin/")
     found("Apple's git", out("xcode-select -p; /usr/bin/git --version; echo exit $?; /opt/homebrew/bin/git --version"))
