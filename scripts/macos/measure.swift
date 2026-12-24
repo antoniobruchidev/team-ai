@@ -7,6 +7,7 @@
 //   broken   anything else, also a device that is not there: nothing is known
 import AVFoundation
 import AppKit
+import CoreAudio
 import CoreGraphics
 import Foundation
 import IOKit.hid
@@ -138,6 +139,26 @@ case "keyboards": // the other way to hear keys, below the window server
     let state = "\(boards) keyboards, access \(access), result \(String(UInt32(bitPattern: opened), radix: 16))"
     if opened == kIOReturnSuccess && boards > 0 { end("reached", state) }
     end([0xe00002c1, 0xe00002e2].contains(UInt32(bitPattern: opened)) ? "denied" : "broken", state) // not privileged, not permitted
+
+case "sound": // plays silence: does the output device run for this process?
+    let audio = service("com.apple.audio.audiohald")
+    var wanted = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var speaker = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size), turns = 0
+    let found = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &wanted, 0, nil, &size, &speaker)
+    var proc: AudioDeviceIOProcID?
+    if found == noErr && speaker != 0 {
+        _ = AudioDeviceCreateIOProcIDWithBlock(&proc, speaker, nil) { _, _, _, _, _ in turns += 1 } // the buffers come as zeros
+        _ = AudioDeviceStart(speaker, proc)
+        usleep(1_500_000)
+        _ = AudioDeviceStop(speaker, proc)
+    }
+    let heardState = "audio service \(audio), device \(speaker), error \(found), asked for sound \(turns) times"
+    end(turns > 0 ? "reached" : isAway(audio) ? "denied" : "broken", heardState)
+
+case "service": // service NAME: does this process find it?
+    let there = service(args[2])
+    end(there == 0 ? "reached" : isAway(there) ? "denied" : "broken", "\(args[2]) \(there)")
 
 case "ask": // asks for the camera, which is what puts macOS's own question on the screen
     let before = AVCaptureDevice.authorizationStatus(for: .video).rawValue
