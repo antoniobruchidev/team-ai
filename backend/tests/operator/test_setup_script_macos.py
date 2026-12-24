@@ -647,6 +647,16 @@ def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
     assert "sshd_config" in after
 
 
+def test_a_leftover_that_another_removes_meanwhile_is_no_error(tmp_path):
+    gone = tmp_path / ".teamai-gone.abcdef"
+    gone.mkdir(mode=0o700)
+    script = ('set -euo pipefail\nfail() { echo "$*" >&2; exit 9; }\nstat() { case "$3" in *gone*) echo 0 700 ;; *) echo 0 755 ;; esac; }\n'
+              f'chflags() {{ rmdir "{gone}"; echo "No such file" >&2; return 1; }}\n'
+              + block("remove_leftovers() {", "\n}\n") + f'\n}}\nremove_leftovers "{tmp_path}"\n')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0 and not gone.exists(), r.stderr
+
+
 def test_a_table_of_cron_goes_while_crontab_still_takes_it():
     """crontab -u refuses a user who is on the list, also to root: the table would stay, and run."""
     text = block("close_other_starts() {", "\n}\n")

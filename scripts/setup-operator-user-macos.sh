@@ -503,15 +503,21 @@ remove_folder() {
 # What an uninstall that was killed in remove_folder left in FOLDER: only a real folder of root's that nobody else can
 # enter, as mktemp made it, and only where nobody but root could have put something else in its place.
 remove_leftovers() { # remove_leftovers FOLDER...
-  local folder gone owner mode
+  local folder gone owner mode tries
   for folder in "$@"; do
     if [ -L "$folder" ] || [ ! -d "$folder" ]; then continue; fi
     read -r owner mode <<<"$(stat -f '%u %Lp' "$folder")"
     if [ "$owner" != 0 ] || [ $((8#$mode & 8#22)) -ne 0 ]; then continue; fi
     for gone in "$folder"/.teamai-gone.??????; do
       if [ -L "$gone" ] || [ ! -d "$gone" ] || [ "$(stat -f '%u %Lp' "$gone")" != "0 700" ]; then continue; fi
-      chflags -R nouchg,nouappnd "$gone"
-      rm -rf "$gone"
+      # What the killed one started may still be removing it: a file that goes meanwhile is no error.
+      for tries in 1 2 3 4 5; do
+        chflags -R nouchg,nouappnd "$gone" 2>/dev/null || true
+        rm -rf "$gone" 2>/dev/null || true
+        if [ ! -e "$gone" ]; then break; fi
+        if [ "$tries" -eq 5 ]; then fail "$gone, left by an uninstall that was cut off, cannot be removed: run this again"; fi
+        sleep 1
+      done
     done
   done
 }

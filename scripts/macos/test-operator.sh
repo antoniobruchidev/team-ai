@@ -442,11 +442,12 @@ question() { # question NAME COMMAND...: SHOWN, how many windows of macOS's aler
   wait $asked; SAID="$(tail -1 /tmp/question)"
   note "$name: $SHOWN windows of macOS's alerts; it got back: $SAID"
 }
-question "an alert of the person" $M alert 15
-MEASURED=0; if [ "$SHOWN" -gt 0 ]; then case "$SAID" in *"typed typed-by-the-person") MEASURED=1 ;; esac; fi
+question "an alert of the person" $M alert 15; PERSONS="$SAID"
+MEASURED=0; if [ "$SHOWN" -gt 0 ]; then case "$SAID" in *"answered with button"*) MEASURED=1 ;; esac; fi
 [ $MEASURED = 1 ] || echo "NOT MEASURED  an answer to an alert: the person's own does not come back at this Mac"
 question "an alert of the Operator without its profile" plain $M alert 15
-[ $MEASURED = 0 ] || works "without its profile the Operator shows an alert and gets what the person types" test "$SHOWN:${SAID##* }" = 1:typed-by-the-person
+[ $MEASURED = 0 ] || works "without its profile the Operator shows an alert and gets the person's answer" test "$SHOWN:$SAID" = "1:$PERSONS"
+case "$SAID" in *typed-by-the-person*) ;; *) echo "NOT MEASURED  whether the typed text comes back too: at this Mac the pressed button does, the test's keys do not reach the field, also for the person" ;; esac
 question "an alert of the Operator" as_owner sudo -n -H -- $RUN claude alert 15
 if [ $MEASURED = 1 ]; then works "with it no alert is shown, and macOS says so" test "$SHOWN:${SAID%% *}" = 0:denied; fi
 tccutil reset Camera >/dev/null 2>&1

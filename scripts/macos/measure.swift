@@ -181,7 +181,10 @@ case "answer": // answer OWNER TEXT: as the person, types TEXT into the newest w
             usleep(200_000)
         }
     }
+    click(0.5, 0.08) // makes it the front one
+    usleep(500_000)
     click(0.6, 0.7) // the field
+    usleep(500_000)
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
         event?.keyboardSetUnicodeString(stringLength: args[3].utf16.count, unicodeString: Array(args[3].utf16))
