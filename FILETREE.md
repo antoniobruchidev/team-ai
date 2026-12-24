@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:cbc29803-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:03680b12-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -162,6 +162,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:4d9bd291-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
+- `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
 - `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:267fdbe5-->
 - `webhooks.py` — Webhook signing function and the size, timestamp and log limits shared by webhook intake and posting. <!--hash:b7c3898b-->
 
@@ -209,7 +210,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `superop.py` — Routes for the super-operator: owner start, stop, watch, text and menu keys, its own agent API, and its channel messages. <!--hash:b9159bca-->
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
-- `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:23a2b24d-->
+- `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:e942a174-->
 - `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
 - `transcript.py` — The phone side of a conversation socket: first page, live entries, older pages and step details, with an optional access check; the Operator route <!--hash:3fd1b514-->
 - `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:7e24bbb1-->
@@ -328,7 +329,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `goal.py` — Goal node: defines the run's objective, success criteria and context for the nodes that read them. <!--hash:78ef83c0-->
 - `guard.py` — Guard node: stops the run when an owner-set rule trips, records the reason and wakes the Operator. <!--hash:92ab7871-->
 - `human_input.py` — Human input node: pauses the run and waits for a person to supply a text, JSON or boolean value. <!--hash:1bdb50cf-->
-- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:41ede229-->
+- `image_edit.py` — Image edit node: makes one approved paid still edit from a frame, guided by a text instruction. <!--hash:d8887cba-->
 - `llm_call.py` — LLM call node: calls a language model with a templated prompt, optionally with tools, and streams its reply. <!--hash:271d72c8-->
 - `loop.py` — Loop node: retries its input until an expression holds or the maximum iteration count is reached. <!--hash:5c5ee2a0-->
 - `operator.py` — Operator node: declares its wake ports, inputs, outputs and escalation timing for the workflow's Operator agent. <!--hash:9db9fe51-->
@@ -596,7 +597,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_shell_lock_api.py` — Tests the shell lock API: unlock, lock, lockout after wrong passwords, and gating remote actions. <!--hash:620b424f-->
 - `test_storage_api.py` — Tests the storage API for workflow files: upload, list, download, delete and revalidated downloads. <!--hash:b97bf572-->
 - `test_storage_races.py` — Swaps a folder in a Storage for a link while the Storage page and the image nodes use it: nothing outside may be touched. <!--hash:e23698bf-->
-- `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:265c21ff-->
+- `test_storage_files.py` — Tests pipes, playlists posing as videos and open files on the Storage page. <!--hash:07dbc6cd-->
 - `test_super_api.py` — Tests the super-operator API: its session, token reach, start and stop, and messages to workflow Operators. <!--hash:c44949c6-->
 - `test_super_dogs_boot.py` — Tests how the dogs-out reviews service is wired into the app at startup and shutdown. <!--hash:15fa9177-->
 - `test_super_remote.py` — Tests the super-operator from a paired device: the shell-unlock gate on start, dogs, text and menu keys, the app's output-only terminal, a browser typing while unlocked, and its conversation feed behind the unlock. <!--hash:88e4c3da-->
@@ -754,7 +755,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_expressions.py` — Tests the safe expression evaluator used by conditions and guards, and that unsafe expressions are refused. <!--hash:6ebacda1-->
 - `test_guard.py` — Tests the guard node's rules, which check values and stop the run with a message when one fails. <!--hash:eec26908-->
 - `test_hosts_only.py` — Tests hosts-only runs, which reach the internet only through the host proxy and have no network of their own. <!--hash:00829da2-->
-- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:7cefd4f6-->
+- `test_image_edit.py` — Tests the paid image edit node: its pricing, one submission per approval and mocked provider calls. <!--hash:289add82-->
 - `test_llm_call.py` — Tests the LLM call node: prompt building from the goal, provider streaming, usage recording and errors. <!--hash:20f77c0b-->
 - `test_llm_tools.py` — Tests tool use in the LLM call node, including tool specs sent to the provider and refused tool calls. <!--hash:3faa48f9-->
 - `test_local_runs.py` — Tests python runs that reach local services through relay sockets forwarded on loopback inside the sandbox. <!--hash:11ec0d09-->

@@ -442,10 +442,11 @@ class ImageEdit(NodeType):
         if size is not None and size == _png_size(data[:32]):
             return data  # already the frame's size: no decoding needed
         from PIL import Image, UnidentifiedImageError
+        from app.raster import open_image
         try:
-            with Image.open(io.BytesIO(raw)) as src:
+            with open_image(io.BytesIO(raw)) as src:
                 size = src.size
-            with Image.open(io.BytesIO(data)) as img:
+            with open_image(io.BytesIO(data)) as img:
                 img = img.convert("RGB")
                 scale = max(size[0] / img.width, size[1] / img.height)
                 w, h = max(size[0], round(img.width * scale)), max(size[1], round(img.height * scale))

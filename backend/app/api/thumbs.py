@@ -17,10 +17,15 @@ from typing import BinaryIO
 
 from PIL import Image, ImageDraw, ImageOps
 
+from app.raster import open_image
+
 SIDE = 320  # long side, in pixels
 QUALITY = 70
 FFMPEG_TIMEOUT = 20  # seconds
 MAX_PIXELS = 100_000_000  # PIL refuses to decode beyond twice this
+# What ffmpeg may take a video for, by its content: the formats of the video names (storage.KINDS), none that names other
+# files, such as a playlist.
+FFMPEG_FORMATS = "mov,matroska,avi,mpeg,mpegts,mpegvideo,m4v"
 FFMPEG_SLOTS = asyncio.Semaphore(2)
 ICON_BG = {"audio": (58, 70, 110), "video": (70, 58, 100), "text": (60, 80, 72)}
 ICON_DEFAULT_BG = (70, 70, 78)
@@ -62,7 +67,7 @@ def icon(kind: str, label: str) -> Image.Image:
 
 
 def _image_thumb(file: BinaryIO) -> Image.Image:
-    with Image.open(file) as src:
+    with open_image(file) as src:
         src.draft("RGB", (SIDE * 2, SIDE * 2))  # JPEG decodes at a fraction of the size
         return _shrink(src)
 
@@ -76,7 +81,7 @@ async def _video_frame(file: BinaryIO) -> Image.Image | None:
         # Seeking a second in skips a black first frame; a clip shorter than that gives nothing, so retry from 0.
         for seek in ("1", "0"):
             cmd = [exe, "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
-                   "-protocol_whitelist", "file", "-ss", seek, "-i", f"/dev/fd/{file.fileno()}", "-frames:v", "1",
+                   "-protocol_whitelist", "file", "-format_whitelist", FFMPEG_FORMATS, "-ss", seek, "-i", f"/dev/fd/{file.fileno()}", "-frames:v", "1",
                    "-vf", f"scale='min({SIDE},iw)':-2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
             os.lseek(file.fileno(), 0, os.SEEK_SET)  # on macOS /dev/fd shares the place in the file
             proc = await asyncio.create_subprocess_exec(
@@ -89,7 +94,7 @@ async def _video_frame(file: BinaryIO) -> Image.Image | None:
                 return None
             if out:
                 try:
-                    with Image.open(io.BytesIO(out)) as frame:
+                    with open_image(io.BytesIO(out)) as frame:
                         return _shrink(frame)
                 except Exception:  # noqa: BLE001 - a broken frame is as good as none
                     return None
