@@ -75,7 +75,7 @@ def _with_waiting(request: Request, wf: Workflow, issues):
             ValidationIssue(
                 level="warning", node_id=canvas_id(wf, path),
                 message=f"{written} leads to {real} through a link, so a save does not approve it. If {real} is the "
-                        "folder you mean, write that as the path; else look who put the link there",
+                        "folder you mean, write that as the path. If not, find out who put the link there",
             )
             for path in waiting for written, real in linked.get(path, {}).items()
         ),

@@ -179,10 +179,14 @@ def test_folder_storage_waits_for_approval(client, operator, tmp_path):
     got = client.get("/api/workflows/flow/storage/fo/files")
     assert got.status_code == 409 and got.json()["detail"] == "the folder is not approved yet"
     assert client.get("/api/workflows/flow/storage/fo/files/a.txt").status_code == 409
-    # the owner's own save approves it
+    # another access from the owner is no approval of the path: the Operator wrote it, and the owner may not have read it
     wf = client.get("/api/workflows/flow").json()["workflow"]
     wf["nodes"] = [n if n["id"] != "fo" else {**n, "config": {**n["config"], "access": "read-write"}} for n in wf["nodes"]]
     assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    assert client.get("/api/workflows/flow/storage/fo/files").status_code == 409
+    state = client.app.state  # the owner approves the Operator's proposal
+    client.portal.call(state.code_gate.approve, state.registry.get("storage").code_texts(
+        state.registry.parse_config("storage", _folder(folder, access="read-write")["config"])), "test")
     body = client.get("/api/workflows/flow/storage/fo/files").json()
     assert [f["name"] for f in body["files"]] == ["a.txt"]
     assert client.get("/api/workflows/flow/storage/fo/files/a.txt").content == b"hi"

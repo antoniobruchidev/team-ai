@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
-from app.nolinks import Folder, PathChanged, real_path
+from app.nolinks import Folder, PathChanged, as_written, real_path
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
@@ -187,7 +187,11 @@ class AppService(NodeType):
 
     @staticmethod
     def _texts(config, real: list[str]) -> list[str]:
-        return [json.dumps({**config.model_dump(mode="json"), "mounts": real}, sort_keys=True)]
+        # `linked`: as in the Storage node's text, a place that a link leads to is approved together with the link.
+        linked = [[w, r] for m, r in zip(config.mounts, real, strict=True)
+                  if Path(m).is_absolute() and (w := str(as_written(m))) != r]
+        return [json.dumps({**config.model_dump(mode="json"), "mounts": real, **({"linked": linked} if linked else {})},
+                           sort_keys=True)]
 
     def problems(self, config):
         from app.config import get_settings

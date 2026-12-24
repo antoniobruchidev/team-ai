@@ -28,7 +28,7 @@ from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSp
 from app.library.store import KindError
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
-from app.nolinks import one_lookup, real_path
+from app.nolinks import as_written, one_lookup, real_path
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
@@ -93,17 +93,24 @@ def folder_text(wf, node, registry) -> str:
     if node.type == "storage":
         cfg = registry.parse_config("storage", node.config)
         if cfg.kind == "folder":
-            found.append((str(real_path(cfg.path)), cfg.access))
+            real, written = real_path(cfg.path), as_written(cfg.path)
+            found.append((str(real), cfg.access))
+            if real != written:  # the approval holds for this link to that folder
+                return f"{_folder_lines(found)}. reached by a link at: {_shown(str(written))}"
     else:
         found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
     return _folder_lines(found)
+
+
+def _shown(path: str) -> str:
+    return middle_cut("".join(" " if c.isspace() else c for c in visible(path)), FOLDER_MAX)
 
 
 def _folder_lines(found: list[tuple[str, str]]) -> str:
     """`folder: <real path> (<access>)` for each (path, access), once each, joined by `. `."""
     lines: list[str] = []
     for path, access in found:
-        line = f"folder: {middle_cut(''.join(' ' if c.isspace() else c for c in visible(path)), FOLDER_MAX)} ({access})"
+        line = f"folder: {_shown(path)} ({access})"
         if line not in lines:
             lines.append(line)
     return ". ".join(lines)

@@ -243,3 +243,31 @@ def test_a_real_path_never_has_a_link_left_on_it(tmp_path, monkeypatch):
     monkeypatch.setattr(os.path, "realpath", lambda p: f"{p}x")  # never the same twice
     with pytest.raises(nolinks.PathChanged, match="keeps changing"):
         nolinks.real_path(top / "l")
+
+
+def test_as_written_resolves_only_links_that_no_run_can_make(tmp_path, monkeypatch):
+    from app import nolinks
+    top = tmp_path.resolve()
+    (top / "var/home/me").mkdir(parents=True)
+    (top / "home").symlink_to("var/home")
+    (top / "abs").symlink_to(top / "home")
+    (top / "up").symlink_to("var/../var/home")
+    (top / "loop").symlink_to("loop")
+    (top / "var/home/me/l").symlink_to(top / "var")
+    root = {"/", *map(str, top.parents), str(top), str(top / "var")}
+    monkeypatch.setattr(nolinks, "_only_root_writes", lambda f: f in root)
+    for given, found in {"home/me/x": "var/home/me/x", "abs/me": "var/home/me", "up": "var/home", "home/me/l/x": "var/home/me/l/x",
+                         "none/x": "none/x", "home/me/../me/": "var/home/me"}.items():
+        assert nolinks.as_written(f"{top}/{given}") == top / found, given
+    assert nolinks.as_written(f"/{top}/home") == top / "var/home"
+    assert nolinks.as_written(top / "loop/x").is_absolute()  # it ends
+    root.clear()
+    assert nolinks.as_written(top / "home/me") == top / "home/me"
+
+
+def test_who_may_write_in_a_folder(tmp_path, monkeypatch):
+    from app import nolinks
+    assert nolinks._only_root_writes("/") and nolinks._only_root_writes("/usr")
+    assert not any(map(nolinks._only_root_writes, ("/tmp", str(tmp_path), "/none")))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)  # a run is root too then
+    assert not nolinks._only_root_writes("/")

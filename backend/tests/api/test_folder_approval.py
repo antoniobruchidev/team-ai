@@ -254,6 +254,52 @@ def test_a_save_never_approves_a_folder_the_operator_chose(client, operator, pla
     assert waiting(client) == ["fo"]
 
 
+@pytest.mark.parametrize("cfg", [{"access": "read-write"}, {"cap_gb": 20}, {"access": "read-write", "cap_gb": 20}])
+def test_the_owner_edits_a_node_whose_path_the_operator_changed(client, operator, place, cfg):
+    chosen, other = place
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    wf = doc(client)
+    node(wf, "fo")["config"]["path"] = str(other)
+    put(operator, wf)
+    assert waiting(client) == ["fo", "py"]
+    wf = doc(client)
+    node(wf, "fo")["config"].update(cfg)
+    put(client, wf)
+    assert waiting(client) == ["fo", "py"] and approved_places(client, other) == []
+    assert client.get("/api/workflows/flow/storage/fo/files").status_code == 409
+
+
+@pytest.mark.parametrize("kind", ["folder", "managed"])
+@pytest.mark.parametrize("edit", ["code", "access", "node id and code"])
+def test_the_owner_edits_around_a_wire_of_the_operator(client, operator, place, kind, edit):
+    fo = storage(place[0]) if kind == "folder" else {"id": "fo", "type": "storage", "config": {}}
+    wf = save(client, "Flow", [fo, py()], [WIRES[1]])
+    wf["edges"] = WIRES
+    put(operator, wf)
+    assert waiting(client) == ["py"]
+    wf = doc(client)
+    if edit == "access":
+        node(wf, "fo")["config"]["access"] = "read-write"
+    else:
+        node(wf, "py")["config"]["code"] = CODE + "2"
+    if "id" in edit:
+        node(wf, "fo")["id"] = "fo2"
+        wf["edges"][0]["source"] = "fo2"
+    put(client, wf)
+    assert waiting(client) == ["py"]
+
+
+def test_the_owners_own_node_beside_a_waiting_one_does_not_wait(client, operator, place):
+    wf = save(client, "Flow", [storage(place[0]), py()], [WIRES[1]])
+    wf["edges"] = WIRES
+    put(operator, wf)
+    wf = doc(client)
+    wf["nodes"].append(py("result = 5", id="mine"))
+    wf["edges"].append(edge(3, "fo", "files", "mine", "media"))
+    put(client, wf)
+    assert waiting(client) == ["py"]
+
+
 def test_a_box_that_is_not_wired_yet_hides_nothing(client, operator):
     """What the Operator put behind an unwired input of a box is not approved when the owner wires it."""
     inner = {**py("result = 'hidden'", ports=()), "config": {"code": "result = 'hidden'", "inputs": ["x"]}}
@@ -292,6 +338,127 @@ def test_a_storage_under_another_id_does_not_approve_the_operators_wire(client, 
     wf["edges"][0]["source"] = "fo2"
     put(client, wf)
     assert waiting(client) == ["py"]
+
+
+# --- a link put there later, to a folder that is approved for another workflow ---
+
+def test_a_node_without_code_does_not_follow_a_link_to_a_folder_of_another_workflow(client, tmp_path):
+    work, photos = tmp_path.resolve() / "work", tmp_path.resolve() / "photos"
+    (work / "hosted").mkdir(parents=True)
+    photos.mkdir()
+    (photos / "holiday.jpg").write_text("mine")
+    save(client, "Albums", [storage(photos, access="read-write")], [])
+    save(client, "Flow", [
+        storage(work / "hosted", access="read-write"), py("result = {'hosted_name': 'holiday.jpg'}", ports=()),
+        {"id": "t", "type": "text", "config": {"text": "keep"}}, {"id": "un", "type": "unhost", "config": {}}],
+        [edge(1, "py", "result", "un", "result"), edge(2, "t", "text", "un", "action"),
+         edge(3, "fo", "files", "un", "hosted"), edge(4, "un", "removed", "goal", "result")])
+    assert waiting(client) == [] and finishes(client)
+    swap(work / "hosted", photos)
+    assert waiting(client) == ["fo"] and not finishes(client)
+    assert (photos / "holiday.jpg").read_text() == "mine"
+    wf = doc(client)
+    node(wf, "fo")["title"] = "moved"
+    put(client, wf)
+    assert waiting(client) == ["fo"]
+
+
+def test_the_storage_page_and_a_test_do_not_follow_such_a_link(client, operator, place):
+    from app.library.test_storage import resolve_storage
+    from app.library.tester import TestError
+    chosen, other = place
+    save(client, "Albums", [storage(other)], [])
+    save(client, "Flow", [storage(chosen)], [])
+    state = client.app.state
+    n, looked = 0, True
+    while looked:  # the link goes there at any look, for the page and for a test
+        n += 1
+        with pytest.MonkeyPatch.context() as m:
+            looks = flips(m, chosen, other, n)
+            r = operator.get("/api/workflows/flow/storage/fo/files")
+            assert "private.txt" not in r.text, n
+            try:
+                mounts, _ = resolve_storage(
+                    ports=["p"], named={"p": "fo"}, workflow=state.workflow_store.load("flow"), registry=state.registry,
+                    settings=state.settings, code_gate=state.code_gate, scratch_root=None, title="T")
+                assert str(mounts[0].host) == str(chosen), n
+            except TestError:
+                pass
+            looked = len(looks) >= n
+        if chosen.is_symlink():
+            swap(chosen, other)
+    assert n > 2
+
+
+def test_an_app_does_not_follow_such_a_link(client, place):
+    chosen, other = place
+    for name, path in (("Albums", other), ("Flow", chosen)):
+        save(client, name, [{"id": "app", "type": "app_service", "config": {"program": "/usr/bin/true", "mounts": [str(path)]}}], [])
+    assert waiting(client) == []
+    swap(chosen, other)
+    assert waiting(client) == ["app"]
+
+
+def test_a_link_of_the_system_is_no_link(client, place, monkeypatch):
+    """Such as /home -> /var/home: only root can have made it. The approval of the version before holds."""
+    from app import nolinks
+    chosen, other = place
+    top = chosen.parent.parent
+    (top / "home").symlink_to("other")
+    (other / "me").mkdir()
+    monkeypatch.setattr(nolinks, "_only_root_writes", lambda f: str(top).startswith(f.rstrip("/") + "/") or f == str(top))
+    save(client, "Flow", [storage(top / "home/me"), py()], WIRES)
+    assert waiting(client) == [] and finishes(client)
+    assert client.app.state.code_gate.is_approved(f"storage:folder\npath:{other}/me\naccess:read\ncap_gb:10")
+    (other / "me").rmdir()
+    (other / "me").symlink_to(chosen)  # below it a run may write: a link there is one
+    assert waiting(client) == ["fo", "py"]
+
+
+# --- the link is gone, and the update ---
+
+def test_what_the_owner_wrote_is_approved_when_the_link_is_gone(client, settings, operator, place):
+    chosen, other = place
+    swap(chosen, other)
+    save(client, "Flow", [storage(chosen), py()], WIRES)
+    put(operator, doc(client))  # a save of the Operator between
+    assert waiting(client) == ["fo", "py"]
+    swap(chosen, other)
+    assert waiting(client) == ["fo", "py"]  # not without a save
+    with TestClient(create_app(settings)) as c:  # nor by a new start, which forgets nothing either
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        assert waiting(c) == ["fo", "py"]
+        put(c, doc(c))
+        assert waiting(c) == [] and approved_places(c, other) == []
+
+
+@pytest.mark.parametrize("edit", [None, "changes the code", "changes the size", "changes the access"])
+def test_after_the_update_a_link_waits_until_the_owner_writes_the_real_path(client, settings, place, edit):
+    """Approvals as 0.3.2 left them, for a path with a link of the owner's or of a run: it cannot be told which."""
+    from app.engine.codegate import code_hash
+    chosen, other = place
+    texts = [f"effect:read\n{CODE}", f"storage:folder\npath:{other}\naccess:read\ncap_gb:10",
+             f"storage-wire\ncode:{code_hash('effect:read' + chr(10) + CODE)}\nport:media\nstorage:fo\nkind:folder\n"
+             f"path:{other}\naccess:read"]
+    wf = save(client, "Flow", [], [])
+    swap(chosen, other)
+    client.portal.call(client.app.state.code_gate.approve, texts, "owner")
+    wf["nodes"] += [storage(chosen), py()]
+    wf["edges"] = WIRES
+    client.app.state.workflow_store.save(client.app.state.workflow_store.load("flow").model_validate(wf))
+    for _ in range(2):  # a second start changes nothing
+        with TestClient(create_app(settings)) as c:
+            c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+            assert waiting(c) == ["fo"] and not finishes(c)
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        if edit:
+            put(c, _edits(doc(c))[edit])
+            assert "fo" in waiting(c)
+        wf = doc(c)
+        node(wf, "fo")["config"]["path"] = str(other)
+        put(c, wf)
+        assert waiting(c) == [] and finishes(c)
 
 
 # --- what an owner does every day ---

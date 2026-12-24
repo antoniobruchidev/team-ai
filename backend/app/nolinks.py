@@ -92,8 +92,38 @@ def _look_with(how: Callable[[Path | str], Path]) -> Iterator[None]:
 
 
 def as_written(path: Path | str) -> Path:
-    """`path` as it is written, with nothing looked up: links stay."""
-    return Path(os.path.normpath(path))
+    """`path` as it is written, links and all. Only the system's own links are resolved, such as /home -> /var/home or
+    macOS's /tmp: they lie where only root may write, in folders that only root may write in, so no run can have put
+    them there, before or after an update. real_path() gives the same exactly when no other link lies on the path."""
+    if not os.path.isabs(path):
+        return Path(os.path.normpath(path))
+    left = [p for p in os.path.normpath(path).split("/") if p][::-1]
+    at, links = "/", 0
+    while left and links < 40 and _only_root_writes(at):
+        name = left.pop()
+        try:
+            found = os.path.dirname(at) if name == ".." else os.path.join(at, name)
+            if not stat.S_ISLNK(os.lstat(found).st_mode):
+                at = found
+                continue
+            target = os.readlink(found)
+        except OSError:
+            left.append(name)
+            break
+        links += 1
+        left += [p for p in target.split("/") if p not in ("", ".")][::-1]
+        if target.startswith("/"):
+            at = "/"
+    return Path(at, *left[::-1])
+
+
+def _only_root_writes(folder: str) -> bool:
+    """Whether nobody but root may change what is in this folder. False when TeamAI itself runs as root."""
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    return os.geteuid() != 0 and info.st_uid == 0 and not info.st_mode & 0o022
 
 
 def nothing_looked_up():

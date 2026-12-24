@@ -10,7 +10,9 @@ proposal approves a seen text.
 
 A folder of the owner's disk is approved by its real path, and a run that may write around it can
 put a link in its place at any moment. So a save approves a folder only as the owner wrote it, never
-where a link leads now, and never one that the workflow named before without approval.
+where a link leads now, and never one that the workflow named before without approval. What the
+owner wrote while a link lay there is remembered as the owner's: a save approves it when the link is
+gone.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from app.store.runs import RunStore
 
 def code_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+_OWNERS = "\0written by the owner while a link lay there\0"  # before a text in the approvals: see CodeGate._owners
 
 
 class CodeGate:
@@ -64,10 +69,12 @@ class CodeGate:
 
     async def record_unapproved(self, wf: Workflow, registry: Registry) -> None:
         """Remember every text of this saved document that is not approved, its folders as they are written: where they
-        lead now may be another place later. Code in a box that is not wired yet counts too."""
+        lead now may be another place later. Code in a box that is not wired yet counts too. What the owner wrote does
+        not count (see _owners)."""
         with nothing_looked_up():
             rows = _rows(wf, registry, whole=True)
-        hashes = sorted({code_hash(t.text) for r in rows for t in r.texts if not self.is_approved(t.text)} - self._seen)
+        hashes = sorted({code_hash(t.text) for r in rows for t in r.texts
+                         if not self.is_approved(t.text) and not self._owners(t.text)} - self._seen)
         if hashes:
             await self._store.code_seen_add(hashes)
             self._seen.update(hashes)
@@ -96,39 +103,72 @@ class CodeGate:
         approved here, only by its proposal (`seen_too`: also those, for the examples that TeamAI ships).
 
         A text that names folders is approved only when each of them is where it is written, with no link on the way,
-        and is the owner's choice: not written in `stored` with this access, or approved there already. One lookup
-        serves both documents, and a node with a folder that cannot be looked up on either side gets nothing."""
+        and is the owner's choice (_chosen). One that only a link keeps from it is remembered as the owner's (_owners).
+        One lookup serves both documents, and a node with a folder that cannot be looked up on either side gets
+        nothing."""
         with one_lookup():
             new, old = (_rows(d, registry, whole=True) if d else [] for d in (wf, stored))
         with nothing_looked_up():
-            old_written = _rows(stored, registry, whole=True) if stored else []
-        had = {t.text for r in old_written for t in r.texts}  # what is approved below has no link in it either
+            new_written, old_written = (
+                {r.node: r for r in _rows(d, registry, whole=True)} if d else {} for d in (wf, stored))
+        had = {t.text for r in old_written.values() for t in r.texts}
         changing = {r.node for r in (*new, *old) if r.changing}
-        folders = self._folders(old_written, {r.node: r for r in old})
-        moved = {t.wire for r in old for t in r.texts if t.wire and not self.is_approved(t.text)}
-        moved -= {t.wire for r in old for t in r.texts if t.wire and self.is_approved(t.text)}
-        await self.approve(
-            [t.text for r in new if r.node not in changing for t in r.texts
-             if t.text not in had and (seen_too or not self.is_seen(t.text)) and t.wire not in moved
-             and all(f.real == f.written and _chosen(f, folders) for f in t.folders)],
-            via,
-        )
+        folders = self._folders(old, old_written)
+        waiting, paired = self._wires(old, old_written)
 
-    def _folders(self, written: list[_Row], looked_up: dict[str, _Row]) -> dict[str, dict[str, bool]]:
-        """The folders that a document's nodes name themselves: path as written -> access -> whether a node that names
-        it so is approved as it is now."""
-        found: dict[str, dict[str, bool]] = {}
-        for row in written:
-            for t in row.texts:
-                if t.wire:
+        def introduced(t: _Text, w: _Text) -> bool:
+            if w.text in had or not seen_too and (self.is_seen(t.text) or self.is_seen(w.text)):
+                return False
+            if t.wire is None:
+                return all(_chosen(f, folders) for f in t.folders)
+            return not any(t.wire.same(x) for x in waiting) or any(
+                t.wire.same(x) and t.wire.storage == x.storage for x in paired)
+
+        approved, owners = [], []
+        for row in new:
+            if row.node in changing:
+                continue
+            for t, w in zip(row.texts, new_written[row.node].texts, strict=True):
+                if not self._owners(w.text) and not introduced(t, w):
                     continue
-                now = looked_up.get(row.node)
-                approved = now is not None and not now.changing and all(
-                    self.is_approved(x.text) for x in now.texts if not x.wire)
-                for f in t.folders:
-                    by_access = found.setdefault(f.written, {})
-                    by_access[f.access] = by_access.get(f.access, False) or approved
+                if any(f.real != f.written for f in t.folders):
+                    owners.append(_OWNERS + w.text)
+                elif all(_chosen(f, folders) for f in t.folders):
+                    approved.append(t.text)
+        await self.approve(owners, "owner-link")
+        await self.approve(approved, via)
+
+    def _owners(self, written: str) -> bool:
+        """Whether the owner wrote this text, its folders as written, while a link lay on one of them. That approves
+        nothing. It is kept with the approvals, as a text that no node can have."""
+        return self.is_approved(_OWNERS + written)
+
+    def _folders(self, rows: list[_Row], written: dict[str, _Row]) -> dict[str, dict[str, bool]]:
+        """The folders that a document's nodes name themselves: path as written -> access -> whether a node that names
+        it so is approved as it is now, or is what the owner wrote."""
+        now = {r.node: r for r in rows if not r.changing}
+        found: dict[str, dict[str, bool]] = {}
+        for node, row in written.items():
+            own = [t for t in row.texts if t.wire is None]
+            fine = all(self._owners(t.text) for t in own) or node in now and all(
+                self.is_approved(t.text) for t in now[node].texts if t.wire is None)
+            for f in (f for t in own for f in t.folders):
+                by_access = found.setdefault(f.written, {})
+                by_access[f.access] = by_access.get(f.access, False) or fine
         return found
+
+    def _wires(self, rows: list[_Row], written: dict[str, _Row]) -> tuple[list[_Wire], list[_Wire]]:
+        """The Storage wires of a document that wait and are not what the owner wrote, and those that are approved."""
+        waiting, approved = [], []
+        for row in rows:
+            for t, w in zip(row.texts, written[row.node].texts if row.texts else (), strict=True):
+                if t.wire is None:
+                    continue
+                if self.is_approved(t.text):
+                    approved.append(t.wire)
+                elif not self._owners(w.text):
+                    waiting.append(t.wire)
+        return waiting, approved
 
     async def approve_builtin_defaults(self, registry: Registry) -> None:
         """The code text of every builtin's default config (Loop until "False", Condition "value")."""
@@ -159,10 +199,25 @@ class _Folder:
 
 
 @dataclass(frozen=True)
+class _Wire:
+    """A Storage wire. The ids are those inside a box: grouping changes what comes before them."""
+    node: str
+    code: str
+    port: str
+    storage: str
+    target: tuple  # the kind, and the folder as written: not the access
+
+    def same(self, other: _Wire) -> bool:
+        """Whether an edit of the code, the access or an id may have made one of the other: it is no new wire then."""
+        return (self.node == other.node or self.code == other.code) and (
+            self.port, self.target) == (other.port, other.target)
+
+
+@dataclass(frozen=True)
 class _Text:
     text: str
     folders: tuple[_Folder, ...] = ()  # the folders of the owner's disk that it names
-    wire: tuple | None = None  # of a Storage wire: all that it says but the Storage node's id, which a box changes
+    wire: _Wire | None = None  # of a Storage wire
 
 
 @dataclass(frozen=True)
@@ -173,8 +228,11 @@ class _Row:
 
 
 def _chosen(f: _Folder, stored: dict[str, dict[str, bool]]) -> bool:
-    """Whether a save may take this folder for the owner's choice. `stored`: CodeGate._folders of the document before."""
-    return stored.get(f.written, {}).get(f.access, True)
+    """Whether a save may take this folder for the owner's choice: its path is new, or it was fine before. Another access
+    for a path that was fine is the owner's choice too; for one that waits it is not, the Operator may have written it.
+    `stored`: CodeGate._folders of the document before."""
+    by_access = stored.get(f.written)
+    return by_access is None or by_access.get(f.access, any(by_access.values()))
 
 
 def _folder(path: str, access: str) -> _Folder:
@@ -182,6 +240,7 @@ def _folder(path: str, access: str) -> _Folder:
 
 
 def _row(wf: Workflow, node: Node, registry: Registry) -> _Row:
+    from app.engine.boxes import SEP
     from app.engine.wiring import storage_wiring, texts_for_node  # wiring imports this module
 
     wires = storage_wiring(wf, node.id, registry)
@@ -193,7 +252,8 @@ def _row(wf: Workflow, node: Node, registry: Registry) -> _Row:
     named = tuple(_folder(p, a) for p, a in node_type.folders(registry.parse_config(node.type, node.config))) if own else ()
     return _Row(node.id, tuple(_Text(t, named) for t in texts[:own]) + tuple(
         _Text(t, (_folder(w.written, w.access),) if w.kind == "folder" else (),
-              (texts[0] if own else node.type, w.port, w.kind, w.written, w.access, w.server, w.folder))
+              _Wire(node.id.split(SEP)[-1], texts[0] if own else node.type, w.port, w.storage_id.split(SEP)[-1],
+                    (w.kind, str(as_written(w.written)) if w.written else "", w.server, w.folder)))
         for t, w in zip(texts[own:], wires, strict=True)))
 
 

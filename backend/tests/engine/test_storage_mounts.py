@@ -172,22 +172,40 @@ async def test_a_folder_whose_path_keeps_changing_is_not_mounted(manager, settin
     assert (why == CODE_WAITS if kind == "folder" else "keeps changing" in why) and sb.calls == []
 
 
-async def test_a_folder_that_keeps_changing_after_the_gate_is_not_mounted(manager, tmp_path, sb, monkeypatch):
-    media = tmp_path.resolve() / "media"
+async def test_a_folder_that_changes_after_the_gate_is_not_mounted(manager, tmp_path, sb, monkeypatch):
+    """The gate passed; then the path leads elsewhere at one look and back at the next, or cannot be looked up. The other
+    folder is approved with the same code, for another workflow, so no missing approval stops the mount."""
+    media, other = tmp_path.resolve() / "media", tmp_path.resolve() / "other"
     media.mkdir()
-    wf = _wf({"kind": "folder", "path": str(media), "access": "read"})
+    other.mkdir()
+    cfg = {"kind": "folder", "path": str(media), "access": "read"}
+    wf = _wf(cfg)
+    await _approve(manager, _wf({**cfg, "path": str(other)}))
     await _approve(manager, wf)
-    approved = manager._code_approved
+    approved, real = manager._code_approved, os.path.realpath
+    for away in ({0, 1}, {2, 3}, set(range(99)), "fails"):  # real_path looks twice for each answer
+        looks = []
 
-    def then_it_changes(*args):
-        said = approved(*args)
-        if args[1] == "py":
-            _keeps_changing(monkeypatch, media)
-        return said
+        def realpath(path, *args, **kw):
+            if os.fspath(path) != str(media):
+                return real(path, *args, **kw)
+            looks.append(1)
+            if away == "fails":
+                raise OSError(errno.EINVAL, "Invalid argument", path)
+            return str(other) if len(looks) - 1 in away else str(media)
 
-    monkeypatch.setattr(manager, "_code_approved", then_it_changes)
-    [why] = await _failures(manager, wf)
-    assert "keeps changing" in why and sb.calls == []
+        with monkeypatch.context() as m:
+            def then_it_changes(*args):
+                said = approved(*args)
+                if args[1] == "py":
+                    m.setattr(os.path, "realpath", realpath)
+                return said
+
+            m.setattr(manager, "_code_approved", then_it_changes)
+            why = await _failures(manager, wf)
+        assert looks and all(x.host != other for call in sb.calls for x in call["mounts"]), away
+        assert why or away == {2, 3}, away
+        sb.calls.clear()
 
 
 def test_an_app_gets_no_folder_or_program_whose_path_keeps_changing(settings, tmp_path, monkeypatch):

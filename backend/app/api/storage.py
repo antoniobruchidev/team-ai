@@ -23,7 +23,7 @@ from app.engine.runner import MIN_FREE_BYTES
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
 from app.nodes.subprocess_runner import cap_text
-from app.nolinks import Folder, PathChanged, StoragePath, real_path
+from app.nolinks import Folder, PathChanged, StoragePath, one_lookup, real_path
 from app.sandbox.paths import managed_storage, refused_reason
 
 router = APIRouter()
@@ -87,10 +87,9 @@ def _readable(request: Request, wf, node, cfg, slug: str, node_id: str) -> Stora
     state = request.app.state
     # The real path is looked up once and is the one judged; a link put there later is not followed.
     try:
-        real = real_path(cfg.path)
-        if cfg.kind == "folder":
-            cfg = cfg.model_copy(update={"path": str(real)})
-        texts = state.registry.get("storage").code_texts(cfg)
+        with one_lookup():
+            real = real_path(cfg.path)
+            texts = state.registry.get("storage").code_texts(cfg)
     except PathChanged as exc:
         raise HTTPException(409, str(exc)) from None
     if not all(state.code_gate.is_approved(t) for t in texts):

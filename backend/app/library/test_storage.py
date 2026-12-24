@@ -20,7 +20,7 @@ from app.engine.runner import CODE_WAITS
 from app.engine.wiring import StorageWire, refuse_containers_storage, wire_mount
 from app.library.tester import TestError
 from app.nodes.base import NodeError, StorageMount
-from app.nolinks import real_path
+from app.nolinks import one_lookup, real_path
 
 SCRATCH_CAP_GB = 1
 SCRATCH_LIST_MAX = 50
@@ -60,8 +60,9 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         unapproved = f"{CODE_WAITS}: Storage node {sid} changed; propose it"
         try:
             cfg = registry.parse_config("storage", node.config)
-            path = str(real_path(cfg.path)) if cfg.kind == "folder" else ""  # looked up once: judged and mounted
-            texts = registry.get(node.type).code_texts(cfg.model_copy(update={"path": path}) if path else cfg)
+            with one_lookup():  # judged and mounted: the same folder
+                path = str(real_path(cfg.path)) if cfg.kind == "folder" else ""
+                texts = registry.get(node.type).code_texts(cfg)
         except Exception:  # noqa: BLE001 - fails closed, as the runner does
             raise TestError(unapproved) from None
         if code_gate is None or not all(code_gate.is_approved(t) for t in texts):
