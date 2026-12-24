@@ -4,9 +4,14 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+from app.nolinks import PathChanged, real_path
+
+if TYPE_CHECKING:
+    from app.nolinks import Folder
 
 INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")  # python, python3, python3.13; not python-dotenv
 
@@ -22,7 +27,11 @@ def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     if not found:
         return "environment has no interpreter"
     for p in found:
-        if os.path.realpath(p) != base:
+        try:
+            real = str(real_path(p))
+        except PathChanged:
+            real = ""
+        if real != base:
             return f"{p.name} in the environment is not the backend's interpreter"
     return None
 
@@ -77,6 +86,8 @@ class Mount:
     host: Path
     inside: str
     writable: bool = False
+    # The caller's open folder, when it has one: this very folder is mounted, whatever is at `host` by then.
+    folder: Folder | None = field(default=None, compare=False, repr=False)
 
 
 class SandboxUnavailable(Exception):

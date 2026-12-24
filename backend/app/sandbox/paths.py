@@ -1,13 +1,16 @@
 """Folders a Storage node may never point at, and where a managed one lives."""
 from __future__ import annotations
 
+import errno
 import os
 import pwd
+import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import REPO
+from app.nolinks import PathChanged, StoragePath, open_unlinked, real_path
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -15,8 +18,29 @@ if TYPE_CHECKING:
 SYSTEM_DIRS = ["/etc", "/usr", "/bin", "/boot", "/dev", "/proc", "/sys", "/var", "/root", "/run"]
 
 
+def open_mount(path: Path | str) -> int:
+    """A descriptor (O_PATH) of a real path to mount, a folder or a file, opened so that no link on the way is
+    followed, whenever it was put there. OSError when there is one (ELOOP), or nothing."""
+    try:
+        return open_unlinked(path, os.O_PATH | os.O_DIRECTORY)  # as a folder: this also mounts an automount
+    except NotADirectoryError:
+        fd = open_unlinked(path, os.O_PATH)  # a file, or a link itself
+    if stat.S_ISLNK(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.ELOOP, "there is a link on the way", str(path))
+    return fd
+
+
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
     return settings.data_dir / "storage" / slug / node_id
+
+
+def managed_storage(settings: Settings, slug: str, node_id: str) -> StoragePath | None:
+    """The managed folder of a Storage node, links of the owner resolved (it need not exist yet); None when it leads
+    outside data/storage. No run can write in the folders above it. PathChanged when it cannot be told."""
+    root = real_path(managed_dir(settings, slug, node_id))
+    base = real_path(settings.data_dir / "storage")
+    return StoragePath(root) if base in root.parents else None
 
 
 def _inside(p: Path, root: Path) -> bool:
@@ -39,7 +63,7 @@ def _run_or_served(settings: Settings) -> list[tuple[Path, str]]:
         exe = getattr(settings, field, None)
         if exe is not None:
             why = f"this folder holds a program the harness runs ({field})"
-            found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
+            found += [(_install_root(Path(exe)), why), (_install_root(real_path(exe)), why)]
     for field, folder in (("frontend_dist", settings.frontend_dist), ("models_yaml", Path(settings.models_yaml).parent),
                           ("workflows_dir", settings.workflows_dir)):
         if folder is not None:
@@ -57,8 +81,15 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     """Why this folder may not be given to a node, or None. Works on the real path."""
     if not Path(path).is_absolute():
         return "the path must be absolute"
-    p = Path(os.path.realpath(path))
-    real = lambda x: Path(os.path.realpath(x))  # noqa: E731
+    try:
+        return _refused(real_path(path), settings)
+    except PathChanged as exc:
+        return str(exc)
+
+
+def _refused(p: Path, settings: Settings) -> str | None:
+    """refused_reason() of the real path `p`."""
+    real = real_path
     home = real(Path.home())
     if _inside(home, p):  # the home folder itself, or a folder holding it (this covers "/")
         return "this folder is, or contains, the home folder"

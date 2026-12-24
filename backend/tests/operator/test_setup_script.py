@@ -552,7 +552,7 @@ def test_the_operators_home_is_closed_to_the_owner_unless_the_flag_is_given():
     # the Operator's Claude login stays closed either way
     assert 'chmod g-rwx "$OP_HOME/.claude/.credentials.json"' in text
     # the closed-home check still runs when the flag is absent
-    assert 'elif sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then' in text
+    assert 'must_say no "$OWNER" -x "$OP_HOME"' in _block('if [ "$OWNER_READS_HOME" -eq 1 ]; then\n  if !', "# 9.").split("else")[1]
 
 
 def test_the_flag_is_accepted_and_changes_no_sudo_rule():
@@ -687,9 +687,9 @@ def test_no_step_starts_the_operators_programs_in_the_persons_folder(tmp_path, m
     assert run.returncode == 0, run.stderr
     folders = (tmp_path / "calls.log.folders").read_text().splitlines()
     assert len(folders) == len(calls) and set(folders) == {"/"}
-    # The others are test, sudo's own text and what runs as the person.
+    # The others are sudo's own text and what runs as the person.
     left = [line for line in SCRIPT.read_text().splitlines() if 'sudo -u "$OP_USER"' in line and "as_operator()" not in line]
-    assert len(left) == 4 and all('sudo -u "$OP_USER" test -r "$' in line for line in left), left
+    assert left == []
 
 
 def test_a_program_is_found_by_its_name_in_the_folder_of_the_start(tmp_path):
@@ -773,14 +773,12 @@ def test_the_installer_does_the_last_steps_itself_so_they_are_not_shown(tmp_path
 
 
 def test_codex_login_stays_closed_when_the_home_is_open():
-    text = SCRIPT.read_text()
     step2 = _block("# 2.", "# 3. A copy")
     for login in ("$OP_HOME/.claude/.credentials.json", "$OP_HOME/.codex/auth.json"):
         assert f'chmod g-rwx "{login}"' in step2
     checks = _block("# 8.", "# 9.")
     assert 'for LOGIN in "$OP_HOME/.claude/.credentials.json" "$OP_HOME/.codex/auth.json"; do' in checks
-    assert 'if sudo -u "$OWNER" -g "$OP_USER" test -r "$LOGIN"; then' in checks
-    assert text.index('test -r "$LOGIN"') < text.index("# 9.")
+    assert 'must_say no "$OWNER" -r "$LOGIN"' in checks
 
 
 # --- step 4: the Python environment of the harness MCP server ---
@@ -868,3 +866,165 @@ def test_root_only_tries_the_environment_as_the_operator():
     for line in _block("# 4. ", "# 5. ").splitlines():
         if "mcp-venv" in line and not line.startswith("#"):
             assert "as_operator " in line, line
+
+
+# --- step 7: the settings file ---
+
+def run_env_step(repo: Path, tmp_path: Path, *, owner_can: bool = True) -> subprocess.CompletedProcess:
+    """The parts of steps 7 and 8 about .env, not as root. The stand-in for sudo runs what is for the owner as this
+    user. For the Operator it runs the script's own shell text, with a `test` that answers from the mode for others."""
+    shims, script = tmp_path / "shims", tmp_path / "env.sh"
+    shims.mkdir(exist_ok=True)
+    (shims / "sudo").write_text(f"""#!/bin/bash
+echo "$*" >>"$LOG"
+who=$2; shift 2
+case "$who" in
+  someone) {'exec "$@"' if owner_can else 'exit 1'} ;;
+  op) [ "$1 $2 $3 $5 $6" = "-H sh -c sh -r" ] || exit 9
+      sh -c 'test() {{ [ -e "$2" ] && [ $(( 0$(stat -Lc %a "$2") & 4 )) -ne 0 ]; }}; '"$4" sh "$6" "$7" ;;
+  *) exit 9 ;;
+esac
+""")
+    (shims / "sudo").chmod(0o755)
+    script.write_text("set -euo pipefail\numask 022\n" + HELPERS + _block("# 7b. ", "# 8. ") + _block("# 8b. ", "# 8c. "))
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
+        "PATH": f"{shims}:/usr/bin:/bin", "LOG": str(tmp_path / "sudo.log"), "REPO": str(repo), "OWNER": "someone", "OP_USER": "op"})
+
+
+@pytest.fixture
+def clone(tmp_path):
+    (tmp_path / "clone").mkdir()
+    return tmp_path / "clone"
+
+
+def test_a_missing_settings_file_is_made_empty_and_closed_by_the_owner(clone, tmp_path):
+    r = run_env_step(clone, tmp_path)
+    assert r.returncode == 0, r.stderr
+    env = clone / ".env"
+    assert env.read_text() == "" and env.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "sudo.log").read_text().startswith("-u someone sh -c ")  # not root: a link leads it nowhere new
+    example = clone / ".env.example"
+    example.write_text("A=1\n")
+    example.chmod(0o644)
+    subprocess.run(["cp", str(example), str(env)], check=True)  # as the README says, also after the setup
+    assert env.read_text() == "A=1\n" and env.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("mode, after", [(0o644, 0o640), (0o600, 0o600), (0o640, 0o640)])
+def test_a_settings_file_that_is_there_is_closed_and_kept(clone, tmp_path, mode, after):
+    (clone / ".env").write_text("KEY=1\n")
+    (clone / ".env").chmod(mode)
+    assert run_env_step(clone, tmp_path).returncode == 0
+    assert (clone / ".env").read_text() == "KEY=1\n" and (clone / ".env").stat().st_mode & 0o777 == after
+
+
+def test_a_settings_file_that_is_a_link_is_not_written_through(clone, tmp_path):
+    (tmp_path / "elsewhere").write_text("KEY=1\n")
+    (tmp_path / "elsewhere").chmod(0o644)
+    (clone / ".env").symlink_to(tmp_path / "elsewhere")
+    assert run_env_step(clone, tmp_path).returncode == 0
+    assert (clone / ".env").is_symlink() and (tmp_path / "elsewhere").read_text() == "KEY=1\n"
+    assert (tmp_path / "elsewhere").stat().st_mode & 0o007 == 0
+    (tmp_path / "elsewhere").unlink()
+    r = run_env_step(clone, tmp_path)
+    assert r.returncode != 0 and "leads to nothing" in r.stderr and not (tmp_path / "elsewhere").exists()
+
+
+def test_a_link_that_appears_while_the_settings_file_is_made_is_not_followed(clone, tmp_path):
+    """The shell of the owner makes the file only when there is nothing of that name, in one step."""
+    (tmp_path / "victim").write_text("keep")
+    make = re.search(r"sh -c '([^']*)'", _block("# 7b. ", "# 8. "))[1]
+    make = make.replace("set -C", f"ln -s {tmp_path / 'victim'} \"$1\"; set -C")  # just before it writes
+    r = subprocess.run(["sh", "-c", make, "sh", str(clone / ".env")], capture_output=True, text=True)
+    assert r.returncode != 0 and (tmp_path / "victim").read_text() == "keep"
+
+
+def test_the_setup_stops_when_the_settings_file_cannot_be_made_or_stays_open(clone, tmp_path):
+    r = run_env_step(clone, tmp_path, owner_can=False)
+    assert r.returncode != 0 and "cannot make" in r.stderr and not (clone / ".env").exists()
+    check = _block("# 8b. ", "# 8c. ")
+    assert 'must_say no "$OP_USER" -r "$REPO/.env"' in check and "[ -e" not in check  # always looked at
+
+
+# --- step 8: what the Operator and the owner can reach ---
+
+NO_ANSWER = {"sudo refuses": "exit 1", "killed": "kill -9 $$", "no shell or test there": "exit 127",
+             "nothing said": "exit 0", "something else said": "echo maybe", "no, then killed": "echo no; kill -9 $$",
+             "yes, then a failure": "echo yes; exit 1"}
+MCP, WORKFLOWS, ENV = "repo/backend/app/operator/mcp_server.py", "repo/workflows", "repo/.env"
+TOKEN, TICKETS = "owner/.config/harness/owner_token", "owner/.local/share/harness/tickets"
+LOGINS = ("op/.claude/.credentials.json", "op/.codex/auth.json")
+CHECKS = [("op", MCP, 0), ("op", WORKFLOWS, 0), ("op", ENV, 0), ("op", TOKEN, 0), ("op", TICKETS, 0),
+          ("someone", "op", 0), *(("someone", login, 1) for login in LOGINS)]
+
+
+def run_checks(tmp_path: Path, *, opened: int = 0, who: str = "", path: str = "", instead: str = "",
+               **env: str) -> subprocess.CompletedProcess:
+    """The whole of step 8, not as root. The stand-in for sudo gives the good answer for every path, by running the
+    script's own shell text on a file that can or cannot be read. For one user and path it does `instead`."""
+    for folder in ("repo/backend/app/operator", "repo/workflows", TICKETS, "op/repos", "shims", "owner/.config/harness"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    for file in (MCP, ENV, TOKEN):
+        (tmp_path / file).write_text("x")
+    script, sudo = tmp_path / "checks.sh", tmp_path / "shims/sudo"
+    sudo.write_text(f"""#!/bin/bash
+who=$2; path="${{!#}}"
+echo "$who $path $PWD" >>"{tmp_path}/asked"
+if [ "$who $path" = "{who} {tmp_path / path}" ]; then {instead or ':'}; fi
+case "$who $path" in
+  "op {tmp_path / MCP}"|"someone {tmp_path}/op/repos") exit_as=0 ;;
+  "someone {tmp_path}/op") exit_as={0 if opened else 1} ;;
+  *) exit_as=1 ;;
+esac
+while [ "$1" != sh ] && [ "$1" != test ]; do shift; done
+[ "$1" = sh ] || exit "$exit_as"
+exec sh -c "test() {{ return $exit_as; }}; $3" "${{@:4}}"
+""")
+    sudo.chmod(0o755)
+    script.write_text("set -euo pipefail\n" + HELPERS + _block("# 8. ", "# 9. ") + "\necho PASSED\n")
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, cwd=tmp_path, env={
+        "PATH": f"{tmp_path}/shims:/usr/bin:/bin", "REPO": str(tmp_path / "repo"), "OWNER": "someone", "OP_USER": "op",
+        "OWNER_HOME": str(tmp_path / "owner"), "OP_HOME": str(tmp_path / "op"), "REPOS": str(tmp_path / "op/repos"),
+        "OWNER_READS_HOME": str(opened), **env})
+
+
+@pytest.mark.parametrize("opened", [0, 1])
+def test_the_checks_pass_with_the_right_answers(tmp_path, opened):
+    r = run_checks(tmp_path, opened=opened)
+    assert r.returncode == 0 and "PASSED" in r.stdout and "note:" not in r.stdout, r.stderr
+    asked = (tmp_path / "asked").read_text().splitlines()
+    for who, path, only_opened in CHECKS:
+        if opened >= only_opened:
+            assert any(line.startswith(f"{who} {tmp_path / path} ") for line in asked), path
+    assert {line.split()[2] for line in asked if line.startswith("op ")} == {"/"}
+
+
+@pytest.mark.parametrize("how", NO_ANSWER)
+@pytest.mark.parametrize("who, path, opened", CHECKS)
+def test_a_check_that_gives_no_answer_stops_the_setup(tmp_path, who, path, opened, how):
+    r = run_checks(tmp_path, opened=opened, who=who, path=path, instead=f"{{ {NO_ANSWER[how]}; exit 0; }}")
+    assert r.returncode == 1 and "PASSED" not in r.stdout
+    assert "Could not find out" in r.stderr and str(tmp_path / path) in r.stderr
+
+
+@pytest.mark.parametrize("who, path, opened", CHECKS)
+def test_the_wrong_answer_stops_the_setup(tmp_path, who, path, opened):
+    wrong = "no" if path == MCP else "yes"
+    r = run_checks(tmp_path, opened=opened, who=who, path=path, instead=f"{{ echo {wrong}; exit 0; }}")
+    assert r.returncode == 1 and "PASSED" not in r.stdout
+    assert str(tmp_path / path) in r.stderr and "Could not find out" not in r.stderr
+
+
+def test_the_other_users_shell_answers_by_what_it_can_read(tmp_path):
+    """The real text with the real test. A test that fails itself says nothing."""
+    (tmp_path / "open").write_text("x")
+    text = re.search(r"sh -c '([^']*)'", _block("must_say() {", "\n}"))[1]
+    for how, path, said in (("-r", "open", "yes"), ("-r", "missing", "no"), ("-x", "open", "no"), ("-?", "open", "")):
+        r = subprocess.run(["sh", "-c", text, "sh", how, str(tmp_path / path)], capture_output=True, text=True)
+        assert r.stdout.strip() == said, (how, path)
+
+
+def test_a_tickets_folder_given_from_the_folder_of_the_start_is_the_one_that_is_checked(tmp_path):
+    (tmp_path / "mine").mkdir()
+    r = run_checks(tmp_path, who="op", path="mine", instead="{ echo yes; exit 0; }", HARNESS_TICKETS_DIR="mine")
+    assert r.returncode == 1 and f"op can read {tmp_path}/mine" in r.stderr

@@ -7,9 +7,10 @@ from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
 from app.engine.boxes import agent_steps, box_agents
-from app.engine.codegate import canvas_id
+from app.engine.codegate import canvas_id, linked_folders
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring
+from app.library.proposals import shown_path
 from app.serving import volumes as volumes_mod
 from app.store.workflows import RESERVED
 from app.superop.key import KEY
@@ -55,10 +56,19 @@ def _holds_container_data(state, wf: Workflow) -> list[ValidationIssue]:
     return out
 
 
+def _link_warning(written: str, real: str) -> str:
+    shown = shown_path(real)
+    said = f"{shown_path(written)} leads to {shown} through a link, so a save does not approve it. "
+    if shown != real:  # a run may have named it: what is shown would be another path
+        return said + "That is not the folder's exact name, which is very long or has hidden characters. Find out who put the link there"
+    return said + f"If {shown} is the folder you mean, write that as the path. If not, find out who put the link there"
+
+
 def _with_waiting(request: Request, wf: Workflow, issues):
     """The issues plus one warning per node whose code the owner has not approved yet."""
     state = request.app.state
     waiting = state.code_gate.unapproved_paths(wf, state.registry)
+    linked = linked_folders(wf, state.registry) if waiting else {}
     return wf, [
         *issues,
         *_holds_container_data(state, wf),
@@ -69,6 +79,13 @@ def _with_waiting(request: Request, wf: Workflow, issues):
                 + "code waits for the owner's approval: propose it",
             )
             for path in waiting
+        ),
+        *(
+            ValidationIssue(
+                level="warning", node_id=canvas_id(wf, path),
+                message=_link_warning(written, real),
+            )
+            for path in waiting for written, real in linked.get(path, {}).items()
         ),
     ]
 

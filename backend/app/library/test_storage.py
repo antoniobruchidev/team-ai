@@ -20,6 +20,7 @@ from app.engine.runner import CODE_WAITS
 from app.engine.wiring import StorageWire, refuse_containers_storage, wire_mount
 from app.library.tester import TestError
 from app.nodes.base import NodeError, StorageMount
+from app.nolinks import one_lookup, real_path
 
 SCRATCH_CAP_GB = 1
 SCRATCH_LIST_MAX = 50
@@ -59,16 +60,18 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         unapproved = f"{CODE_WAITS}: Storage node {sid} changed; propose it"
         try:
             cfg = registry.parse_config("storage", node.config)
-            texts = registry.get(node.type).code_texts(cfg)
+            with one_lookup():  # judged and mounted: the same folder
+                path = str(real_path(cfg.path)) if cfg.kind == "folder" else ""
+                texts = registry.get(node.type).code_texts(cfg)
         except Exception:  # noqa: BLE001 - fails closed, as the runner does
             raise TestError(unapproved) from None
         if code_gate is None or not all(code_gate.is_approved(t) for t in texts):
             raise TestError(unapproved)
-        path = os.path.realpath(cfg.path) if cfg.kind == "folder" else ""
         if cfg.kind == "server":
             _require_copy(port, cfg, settings)
         # Read-only whatever the Storage node allows: a test never writes into real storage.
-        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb, cfg.server, cfg.folder),
+        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb, cfg.server, cfg.folder,
+                                   written=cfg.path),
                        access="read")
         try:
             refuse_containers_storage(wire, volumes, workflow.slug)  # before an empty folder is made
@@ -131,35 +134,15 @@ async def ensure_server_folders(named: dict[str, str], workflow: Workflow, regis
             log.exception("server folder %s/%s could not be brought up to date", server, folder)
 
 
-def _files(root: Path) -> list[dict]:
-    """Every file under root (a symlink is an entry, never followed), by relative path."""
-    out: list[dict] = []
-    stack = [root]
-    while stack:
-        folder = stack.pop()
-        try:
-            entries = list(os.scandir(folder))
-        except OSError:
-            continue
-        for e in entries:
-            try:
-                if e.is_dir(follow_symlinks=False):
-                    stack.append(Path(e.path))
-                    continue
-                size = e.stat(follow_symlinks=False).st_size
-            except OSError:
-                continue
-            out.append({"name": Path(e.path).relative_to(root).as_posix(), "size": size})
-    return sorted(out, key=lambda f: f["name"])
-
-
 def scratch_listing(mounts: list[StorageMount]) -> dict[str, list[dict]]:
     """What the node wrote: per writable mount, its files, at most SCRATCH_LIST_MAX, then the rest counted."""
     listing: dict[str, list[dict]] = {}
     for m in mounts:
         if not m.writable:
             continue
-        files = _files(m.host)
+        with m.open() as folder:
+            files = sorted(({"name": rel, "size": st.st_size} for rel, st in folder.walk(others=True)),
+                           key=lambda f: f["name"])
         listing[m.port] = files[:SCRATCH_LIST_MAX] + (
             [{"more": len(files) - SCRATCH_LIST_MAX}] if len(files) > SCRATCH_LIST_MAX else [])
     return listing

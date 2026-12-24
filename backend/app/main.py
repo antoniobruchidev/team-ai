@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, transcript, tv, voice, waits, webhooks, workflows, ws
@@ -24,7 +24,7 @@ from app.deployer.remote.teamai_deploy import HELPER_VERSION
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
 from app.devices import DeviceStore, PairCodes
-from app.engine.codegate import CodeGate, node_texts
+from app.engine.codegate import CodeGate
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
@@ -50,6 +50,7 @@ from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
+from app.nolinks import PathChanged
 from app.operator.escalation import EscalationService
 from app.operator.handed import HandedFiles
 from app.operator.launcher import Launcher
@@ -206,7 +207,7 @@ async def lifespan(app: FastAPI):
         await gate.load(run_store)
         await gate.approve_builtin_defaults(app.state.registry)
         for wf in app.state.workflow_store.examples_all():  # tracked in the repo: the owner's, as a pull changed them
-            await gate.approve([t for _, texts in node_texts(wf, app.state.registry) for t in texts], "example")
+            await gate.approve_workflow(wf, app.state.registry, "example", seen_too=True)
         if await run_store.tg_state_get("code_gate_seeded") is None:
             # Code already on disk at the first start was the owner's: approve it once.
             for row in app.state.workflow_store.list():
@@ -603,6 +604,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv, waits, push):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(tv.tv_router, prefix="/api")  # no principal: a TV token is not one; tv_slug guards each route
+
+    @app.exception_handler(PathChanged)  # a folder of a run that keeps changing: refused, whatever asked for it
+    async def path_changed(_, exc: PathChanged) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)

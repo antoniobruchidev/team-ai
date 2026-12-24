@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
 
+from app.nolinks import Folder, StoragePath
 from app.engine.events import EventType
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
@@ -30,12 +32,35 @@ class StorageMount:
     """A wired Storage folder as the code that runs gets it."""
 
     port: str
-    host: Path  # the real path, never the configured one
+    host: StoragePath  # the real path, never the configured one; a Path given here becomes one
     inside: str  # f"/storage/{port}"
     writable: bool
     cap_bytes: int
     kind: str = "managed"  # managed: the total counts against the cap; folder: only the growth
     storage_id: str = ""  # the Storage node wired in
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "host", StoragePath(self.host))
+
+    def open(self) -> Folder:
+        """The folder, open: whoever opens it closes it, and does all its work there through it."""
+        try:
+            return self.host.open()
+        except OSError as exc:
+            raise NodeError(f"storage {self.port}: the folder cannot be opened ({exc.strerror})") from None
+
+
+@contextmanager
+def opened(mounts: Iterable[StorageMount]) -> Iterator[dict[str, Folder]]:
+    """The folder of each mount by its port, open for as long as the block runs."""
+    folders: dict[str, Folder] = {}
+    try:
+        for m in mounts:
+            folders[m.port] = m.open()
+        yield folders
+    finally:
+        for folder in folders.values():
+            folder.close()
 
 
 @dataclass(frozen=True)
@@ -142,6 +167,10 @@ class RunContext(Protocol):
         mount; raises NodeError when one may not be mounted."""
         ...
 
+    def approved(self, texts: list[str]) -> bool:
+        """Whether the owner approved every one of these code texts; False without a gate."""
+        ...
+
     def storage_wires(self, node_type: "NodeType", config: BaseModel) -> list[StorageWire]:
         """The Storage wires into this node's storage ports, after the same approval and wiring
         checks as storage_mounts, with nothing mounted; raises NodeError when one may not be used."""
@@ -188,6 +217,11 @@ class NodeType:
 
     def code_texts(self, config: BaseModel) -> list[str]:
         """Texts that run as code and so need the owner's approval first."""
+        return []
+
+    def folders(self, config: BaseModel) -> list[tuple[str, str]]:
+        """The folders of the owner's disk that the config names itself, each as (path as written, access). Their
+        real paths are in code_texts(), and a save approves them only as CodeGate.approve_workflow says."""
         return []
 
     def problems(self, config: BaseModel) -> list[str]:

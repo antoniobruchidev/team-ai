@@ -10,6 +10,7 @@ import respx
 
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.builtin.image_edit import IMAGES_API, ImageEdit
+from app.nolinks import Folder
 from app.providers.base import Usage
 from app.providers.catalog import ModelInfo
 from app.store.secrets import SecretStore
@@ -334,6 +335,17 @@ async def test_deepinfra_result_is_sized_to_the_source_frame(ctx, dirs, di):
         assert img.size == (1280, 720)
 
 
+def test_a_source_that_is_no_usual_picture_is_refused_when_the_result_is_sized(dirs, monkeypatch):
+    pytest.importorskip("PIL")
+    from PIL import EpsImagePlugin
+    started = []
+    monkeypatch.setattr(EpsImagePlugin, "Ghostscript", lambda *a, **kw: started.append(a))
+    (dirs["frames"] / "a.jpg").write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 64 64\n%%EndComments\nshowpage\n%%EOF\n")
+    with Folder(dirs["frames"]) as frames, pytest.raises(NodeError, match="could not be sized"):
+        ImageEdit._fit(real_png((10, 10)), frames, "a.jpg")
+    assert not started
+
+
 async def test_deepinfra_redo_gets_a_new_name(ctx, dirs, di):
     n, c = ImageEdit(), di_cfg()
     paths = []
@@ -361,7 +373,7 @@ async def test_refs_are_rejected_before_any_paid_call(ctx, di, make_cfg):
 
 
 async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatch):
-    def boom(data, source):
+    def boom(data, *_):
         raise ImportError("No module named 'PIL'")
     monkeypatch.setattr(ImageEdit, "_fit", staticmethod(boom))
     n, c = ImageEdit(), di_cfg()

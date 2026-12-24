@@ -1,4 +1,5 @@
 import os
+import shutil
 
 import pytest
 from runs_helpers import edge, save
@@ -178,10 +179,14 @@ def test_folder_storage_waits_for_approval(client, operator, tmp_path):
     got = client.get("/api/workflows/flow/storage/fo/files")
     assert got.status_code == 409 and got.json()["detail"] == "the folder is not approved yet"
     assert client.get("/api/workflows/flow/storage/fo/files/a.txt").status_code == 409
-    # the owner's own save approves it
+    # another access from the owner is no approval of the path: the Operator wrote it, and the owner may not have read it
     wf = client.get("/api/workflows/flow").json()["workflow"]
     wf["nodes"] = [n if n["id"] != "fo" else {**n, "config": {**n["config"], "access": "read-write"}} for n in wf["nodes"]]
     assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    assert client.get("/api/workflows/flow/storage/fo/files").status_code == 409
+    state = client.app.state  # the owner approves the Operator's proposal
+    client.portal.call(state.code_gate.approve, state.registry.get("storage").code_texts(
+        state.registry.parse_config("storage", _folder(folder, access="read-write")["config"])), "test")
     body = client.get("/api/workflows/flow/storage/fo/files").json()
     assert [f["name"] for f in body["files"]] == ["a.txt"]
     assert client.get("/api/workflows/flow/storage/fo/files/a.txt").content == b"hi"
@@ -317,7 +322,7 @@ def test_oversized_content_length_is_refused_up_front(client, monkeypatch):
 def test_disk_is_rechecked_while_streaming(client, monkeypatch):
     _make(client)
     monkeypatch.setattr(storage_api, "DISK_CHECK", 100)
-    real = storage_api.shutil.disk_usage
+    real = shutil.disk_usage
     calls = []
 
     def fake(path):
@@ -326,7 +331,7 @@ def test_disk_is_rechecked_while_streaming(client, monkeypatch):
         free = u.free if len(calls) == 1 else 0
         return type("U", (), {"total": u.total, "used": u.used, "free": free})()
 
-    monkeypatch.setattr(storage_api.shutil, "disk_usage", fake)
+    monkeypatch.setattr(shutil, "disk_usage", fake)
     r = _up(client, "a.bin", b"x" * 5000)
     assert r.status_code == 507
     assert list(_managed(client).iterdir()) == []
@@ -334,7 +339,7 @@ def test_disk_is_rechecked_while_streaming(client, monkeypatch):
 
 def test_known_length_must_leave_the_floor_free(client, monkeypatch):
     _make(client)
-    free = storage_api.shutil.disk_usage(client.app.state.settings.data_dir).free
+    free = shutil.disk_usage(client.app.state.settings.data_dir).free
     monkeypatch.setattr(storage_api, "MIN_FREE_BYTES", free - 1_000_000)
     assert _up(client, "a.bin", b"x" * 3_000_000).status_code == 507
 

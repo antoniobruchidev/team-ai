@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.nodes.base import NodeType, Port
+from app.nolinks import as_written, path_problem, real_path
 
 
 class StorageConfig(BaseModel):
@@ -40,8 +40,14 @@ class Storage(NodeType):
             return [f"storage:managed\ncap_gb:{config.cap_gb:g}"]
         if config.kind == "server":
             return [f"storage:server\nserver:{config.server}\nfolder:{config.folder}\ncap_gb:{config.cap_gb:g}"]
-        real = os.path.realpath(config.path)
-        return [f"storage:folder\npath:{real}\naccess:{config.access}\ncap_gb:{config.cap_gb:g}"]
+        real, written = real_path(config.path), as_written(config.path)
+        text = f"storage:folder\npath:{real}\naccess:{config.access}\ncap_gb:{config.cap_gb:g}"
+        # A link that a run may have put there: the approval of the place it leads to, given for another node, is not
+        # one for this node. Every use of a wired folder needs this text approved, also by a node without code.
+        return [text if real == written else f"{text}\nwritten:{written}"]
+
+    def folders(self, config):
+        return [(config.path, config.access)] if config.kind == "folder" else []
 
     def problems(self, config):
         if config.kind == "server":
@@ -53,7 +59,7 @@ class Storage(NodeType):
         from app.config import get_settings
         from app.sandbox.paths import refused_reason
 
-        why = refused_reason(Path(config.path), get_settings())
+        why = path_problem(config.path) or refused_reason(Path(config.path), get_settings())
         return [f"storage: {why}"] if why else []
 
     async def run(self, ctx, inputs, config):

@@ -20,8 +20,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
-from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, cap_text, tree_size
+from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
+from app.nolinks import Folder, PathChanged, as_written, real_path
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
@@ -33,14 +34,17 @@ SYSTEM_PROGRAM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
 
 
 def _real(path: str) -> Path:
-    return Path(os.path.realpath(path))
+    return real_path(path)
 
 
 def mount_problem(path: str, settings) -> str | None:
     """Why a host folder may not be mounted into an app, or None. Checks its real path."""
     if not Path(path).is_absolute():
         return f"mount {path}: the path must be absolute"
-    real = _real(path)
+    try:
+        real = _real(path)
+    except PathChanged as exc:
+        return f"mount {exc}"
     why = next((f"it would hide the sandbox's own {d}" for d in SHADOWED if _inside(_real(d), real)), None)
     if why is None:
         why = refused_reason(real, settings)
@@ -54,7 +58,10 @@ def program_problem(program: str, settings) -> str | None:
     the backend's own interpreter or in a system folder every sandbox shows read-only."""
     if not Path(program).is_absolute():
         return "program must be an absolute path"
-    real = _real(program)
+    try:
+        real = _real(program)
+    except PathChanged as exc:
+        return f"program {exc}"
     if real == _real(sys.executable) or any(_inside(real.parent, _real(d)) for d in SYSTEM_PROGRAM_DIRS):
         return None
     why = refused_reason(real.parent, settings)
@@ -100,9 +107,11 @@ class SandboxedApp:
 
     Both pipes are read from the start (see Output); stdout's event lines go to `lines()`."""
 
-    def __init__(self, spawned, address: str, watched: list[tuple[StorageMount, int]] = ()):
+    def __init__(self, spawned, address: str, watched: list[tuple[StorageMount, int]] = (),
+                 folders: dict[str, Folder] | None = None):
         self.spawned = spawned
         self.addresses = {"address": address}
+        self.folders = folders or {}  # of the watched mounts, open: closed by stop()
         self.failure: str | None = None  # why the app was ended from here (read by the manager)
         self._stop_scans = threading.Event()  # a scan running in its thread ends at its next folder
         self._caps = asyncio.create_task(self._watch_caps(list(watched))) if watched else None
@@ -114,8 +123,8 @@ class SandboxedApp:
         await asyncio.sleep(STORAGE_FIRST_CHECK_S)
         while self.spawned.proc.returncode is None:
             for sm, base in watched:
-                if await asyncio.to_thread(tree_size, sm.host, self._stop_scans) - base > sm.cap_bytes:
-                    self.failure = f"storage full (limit {cap_text(sm.cap_bytes)})"
+                if full := await folder_growth(self.folders[sm.port], sm, base, self._stop_scans):
+                    self.failure = full
                     await self.spawned.kill()
                     return
             await asyncio.sleep(STORAGE_CHECK_S)
@@ -134,6 +143,8 @@ class SandboxedApp:
         if self._caps is not None and self._caps is not asyncio.current_task():
             self._caps.cancel()
             await asyncio.gather(self._caps, return_exceptions=True)
+        for folder in self.folders.values():
+            folder.close()
         await self.spawned.kill()
         await self.output.drain(5)
 
@@ -169,9 +180,18 @@ class AppService(NodeType):
 
     def code_texts(self, config):
         # The real paths: a folder swapped for a link after approval needs approving again.
-        fields = config.model_dump(mode="json")
-        fields["mounts"] = [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts]
-        return [json.dumps(fields, sort_keys=True)]
+        return self._texts(config, [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts])
+
+    def folders(self, config):
+        return [(m, "read") for m in config.mounts]
+
+    @staticmethod
+    def _texts(config, real: list[str]) -> list[str]:
+        # `linked`: as in the Storage node's text, a place that a link leads to is approved together with the link.
+        linked = [[w, r] for m, r in zip(config.mounts, real, strict=True)
+                  if Path(m).is_absolute() and (w := str(as_written(m))) != r]
+        return [json.dumps({**config.model_dump(mode="json"), "mounts": real, **({"linked": linked} if linked else {})},
+                           sort_keys=True)]
 
     def problems(self, config):
         from app.config import get_settings
@@ -197,27 +217,43 @@ class AppService(NodeType):
         storage = ctx.storage_mounts(self, config) if config.storage else []
         from app.config import get_settings
 
-        real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
+        try:
+            real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
+        except PathChanged as exc:
+            raise NodeError(f"mount {exc}") from None
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
-        mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host, s.inside, s.writable) for s in storage]
-        # A folder counts only what the app adds to it; a managed one counts everything in it.
-        watched = []
-        for sm in storage:
-            if sm.writable:
-                watched.append((sm, await asyncio.to_thread(tree_size, sm.host) if sm.kind == "folder" else 0))
+        if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
+            raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
+        bases: dict[tuple, int] = {}  # each folder's size when the app first got it: a restart does not begin anew
         loopback = free_port()
 
         async def launch() -> SandboxedApp:
             """The app spawned and listening on `loopback`; a restart launches it again the same way."""
+            folders: dict[str, Folder] = {}
             try:
+                watched = []
+                for sm in storage:  # opened again at each launch: the owner may have made the folder anew
+                    if sm.writable:
+                        folder = folders[sm.port] = sm.open()
+                        at = os.fstat(folder.fd)
+                        key = (sm.port, at.st_dev, at.st_ino)
+                        if key not in bases:
+                            bases[key] = await start_size(folder, sm)
+                        watched.append((sm, bases[key]))
+                mounts = [Mount(Path(m), m) for m in real] + [
+                    Mount(s.host.for_mount(), s.inside, s.writable, folders.get(s.port)) for s in storage]
                 spawned = await get_sandbox().spawn(
                     [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
                     network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),
                     inbound_ports=[(loopback, config.port)])
-            except SandboxUnavailable as e:
-                raise NodeError(f"sandbox unavailable: {e}") from None
-            app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched)
+            except BaseException as e:
+                for folder in folders.values():
+                    folder.close()
+                if isinstance(e, SandboxUnavailable):
+                    raise NodeError(f"sandbox unavailable: {e}") from None
+                raise
+            app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched, folders)
             try:
                 await self._wait_listening(app, loopback, config)
             except BaseException:

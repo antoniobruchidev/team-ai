@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
-import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,7 +13,8 @@ from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.registry import Registry
-from app.sandbox.paths import managed_dir, refused_reason
+from app.nolinks import PathChanged, path_problem, real_path
+from app.sandbox.paths import managed_dir, managed_storage, refused_reason
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -32,6 +32,7 @@ class StorageWire:
     cap_gb: float
     server: str = ""  # kind "server": the deploy server and its folder; path stays ""
     folder: str = ""
+    written: str = field(default="", compare=False)  # a folder's path as the Storage node names it
 
 
 def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
@@ -43,7 +44,8 @@ def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
 
 
 def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[StorageWire]:
-    """The Storage nodes wired into `node_id`'s storage ports, by port then storage id."""
+    """The Storage nodes wired into `node_id`'s storage ports, by port then storage id.
+    PathChanged when it cannot be told where a chosen folder is."""
     node = next((n for n in wf.nodes if n.id == node_id), None)
     if node is None:
         return []
@@ -70,7 +72,8 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
             wires.append(StorageWire(e.target_port, src.id, "server", "", "read", cfg.cap_gb, cfg.server, cfg.folder))
         else:
             wires.append(StorageWire(
-                e.target_port, src.id, "folder", os.path.realpath(cfg.path), cfg.access, cfg.cap_gb))
+                e.target_port, src.id, "folder", str(real_path(cfg.path)), cfg.access, cfg.cap_gb,
+                written=cfg.path))
     return sorted(wires, key=lambda w: (w.port, w.storage_id))
 
 
@@ -81,27 +84,34 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
     if w.kind == "server":
         return _server_mount(w, settings)
     if w.kind == "managed":
-        host = managed_dir(settings, slug, w.storage_id)
         try:
-            host.mkdir(parents=True, exist_ok=True)
+            managed_dir(settings, slug, w.storage_id).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise NodeError(f"storage {w.port}: the managed folder cannot be made: {exc}") from None
-        host = Path(os.path.realpath(host))
-        root = Path(os.path.realpath(settings.data_dir / "storage"))
-        if root not in host.parents or not host.is_dir():
+        try:
+            host = managed_storage(settings, slug, w.storage_id)
+        except PathChanged as exc:
+            raise NodeError(f"storage {w.port}: {exc}") from None
+        if host is None:
             raise NodeError(f"storage {w.port}: the managed folder leads outside the storage folder")
     else:
         host = Path(w.path)  # already the real path, and the one the owner approved
-        why = refused_reason(host, settings)
+        why = path_problem(w.written, w.path) or refused_reason(host, settings)
         if why:
             raise NodeError(f"storage {w.port}: {why}")
-        if not host.is_dir():
-            raise NodeError(f"storage {w.port}: the folder does not exist")
     writable = w.access == "read-write"
-    if writable and shutil.disk_usage(host).free < MIN_FREE_BYTES:
-        raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
-    return StorageMount(w.port, host, f"/storage/{w.port}", writable,
-                        int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id)
+    mount = StorageMount(w.port, host, f"/storage/{w.port}", writable,
+                         int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id)
+    try:
+        folder = mount.host.open()
+    except (FileNotFoundError, NotADirectoryError):
+        raise NodeError(f"storage {w.port}: the folder does not exist") from None
+    except OSError as exc:  # a link put there since the approval, for one
+        raise NodeError(f"storage {w.port}: the folder cannot be opened ({exc.strerror})") from None
+    with folder:
+        if writable and folder.free() < MIN_FREE_BYTES:
+            raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
+    return mount
 
 
 def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
@@ -165,7 +175,10 @@ def _package_folder_mount(w: StorageWire, folders: dict[str, str], settings: Set
     path = folders.get(w.folder)
     if path is None:
         raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
-    real = os.path.realpath(path)  # resolved once: this is the string judged and the one mounted
+    try:
+        real = str(real_path(path))  # resolved once: this is the string judged and the one mounted
+    except PathChanged as exc:
+        raise NodeError(f"storage {w.port}: {exc}") from None
     why = package_folder_refusal(real, settings)
     if why:
         raise NodeError(f"storage {w.port}: folder {w.folder} may not be mounted: {why}")

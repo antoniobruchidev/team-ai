@@ -1,10 +1,20 @@
+import hashlib
 import os
 
 import httpx
 import pytest
 import respx
 
+from app.nolinks import Folder
 from app.render import hosting
+
+
+def _host(file, hosted, base):
+    return hosting.host(Folder(file.parent), file.name, Folder(hosted), base)
+
+
+def _hosted_name(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest() + file.suffix.lower()
 
 
 def _old(p, age_s, now):
@@ -17,10 +27,10 @@ def test_same_bytes_same_name_no_second_copy(tmp_path):
     b.write_bytes(b"xyz")
     hosted = tmp_path / "h"
     hosted.mkdir()
-    u1 = hosting.host(a, hosted, "https://x.test/pub/")
-    u2 = hosting.host(b, hosted, "https://x.test/pub")
-    assert u1 == u2 == "https://x.test/pub/" + hosting.hosted_name(a)
-    assert hosting.hosted_name(a).endswith(".png")
+    u1 = _host(a, hosted, "https://x.test/pub/")
+    u2 = _host(b, hosted, "https://x.test/pub")
+    assert u1 == u2 == "https://x.test/pub/" + _hosted_name(a)
+    assert _hosted_name(a).endswith(".png")
     assert len(list(hosted.iterdir())) == 1
 
 
@@ -29,10 +39,10 @@ def test_host_touches_mtime_when_present(tmp_path):
     a.write_bytes(b"xyz")
     hosted = tmp_path / "h"
     hosted.mkdir()
-    hosting.host(a, hosted, "https://x.test")
-    dest = hosted / hosting.hosted_name(a)
+    _host(a, hosted, "https://x.test")
+    dest = hosted / _hosted_name(a)
     os.utime(dest, (1, 1))
-    hosting.host(a, hosted, "https://x.test")
+    _host(a, hosted, "https://x.test")
     assert dest.stat().st_mtime > 1000
 
 
@@ -40,9 +50,7 @@ def test_refuses_other_types(tmp_path):
     t = tmp_path / "a.txt"
     t.write_text("x")
     with pytest.raises(ValueError):
-        hosting.hosted_name(t)
-    with pytest.raises(ValueError):
-        hosting.host(t, tmp_path, "https://x.test")
+        _host(t, tmp_path, "https://x.test")
 
 
 def test_host_refuses_symlink_and_non_file_sources(tmp_path):
@@ -56,7 +64,7 @@ def test_host_refuses_symlink_and_non_file_sources(tmp_path):
     hosted.mkdir()
     for bad in (link, d, tmp_path / "missing.png"):
         with pytest.raises(ValueError):
-            hosting.host(bad, hosted, "https://x.test")
+            _host(bad, hosted, "https://x.test")
     assert list(hosted.iterdir()) == []
 
 
@@ -90,14 +98,10 @@ def test_sweep_deletes_only_old_hosted_files(tmp_path):
     inner.write_bytes(b"x")
     _old(inner, 25 * 3600, now)
     _old(sub, 25 * 3600, now)
-    assert hosting.sweep(swept, now) == [o]
+    assert hosting.sweep(Folder(swept), now) == [o]
     assert sorted(p.name for p in swept.iterdir()) == sorted(
         ["A" * 64 + ".png", f, mine, "d" * 64 + ".png", "keep-me.png", "t.txt"])
     assert target.exists() and inner.exists()
-
-
-def test_sweep_missing_folder(tmp_path):
-    assert hosting.sweep(tmp_path / "nope", 1.0) == []
 
 
 def test_unhost_refuses_paths(tmp_path):
@@ -107,7 +111,7 @@ def test_unhost_refuses_paths(tmp_path):
     outside.write_bytes(b"x")
     (hosted / "a.png").write_bytes(b"x")
     for bad in ["../x.png", "a/b.png", "..", "", "a.png\n", "a.txt", "/abs.png", "..\\x.png", ".png"]:
-        assert hosting.unhost(hosted, bad) is False
+        assert hosting.unhost(Folder(hosted), bad) is False
     assert outside.exists() and (hosted / "a.png").exists()
 
 
@@ -117,14 +121,14 @@ def test_unhost_refuses_symlink_and_absent(tmp_path):
     target = tmp_path / "t.png"
     target.write_bytes(b"x")
     (hosted / "l.png").symlink_to(target)
-    assert hosting.unhost(hosted, "l.png") is False
+    assert hosting.unhost(Folder(hosted), "l.png") is False
     assert target.exists()
-    assert hosting.unhost(hosted, "nope.png") is False
+    assert hosting.unhost(Folder(hosted), "nope.png") is False
 
 
 def test_unhost_deletes_plain_name(tmp_path):
     (tmp_path / "a.mp4").write_bytes(b"x")
-    assert hosting.unhost(tmp_path, "a.mp4") is True
+    assert hosting.unhost(Folder(tmp_path), "a.mp4") is True
     assert not (tmp_path / "a.mp4").exists()
 
 
@@ -156,17 +160,16 @@ def test_hosted_file_is_world_readable(tmp_path):
     a.write_bytes(b"xyz")
     hosted = tmp_path / "h"
     hosted.mkdir()
-    hosting.host(a, hosted, "https://x.test")
-    assert st.S_IMODE((hosted / hosting.hosted_name(a)).stat().st_mode) == 0o644
+    _host(a, hosted, "https://x.test")
+    assert st.S_IMODE((hosted / _hosted_name(a)).stat().st_mode) == 0o644
 
 
 def test_host_name_matches_written_bytes(tmp_path):
-    import hashlib
     a = tmp_path / "a.png"
     a.write_bytes(b"xyz")
     hosted = tmp_path / "h"
     hosted.mkdir()
-    url = hosting.host(a, hosted, "https://x.test")
+    url = _host(a, hosted, "https://x.test")
     name = url.rsplit("/", 1)[1]
     assert name == hashlib.sha256((hosted / name).read_bytes()).hexdigest() + ".png"
 
@@ -178,5 +181,5 @@ def test_sweep_deletes_old_orphan_tmp_files(tmp_path):
         p.write_bytes(b"x")
     _old(old, 25 * 3600, now)
     _old(fresh, 3600, now)
-    assert hosting.sweep(tmp_path, now) == [".tmp-old"]
+    assert hosting.sweep(Folder(tmp_path), now) == [".tmp-old"]
     assert fresh.exists() and not old.exists()
