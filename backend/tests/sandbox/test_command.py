@@ -195,7 +195,7 @@ def test_command_network_blocks_host_addresses():
     assert "exit 125" in script and 'exec "$@"' in script
     args = wrapper[3:]
     assert args[:2] == ["sh", "/usr/sbin/ip"]
-    assert args[4:] == ["192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "--"]
+    assert args[4:] == ["192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "default-route", "--"]
 
 
 @pytest.mark.parametrize("kw", [{}, dict(network=True), dict(inbound_ports=[8501]),
@@ -262,6 +262,35 @@ def test_block_script_fails_closed(tmp_path):
     assert ok.returncode == 0 and ran.exists()
 
 
+def _fake_ip(tmp_path, routes: str) -> tuple[str, Path]:
+    """An `ip` with one interface, that gives `routes` as the default routes and notes what it is asked to add."""
+    ip, noted = tmp_path / "ip", tmp_path / "noted"
+    ip.write_text(f"""#!/bin/sh
+case "$*" in
+  "-4 route show default") printf '%s' '{routes}' ;;
+  "-o -4 addr show scope global up") printf '2: lan0    inet 192.168.7.5/24 scope global lan0\\n2: lan0    inet 192.168.7.6/24 x\\n' ;;
+  *) echo "$*" >> {noted} ;;
+esac
+""")
+    ip.chmod(0o755)
+    return str(ip), noted
+
+
+@pytest.mark.parametrize("routes, added", [("", ["-4 route add default via 169.254.1.1 dev lan0 onlink"]),
+                                           ("default via 192.168.7.1 dev lan0", [])])
+def test_a_default_route_is_added_only_where_none_is(tmp_path, routes, added):
+    """After everything is closed."""
+    ip, noted = _fake_ip(tmp_path, routes)
+    subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", ip, "/bin/true", "", "192.168.7.5", "default-route", "--", "true"], check=True)
+    assert noted.read_text().splitlines() == ["route add blackhole 192.168.7.5", *added]
+
+
+def test_nothing_in_the_scripts_is_for_systemd_to_expand():
+    """systemd puts the value of its own variable for one in braces, also inside a longer word of the command."""
+    assert "${" not in BLOCK_SCRIPT and not any("${" in word for word in systemd.LOOK_UP_IN_SANDBOX)
+    assert "default-route" not in _cmd(inbound_ports=[8501]) and "default-route" not in _cmd(network=False)
+
+
 LAN_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
               "fc00::/7", "fe80::/10"]
 
@@ -281,7 +310,7 @@ def test_command_lan_blocked_by_default():
     # pasta's DNS forwarder is accepted before anything is dropped.
     assert "169.254.1.1" in rules and rules.index("169.254.1.1") < rules.index("drop")
     assert "hook output" in rules
-    assert wrapper[7:] == [*hosts, "--"]  # the host's own addresses are blocked as before
+    assert wrapper[7:] == [*hosts, "default-route", "--"]  # the host's own addresses are blocked as before
     assert '"$nft" -f -' in wrapper[2] and "exit 125" in wrapper[2]
 
 
@@ -290,7 +319,7 @@ def test_command_lan_on():
     wrapper = _wrapper(_cmd(network=True, lan=True, blocked=hosts, ip="/usr/sbin/ip", nft="/usr/sbin/nft"))
     assert wrapper[3:7] == ["sh", "/usr/sbin/ip", "/usr/sbin/nft", ""]
     assert not any(r in " ".join(wrapper[3:]) for r in LAN_RANGES)
-    assert wrapper[7:] == [*hosts, "--"]
+    assert wrapper[7:] == [*hosts, "default-route", "--"]
 
 
 def test_command_lan_needs_network():
@@ -319,7 +348,7 @@ def test_command_host_ports_accept_before_drop():
     assert rules.index(accept4) < rules.index("ip daddr { 192.168.50.82 } drop")
     assert rules.index(accept6) < rules.index("ip6 daddr { fd7a:115c:a1e0::beef:81 } drop")
     assert not any(r in rules for r in LAN_RANGES)  # lan is on
-    assert wrapper[7:] == ["--"]  # the nft drop replaces the blackhole routes
+    assert wrapper[7:] == ["default-route", "--"]  # the nft drop replaces the blackhole routes
 
 
 def test_command_host_ports_keep_lan_drop():
@@ -428,8 +457,28 @@ async def test_an_offline_computer_is_not_a_broken_sandbox(monkeypatch, tmp_path
 async def test_names_that_only_the_computer_finds_are_a_broken_network(monkeypatch, tmp_path):
     net = _Network(monkeypatch, tmp_path, NO_NAMES, NO_NAMES)
     assert not await net.check() and "names" in net.sb.network_reason
+    assert "route" not in net.sb.network_reason
+    no_route = (0, "no-names\nno-ipv4-route\n", "")
+    net = _Network(monkeypatch, tmp_path, no_route, no_route)
+    assert not await net.check() and "no IPv4 default route" in net.sb.network_reason
     net = _Network(monkeypatch, tmp_path, NO_NAMES, GOOD)  # it came up meanwhile
     assert await net.check()
+
+
+async def test_a_failed_check_is_made_again_when_a_run_needs_the_network(monkeypatch, tmp_path):
+    net = _Network(monkeypatch, tmp_path, NO_NAMES, NO_NAMES, GOOD)
+    assert not await net.check()
+
+    async def spawn():
+        await net.sb.spawn(["true"], python="none", limits=Limits(), network=True, mounts=[], timeout_s=1)
+
+    with pytest.raises(SandboxUnavailable, match="names"):  # not at once
+        await spawn()
+    assert len(net.runs) == 2
+    net.sb._network_checked -= systemd.CHECK_AGAIN_S + 1
+    with pytest.raises(SandboxUnavailable, match="interpreter"):  # past the network
+        await spawn()
+    assert net.sb.network and len(net.runs) == 3
 
 
 async def test_a_network_that_does_not_start_is_told_as_before(monkeypatch, tmp_path):
@@ -485,7 +534,7 @@ def test_inbound_ports_with_network_only_add_the_forward():
     assert _has_seq(head, "-t", "127.0.0.1/8501")
     rules = _wrapper(cmd)[6]
     assert rules.index("ct state established,related accept") < rules.index("drop")
-    assert _wrapper(cmd)[7:] == ["192.168.50.82", "--"]
+    assert _wrapper(cmd)[7:] == ["192.168.50.82", "default-route", "--"]
 
 
 def test_no_inbound_ports_keeps_code_nodes_as_they_were():

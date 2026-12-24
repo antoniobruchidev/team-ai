@@ -6,6 +6,11 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Code with network access reaches IPv4 addresses and finds names again on a computer that has lost the route to its own network, as can happen when it is connected by cable and by Wi-Fi at once. What is closed to that code stays closed. If TeamAI found no network for such code when it started, it now looks again when a run needs it, so a restart is no longer needed.
+- An App that has network access answers again on systems with a newer network helper (`passt`, from the end of 2024 on). Before, it could seem never to start on a computer in a home network.
+
 ## [0.3.3] - 2026-12-24
 
 Update if you run workflows with code that you did not write yourself. After the update:

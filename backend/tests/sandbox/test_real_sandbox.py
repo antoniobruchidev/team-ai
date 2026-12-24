@@ -467,7 +467,7 @@ async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
         "    if host is None: continue\n"
         "    try:\n"
         "        socket.create_connection((host, p), 2); print('reached', host, flush=True)\n"
-        "    except OSError as e: print('blocked' if isinstance(e, TimeoutError) or host == '127.0.0.1' else 'refused', host, type(e).__name__, flush=True)\n"
+        "    except OSError as e: print('refused' if isinstance(e, ConnectionRefusedError) and host != '127.0.0.1' else 'blocked', host, type(e).__name__, flush=True)\n"
         "while True:\n"
         "    conn, _ = srv.accept(); data = conn.recv(100); print('got', data, flush=True)\n"
         "    conn.sendall(data.upper()); conn.close(); print('served', flush=True)\n"
@@ -494,11 +494,12 @@ async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
     print(out)
     assert reply == b"PING", out + err + str(errors[-3:])
     assert "reached" not in out, out
-    # dropped means a timeout; a refusal (RST) would mean something answered, so it is not "blocked"
+    # dropped means a timeout, or no route; a refusal (RST) would mean something answered, so it is not "blocked"
     assert "refused" not in out and out.count("blocked") >= 3 and "served" in out, out
 
 
-async def test_an_inbound_pair_reaches_another_port_inside(make_sandbox):
+@pytest.mark.parametrize("network", [False, True])
+async def test_an_inbound_pair_reaches_another_port_inside(make_sandbox, network):
     """(host port, port inside): the host's loopback port reaches the app on its own port inside. Before the app
     listens pasta still accepts on the host and closes at once; the App node's readiness check relies on that."""
     sb = await make_sandbox()
@@ -517,7 +518,7 @@ async def test_an_inbound_pair_reaches_another_port_inside(make_sandbox):
         "while True:\n"
         "    conn, _ = srv.accept(); data = conn.recv(100); conn.sendall(data.upper()); conn.close()\n"
     )
-    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=Limits(), network=False, mounts=[],
+    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=Limits(), network=network, mounts=[],
                              timeout_s=None, inbound_ports=[(host_port, inside)])
 
     def dial() -> bytes | None:

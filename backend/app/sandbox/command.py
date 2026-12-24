@@ -34,6 +34,9 @@ LAN_DROP = (
 )
 LAN_TAIL = "  }\n}\n"
 ESTABLISHED = "    ct state established,related accept\n"
+# pasta makes a forwarded connection to the namespace's own address, a copy of the host's, so mostly one of the
+# home network. That way is the namespace's loopback, where only the sandbox itself listens.
+TO_ITSELF = '    oifname "lo" accept\n'
 # A run with inbound ports and no network: it answers connections made to it and dials nothing. Loopback
 # (the app's own processes) and neighbour discovery are accepted, replies on established connections
 # too, and every new outbound connection is dropped.
@@ -41,7 +44,7 @@ INBOUND_ONLY_RULES = (
     "table inet teamai_lan {\n"
     "  chain out {\n"
     "    type filter hook output priority 0; policy accept;\n"
-    '    oifname "lo" accept\n'
+    + TO_ITSELF +
     "    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n"
     + ESTABLISHED +
     "    drop\n" + LAN_TAIL
@@ -77,13 +80,26 @@ def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
 # never this machine through one of its own addresses (LAN open or not). A node with host_ports gets
 # accept rules for those TCP ports on the host addresses and a drop for the rest instead of the routes. Any failure exits 125 before
 # bwrap runs (fail closed). Rules and addresses are arguments, never part of the script.
+#
+# `default-route` gives the namespace an IPv4 default route when it has an IPv4 address and no such route. pasta copies
+# the address and the routes of the host's interface, and the kernel then refuses a default route whose gateway no other
+# route reaches, which pasta does not say. That is so where the host itself has no route to its own network, as
+# NetworkManager can leave it with two interfaces in one network. pasta answers for every gateway, and the host decides
+# where a connection goes, so any will do. It comes last: what is closed is closed by then. Without it a run has what
+# pasta gave it, so a failure here does not stop the run.
 BLOCK_SCRIPT = (
+    'second() { echo "$2"; }\n'  # no variable in braces here: systemd would put its own value there
     'ip=$1; nft=$2; rules=$3; shift 3\n'
     'if [ -n "$rules" ]; then\n'
     '  printf \'%s\' "$rules" | "$nft" -f - || { echo "sandbox: cannot block the home network" >&2; exit 125; }\n'
     'fi\n'
     'while [ "$1" != -- ]; do\n'
     '  case $1 in\n'
+    '    default-route)\n'
+    '      if [ -z "$("$ip" -4 route show default)" ]; then\n'
+    '        dev=$(second $("$ip" -o -4 addr show scope global up))\n'
+    f'        [ -z "$dev" ] || "$ip" -4 route add default via {DNS_FORWARD} dev "$dev" onlink || :\n'
+    '      fi ;;\n'
     '    *:*) "$ip" -6 route add blackhole "$1" ;;\n'
     '    *) "$ip" route add blackhole "$1" ;;\n'
     '  esac || { echo "sandbox: cannot block host address $1" >&2; exit 125; }\n'
@@ -206,12 +222,14 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     # inbound_ports: pasta forwards them from the host's loopback only (never another host interface).
     # A pair is pasta's <host port>:<port inside>; a plain port is the same number on both sides.
     inbound = "127.0.0.1/" + ",".join(str(h) if h == i else f"{h}:{i}" for h, i in forwards) if forwards else "none"
-    if inbound_ports and network:  # replies to the forwarded connections must never meet the LAN drop
-        rules = rules.replace(LAN_HEAD, LAN_HEAD + ESTABLISHED, 1)
+    if inbound_ports and network:  # the forwarded connections and the replies to them must never meet the LAN drop
+        rules = rules.replace(LAN_HEAD, LAN_HEAD + TO_ITSELF + ESTABLISHED, 1)
     if nameserver and network:
         rules = rules.replace(LAN_HEAD, LAN_HEAD + SENT_TO_FORWARDER, 1) + forwarder_rules(nameserver)
     if inbound_ports and not network:
         rules, routes = INBOUND_ONLY_RULES, []
+    if network:
+        routes.append("default-route")
     shared_ns = network or bool(inbound_ports)  # the sandbox lives in pasta's namespace
     if shared_ns:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
