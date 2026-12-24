@@ -1,5 +1,7 @@
 # Install TeamAI with one command
 
+> **Not live yet.** The address below does not answer yet. Until it does, follow [Setup and run](setup-and-run.md).
+
 ```bash
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
 ```
