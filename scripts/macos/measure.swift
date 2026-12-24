@@ -10,6 +10,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import IOKit.hid
+import LocalAuthentication
 
 func say(_ line: String) { FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!) }
 func end(_ word: String, _ detail: String) -> Never { say("\(word) \(detail)"); exit(0) }
@@ -146,6 +147,17 @@ case "ask": // asks for the camera, which is what puts macOS's own question on t
     AVCaptureDevice.requestAccess(for: .video) { yes in answer = yes ? "yes" : "no"; answered.signal() }
     _ = answered.wait(timeout: .now() + 8)
     end("asked", "before \(before), answer \(answer)")
+
+case "authenticate": // macOS's own question for a password or a finger, with a reason that the program chooses
+    let context = LAContext()
+    let answered = DispatchSemaphore(value: 0)
+    var answer = "none"
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "run a check of the CI machine") { yes, error in
+        answer = yes ? "yes" : "no: \(error.map { ($0 as NSError).code } ?? 0)"
+        answered.signal()
+    }
+    _ = answered.wait(timeout: .now() + 8)
+    end("asked", "answer \(answer)")
 
 case "alert": // alert SECONDS: a notice through macOS's alert service, with a field to type in; and what comes back
     guard let seconds = Double(args[2]) else { end("broken", "alert SECONDS") }
