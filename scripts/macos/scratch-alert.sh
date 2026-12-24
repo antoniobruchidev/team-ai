@@ -7,7 +7,7 @@ OPID="$(id -u $OP)" ME="$(id -u)" M=/opt/teamai/measure CX=$BASE/codex/bin/codex
 sudo swiftc -O -o $M scripts/macos/measure.swift 2>&1 | grep -E 'error|warning: var' ; sudo chmod 755 $M
 free() { (cd / && limit 90 sudo -n launchctl asuser "$OPID" sudo -n -u $OP -H "$@" </dev/null 2>&1); }
 prof() { free /usr/bin/sandbox-exec -f $BASE/bin/operator.sb "$@"; }
-t() { local w="$1"; shift; local o c; o="$("$@" 2>&1)"; c=$?; echo "  $w => $c: $(echo "$o" | tr '\n' '|' | cut -c1-900)"; }
+t() { local w="$1"; shift; local o c; o="$("$@" 2>&1)"; c=$?; echo "  $w => $c: $(echo "$o" | tr '\n' '|' | sed 's/.*succeeded in/succeeded in/' | cut -c1-900)"; }
 own() { limit 20 $M owners | sed 's/^owners //'; }
 as_owner /bin/bash -c "'$PYTHON' -m venv /tmp/v && /tmp/v/bin/pip install -q -e $APP/backend" >/dev/null 2>&1
 flags() { as_owner /bin/sh -c "cd $APP/backend && /tmp/v/bin/python -c \"
@@ -56,10 +56,11 @@ sudo install -m 755 /tmp/ways.sh /opt/teamai/ways.sh
 cat >/tmp/inject.c <<'P'
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #ifndef MAIN
 __attribute__((constructor))
 #endif
-static void f(void) { write(2, "INJECTED\n", 9); execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", "(version 1)(allow default)", "/opt/teamai/measure", "alert", "1", (char *)0); perror("refused"); }
+static void f(void) { unsetenv("DYLD_INSERT_LIBRARIES"); write(2, "INJECTED\n", 9); execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", "(version 1)(allow default)", "/opt/teamai/measure", "alert", "1", (char *)0); perror("refused"); }
 #ifdef MAIN
 int main(void) { f(); return 1; }
 #endif
@@ -67,17 +68,17 @@ P
 clang -dynamiclib -o /tmp/inject.dylib /tmp/inject.c; clang -DMAIN -o /tmp/reexec /tmp/inject.c; sudo cp /tmp/inject.dylib /tmp/reexec /opt/teamai/
 codesign -dv --entitlements - $CX 2>&1 | grep -vi 'hash\|slot\|=\s*$' | head -30
 echo "---- free"; free /bin/bash /opt/teamai/ways.sh; echo "---- under the profile"; prof /bin/bash /opt/teamai/ways.sh
-echo "== B. a launch agent of its home, when its session begins anew"
-free /bin/sh -c 'mkdir -p ~/Library/LaunchAgents; cp /opt/teamai/job.plist ~/Library/LaunchAgents/planted.job.plist; ls -l ~/Library/LaunchAgents'
-sudo rm -f /tmp/job-said; sudo launchctl bootout "user/$OPID"; sleep 3; free /usr/bin/id -un; sleep 8; t "it ran by itself" cat /tmp/job-said
-free rm -rf $HOME_OP/Library/LaunchAgents; free launchctl bootout "user/$OPID/planted.job"
-echo "== C. dialogs of a file server"
-for who in person operator; do
-  W=(osascript -e 'mount volume "smb://somebody@127.0.0.1/x"')
-  if [ $who = person ]; then limit 25 "${W[@]}" >/tmp/way 2>&1 & else free "${W[@]}" >/tmp/way 2>&1 & fi
-  P=$!; for s in 3 6 12; do sleep $s; echo "  $who after $s: $(own)"; done; screencapture -x /tmp/s.png; sips -Z 800 -s format jpeg -s formatOptions 40 /tmp/s.png --out /tmp/smb.jpg >/dev/null 2>&1; echo "JPG smb-$who $(base64 </tmp/smb.jpg | tr -d '\n')"
-  kill $P 2>/dev/null; pkill NetAuthSysAgent; wait $P 2>/dev/null; echo "      said: $(tr '\n' '|' </tmp/way)"; sleep 2
+echo "== B. building programs"
+csrutil status
+cat >/tmp/build.sh <<'P'
+cd ~ && rm -rf sw && mkdir sw && cd sw
+for c in "swift package init --type executable --name sw" "swift build" "swift build --disable-sandbox" "xcodebuild -version" "xcrun --find clang" "npm --version" "/opt/teamai/python/cpython-3.13-macos-$(uname -m | sed s/arm64/aarch64/)-none/bin/python3.13 -m venv ~/v" "$HOME/v/bin/pip install -q ruff" "xcodebuild -scheme sw -destination platform=macOS build"; do
+  O="$(perl -e 'alarm 200; exec @ARGV' /bin/sh -c "$c" 2>&1)"; echo "  $c => $?: $(echo "$O" | tail -2 | tr '\n' '|' | cut -c1-300)"
 done
+P
+sudo install -m 755 /tmp/build.sh /opt/teamai/build.sh
+free() { (cd / && limit 600 sudo -n launchctl asuser "$OPID" sudo -n -u $OP -H "$@" </dev/null 2>&1); }
+echo "---- free"; free /bin/bash /opt/teamai/build.sh; echo "---- under the profile"; prof /bin/bash /opt/teamai/build.sh
 echo "== D. real programs under the launcher, with a stand-in for their service"
 as_op /bin/sh -c "umask 077; mkdir -p ~/w ~/.codex"
 echo "id -un; git ls-remote https://github.com/openai/codex HEAD | cut -c1-12; ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -T git@github.com 2>&1 | tail -1; curl -sS -o /dev/null -w '%{http_code}\n' https://example.com; ps -p 1 -o comm=; $M alert 1" >/tmp/command; chmod 644 /tmp/command
@@ -96,9 +97,4 @@ for MODE in edit monitor; do
 done
 t "codex without its sandbox" as_owner sudo -n -H -- $RUN codex exec --skip-git-repo-check -C $W -c 'sandbox_mode="danger-full-access"' "${P[@]}" hi
 kill $STUB
-echo "== E. ssh"
-sudo launchctl enable system/com.openssh.sshd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; sudo ssh-keygen -A >/dev/null 2>&1; sudo dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
-as_op /bin/sh -c 'umask 077; mkdir -p ~/.ssh; rm -f ~/.ssh/k*; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/k; cat ~/.ssh/k.pub >~/.ssh/authorized_keys'
-S=(as_op /usr/bin/ssh -i $HOME_OP/.ssh/k -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 $OP@localhost $M alert 1)
-t "with our line" "${S[@]}"; sudo mv /private/etc/ssh/sshd_config.d/010-teamai-operator.conf /tmp/deny; t "without it" "${S[@]}"
 exit 0

@@ -169,6 +169,10 @@ def test_the_operator_gets_a_terminal_of_its_own_before_any_of_its_programs_runs
     steps = steps[steps.index('if [ "$UNINSTALL" -eq 1 ]; then uninstall; exit 0; fi'):]
     first = next(i for i, line in enumerate(steps) if line.startswith("as_operator ") or line.startswith("if as_operator "))
     assert any("pty_text | put_rule" in line for line in steps[:first])
+    assert 'profile_text | put_program "$PROFILE" 644' in steps[:first]
+    # The three that do not run under the profile are macOS's own programs, two of them setuid: a sandbox stops those.
+    assert re.findall(r"in_its_session (\S+)", "\n".join(code())) == [
+        "/usr/bin/sandbox-exec", "/usr/bin/getconf", "/usr/bin/crontab", "/usr/bin/at"]
 
 
 def test_the_operators_programs_are_never_started_from_the_persons_session():
@@ -191,7 +195,7 @@ def launcher(tmp_path: Path, *args: str, uid: str = "351", euid: str = "0") -> t
     """The launcher that the setup writes, with a launchctl that says it is in the session of `uid`."""
     made, log = tmp_path / "run-as-operator", tmp_path / "log"
     script = tmp_path / "write.sh"
-    script.write_text(f"OP_USER=harness-operator OP_HOME={HOME} OP_ID=351 GIT_DIR=/usr/bin RUN={made}\n"
+    script.write_text(f"OP_USER=harness-operator OP_HOME={HOME} OP_ID=351 GIT_DIR=/usr/bin RUN={made} PROFILE=/p/operator.sb\n"
                       + block("launcher_text() {", "\n}\n") + "\n}\nlauncher_text\n")
     text = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True).stdout
     fake = tmp_path / "bin"
@@ -220,7 +224,20 @@ def test_the_launcher_goes_into_the_operators_session_and_then_becomes_it(tmp_pa
     assert log[question[0]:question[1]][:6] == ["sudo", "-n", "-u", "harness-operator", "--", "/bin/sh"]
     del log[question[0]:question[1] + 1]
     assert log == ["launchctl", "asuser", "351", str(tmp_path / "run-as-operator"), "--inside", name, *odd, "-",
-                   "sudo", "-n", "-H", "-u", "harness-operator", "--", program, *odd, "-"]
+                   "sudo", "-n", "-H", "-u", "harness-operator", "--", "/usr/bin/sandbox-exec", "-f", "/p/operator.sb", program, *odd, "-"]
+
+
+def test_only_codex_leaves_the_operators_profile_and_only_into_its_own_sandbox():
+    script = 'CX_LIB=/private/var/lib/harness/codex\n' + block("profile_text() {", "\n}\n") + "\n}\nprofile_text"
+    lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert lines[:4] == ["(version 1)", "(allow default)", '(deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))',
+                         "(deny job-creation)"]
+    free = [line for line in lines if "no-sandbox" in line]
+    assert len(free) == 2 and all("(subpath" not in line and "regex" not in line for line in free)
+    assert free[0].endswith('(literal "/bin/ps") (literal "/usr/bin/top"))')
+    assert free[1].endswith('(require-all (literal "/usr/bin/sandbox-exec") (process-path "/private/var/lib/harness/codex/bin/codex")))')
+    # The last rule that fits decides.
+    assert lines.index('(deny process-exec* (literal "/usr/bin/sandbox-exec"))') < lines.index(free[1])
 
 
 @pytest.mark.parametrize("args", [[], ["sh"], ["/bin/sh"], ["../claude"], ["--inside"], ["--inside", "sh"], ["-u", "root"], ["claude "],
@@ -244,16 +261,16 @@ def test_the_launcher_is_only_for_root(tmp_path):
 
 # --- the helpers ---
 
-HELPERS = block("as_operator() {", "# --- the record")
+HELPERS = block("in_its_session() {", "# --- the record")
 
 
 def helper(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
     script = tmp_path / "helper.sh"
-    script.write_text(f'set -euo pipefail\n{HELPERS}\nlaunchctl() {{ shift 7; "$@"; }}\n{command}\n')
+    script.write_text(f'set -euo pipefail\n{HELPERS}\nlaunchctl() {{ shift 7; if [ "$1" = /usr/bin/sandbox-exec ]; then shift 3; fi; "$@"; }}\n{command}\n')
     start = tmp_path / "start"
     start.mkdir(exist_ok=True)
     return subprocess.run(["bash", str(script)], capture_output=True, text=True, cwd=start,
-                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "OP_ID": "351", "PYTHON": sys.executable})
+                          env={"PATH": "/usr/bin:/bin", "OP_USER": "x", "OP_ID": "351", "PYTHON": sys.executable, "PROFILE": "/p"})
 
 
 def test_the_operators_programs_start_outside_the_persons_folder(tmp_path):
@@ -584,7 +601,7 @@ def test_an_uninstall_unmounts_before_it_removes():
 # --- the ways to start a program of the Operator that do not pass the launcher ---
 
 def other_starts(tmp_path: Path, command: str) -> subprocess.CompletedProcess:
-    names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny OP_USER=harness-operator"
+    names = f"CRON_DENY={tmp_path}/cron.deny AT_DENY={tmp_path}/at.deny SSHD_DENY={tmp_path}/ssh/ours.conf OP_USER=harness-operator"
     body = block("close_other_starts() {", "\n}\n") + "\n}\n" + block("open_other_starts() {", "\n}\n") + "\n}\n"
     return subprocess.run(["bash", "-c", f"set -euo pipefail\n{names}\nchown() {{ :; }}\ncrontab() {{ echo crontab $* >>{tmp_path}/said; }}\n"
                            + 'fail() { echo "$*" >&2; exit 9; }\n' + body + command], capture_output=True, text=True)
@@ -598,8 +615,10 @@ def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, a
     for name, text in before.items():
         if text is not None:
             (tmp_path / name).write_text(text)
+    (tmp_path / "ssh").mkdir()
     for _ in range(2):
         r = other_starts(tmp_path, "close_other_starts")
+        assert (tmp_path / "ssh" / "ours.conf").read_text().splitlines()[-1] == "DenyUsers harness-operator"
         assert r.returncode == 0 and "crontab -u harness-operator -r" in (tmp_path / "said").read_text(), r.stderr
         for name, text in before.items():
             if text is None:  # only root may use it then: a list of ours would open it to all
@@ -609,6 +628,7 @@ def test_cron_and_at_are_closed_to_the_operator_and_given_back(tmp_path, cron, a
             assert lines.count("harness-operator") == 1
             assert [x for x in lines if x != "harness-operator"] == [x for x in (text or "").splitlines() if x != "harness-operator"]
     assert other_starts(tmp_path, "open_other_starts").returncode == 0
+    assert not list((tmp_path / "ssh").iterdir())
     for name, text in before.items():  # as it was: not there, empty, or with the others
         assert (tmp_path / name).exists() == (text is not None), name
         if text is not None:
@@ -625,6 +645,7 @@ def test_setup_asks_both_cron_and_at_whether_the_operator_is_out():
     text = SCRIPT.read_text()
     after = text[text.index("\nclose_other_starts\n"):text.index("#    Its private home")]
     assert "/usr/bin/crontab /dev/null" in after and "/usr/bin/at -l" in after and after.count("fail ") == 2
+    assert "sshd_config" in after
 
 
 def test_a_list_that_is_a_link_is_not_written(tmp_path):

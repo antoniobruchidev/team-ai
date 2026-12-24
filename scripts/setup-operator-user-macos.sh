@@ -175,20 +175,24 @@ LAUNCHER
 
 # What a session of its own leaves open: macOS shows an alert for every program of the Mac, with any text, a field
 # to type in, and the answer for the program that asked. So each program of the Operator runs under this profile of
-# macOS, and so does all that it starts. The one that macOS keeps from the alert service may also give launchd no
-# job, which would run outside the profile. macOS allows no sandbox in a sandbox, and Codex makes one for each
-# command: only Codex's own binary, which is root's, may start sandbox-exec, and then outside this profile. Codex's
-# own one lets a program reach only the services that it names, and the alerts are not among them. ps and top are
-# setuid programs, which macOS otherwise stops in every sandbox.
+# macOS, and so does all that it starts. It reaches no alert service, and has launchd start nothing for it, no job
+# and no XPC service out of an app of its own: that would run outside the profile.
+# macOS allows no sandbox in a sandbox, and Codex makes one for each command. So Codex's own binary, which is
+# root's, may start sandbox-exec outside this profile: Codex's sandbox lets a program reach only the services that it
+# names, and the alerts are not among them. No other program may, and Codex loads no library but macOS's, or one of
+# the Operator would do it in its name. ps and top are setuid programs, which macOS otherwise stops in every sandbox.
 profile_text() {
   cat <<PROFILE
 (version 1)
 (allow default)
-(deny mach-lookup (global-name "com.apple.UNCUserNotification"))
+(deny mach-lookup (global-name "com.apple.UNCUserNotification") (xpc-service-name-prefix ""))
 (deny job-creation)
 (allow process-exec* (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))
 (deny process-exec* (literal "/usr/bin/sandbox-exec"))
 (allow process-exec* (with no-sandbox) (require-all (literal "/usr/bin/sandbox-exec") (process-path "$CX_LIB/bin/codex")))
+(deny file-map-executable (require-all (process-path "$CX_LIB/bin/codex") (require-not (require-any
+  (subpath "$CX_LIB") (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Cryptexes")
+  (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/Library/Apple") (subpath "/usr/libexec/rosetta") (subpath "/private/var/db/oah")))))
 PROFILE
 }
 
