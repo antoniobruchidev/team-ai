@@ -153,6 +153,7 @@ macOS allows no sandbox inside another one, so under the profile a program that 
 | --- | --- |
 | `swift build`, and `xcodebuild` with Swift packages | `swift build --disable-sandbox` |
 | Chromium with its own sandbox (Playwright's `chromiumSandbox: true`) | Playwright's default, which leaves it out |
+| `xcrun simctl`, Apple's simulators | run them yourself |
 | Claude Code's own `/sandbox` | leave it off |
 | `sudo`, `su`, `crontab` and other programs that change the user, except `ps` and `top` | do that step yourself |
 | Most `brew` commands (also `info` and `list`): Homebrew belongs to your user, so they end with a permission error, with or without the profile | run them yourself; the Operator can use the programs that you installed |

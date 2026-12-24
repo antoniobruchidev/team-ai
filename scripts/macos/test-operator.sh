@@ -92,8 +92,8 @@ checks() {
   refused "nobody signs in as it without a password" dscl . -authonly $OP ''
   local secret
   for secret in $APP/workflows $APP/data $APP/.env $OWNER_HOME/.config/harness/owner_token $OWNER_HOME/.local/share/harness/tickets; do
-    refused "the Operator cannot read $secret" as_op /bin/ls "$secret/"
-    refused "nor as a file" as_op /bin/cat "$secret"
+    refused "the Operator cannot list $secret" as_op /bin/ls "$secret/"
+    refused "nor read it as a file: $secret" as_op /bin/cat "$secret"
   done
   works "the Operator reads the MCP server's code" as_op /bin/cat $APP/backend/app/operator/mcp_server.py
   works "the MCP server loads as the Operator" as_op /usr/bin/env PYTHONPATH=$APP/backend $HOME_OP/mcp-venv/bin/python -P -c 'import app.operator.mcp_server, websockets'

@@ -363,8 +363,9 @@ rm -f {RULE}; dscacheutil -flushcache\n""")
         done = terminal("no-administrator", COMMAND, [Answer(r"[Pp]assword:? ?$", SECRET, secret=True, limit=3)])
         said = " ".join(done.text.split())
         check("without administrator rights the installer stops", done.code == 1 and "Traceback" not in said, done)
-        check("sudo itself refused the account, not the password", "not in the sudoers file" in said
-              or "not allowed to" in said, done.text)
+        check("sudo itself refused the account, not the password", f"user {user} may not run sudo" in said
+              or f"{user} is not in the sudoers file" in said, done.text)
+        note(f"sudo asked it for a password {len(done.asked)} times")
         check("it says that the account is no administrator, and where to change that", "your account is not an administrator of this Mac"
               in said and "Users & Groups" in said, done.text)
         check("and has asked for nothing else", all("assword" in one.text for one in done.asked), done.asked)
