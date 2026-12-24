@@ -346,7 +346,7 @@ if [ -z "$UPLOAD_PACK" ]; then
   echo "git-upload-pack not found: install git" >&2; exit 1
 fi
 
-# 7. Close the workflows, the data and the .env to other users (data/ is made here, closed,
+# 7. Close the workflows and the data to other users (data/ is made here, closed,
 #    when the backend has not run yet, so it is never created open).
 chmod o-rwx "$REPO/workflows"
 if [ -d "$REPO/data" ]; then
@@ -354,7 +354,17 @@ if [ -d "$REPO/data" ]; then
 else
   install -d -o "$OWNER" -g "$(id -gn "$OWNER")" -m 750 "$REPO/data"
 fi
-if [ -e "$REPO/.env" ]; then chmod o-rw "$REPO/.env"; fi
+
+# 7b. The .env too. It is made here, empty and closed, when it is not there: one that `cp .env.example .env`
+#     or an editor makes later would be open to every user, and a copy onto a file keeps the file's mode. The
+#     owner makes it, not root, and only when nothing has that name, not even a link.
+if [ -L "$REPO/.env" ] && [ ! -e "$REPO/.env" ]; then
+  echo "$REPO/.env is a link that leads to nothing: remove it, or make the file it leads to with mode 600" >&2; exit 1
+fi
+if [ ! -e "$REPO/.env" ] && ! sudo -u "$OWNER" sh -c 'umask 077; set -C; : >"$1"' sh "$REPO/.env"; then
+  echo "$OWNER cannot make $REPO/.env: make it yourself, owned by $OWNER with mode 600, and run this again" >&2; exit 1
+fi
+chmod o-rw "$REPO/.env"
 
 # 8. The operator can read the MCP server's code and cannot read the workflows or the owner token.
 if ! sudo -u "$OP_USER" test -r "$REPO/backend/app/operator/mcp_server.py"; then
@@ -363,6 +373,11 @@ fi
 if sudo -u "$OP_USER" test -r "$REPO/workflows"; then
   echo "$OP_USER can still read $REPO/workflows" >&2; exit 1
 fi
+# 8b. Nor the keys in the .env.
+if sudo -u "$OP_USER" test -r "$REPO/.env"; then
+  echo "$OP_USER can still read $REPO/.env" >&2; exit 1
+fi
+# 8c. Nor what the backend keeps in the owner's home.
 OWNER_TOKEN="$OWNER_HOME/.config/harness/owner_token"
 if [ -e "$OWNER_TOKEN" ]; then
   if sudo -u "$OP_USER" test -r "$OWNER_TOKEN"; then

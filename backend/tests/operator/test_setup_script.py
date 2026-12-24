@@ -689,7 +689,7 @@ def test_no_step_starts_the_operators_programs_in_the_persons_folder(tmp_path, m
     assert len(folders) == len(calls) and set(folders) == {"/"}
     # The others are test, sudo's own text and what runs as the person.
     left = [line for line in SCRIPT.read_text().splitlines() if 'sudo -u "$OP_USER"' in line and "as_operator()" not in line]
-    assert len(left) == 4 and all('sudo -u "$OP_USER" test -r "$' in line for line in left), left
+    assert len(left) == 5 and all('sudo -u "$OP_USER" test -r "$' in line for line in left), left
 
 
 def test_a_program_is_found_by_its_name_in_the_folder_of_the_start(tmp_path):
@@ -868,3 +868,82 @@ def test_root_only_tries_the_environment_as_the_operator():
     for line in _block("# 4. ", "# 5. ").splitlines():
         if "mcp-venv" in line and not line.startswith("#"):
             assert "as_operator " in line, line
+
+
+# --- step 7: the settings file ---
+
+def run_env_step(repo: Path, tmp_path: Path, *, owner_can: bool = True, operator_reads: str = "mode") -> subprocess.CompletedProcess:
+    """The parts of steps 7 and 8 about .env, not as root. The stand-in for sudo runs what is for the owner as this
+    user, and answers for the Operator from the mode for others."""
+    shims, script = tmp_path / "shims", tmp_path / "env.sh"
+    shims.mkdir(exist_ok=True)
+    (shims / "sudo").write_text(f"""#!/bin/bash
+echo "$*" >>"$LOG"
+who=$2; shift 2
+case "$who" in
+  someone) {'exec "$@"' if owner_can else 'exit 1'} ;;
+  op) [ "$1 $2" = "test -r" ] || exit 9
+      [ -e "$3" ] && [ $(( 0$(stat -Lc %a "$3") & 4 )) -ne 0 ] ;;
+  *) exit 9 ;;
+esac
+""")
+    (shims / "sudo").chmod(0o755)
+    script.write_text("set -euo pipefail\numask 022\n" + _block("# 7b. ", "# 8. ") + _block("# 8b. ", "# 8c. "))
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
+        "PATH": f"{shims}:/usr/bin:/bin", "LOG": str(tmp_path / "sudo.log"), "REPO": str(repo), "OWNER": "someone", "OP_USER": "op"})
+
+
+@pytest.fixture
+def clone(tmp_path):
+    (tmp_path / "clone").mkdir()
+    return tmp_path / "clone"
+
+
+def test_a_missing_settings_file_is_made_empty_and_closed_by_the_owner(clone, tmp_path):
+    r = run_env_step(clone, tmp_path)
+    assert r.returncode == 0, r.stderr
+    env = clone / ".env"
+    assert env.read_text() == "" and env.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "sudo.log").read_text().startswith("-u someone sh -c ")  # not root: a link leads it nowhere new
+    example = clone / ".env.example"
+    example.write_text("A=1\n")
+    example.chmod(0o644)
+    subprocess.run(["cp", str(example), str(env)], check=True)  # as the README says, also after the setup
+    assert env.read_text() == "A=1\n" and env.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("mode, after", [(0o644, 0o640), (0o600, 0o600), (0o640, 0o640)])
+def test_a_settings_file_that_is_there_is_closed_and_kept(clone, tmp_path, mode, after):
+    (clone / ".env").write_text("KEY=1\n")
+    (clone / ".env").chmod(mode)
+    assert run_env_step(clone, tmp_path).returncode == 0
+    assert (clone / ".env").read_text() == "KEY=1\n" and (clone / ".env").stat().st_mode & 0o777 == after
+
+
+def test_a_settings_file_that_is_a_link_is_not_written_through(clone, tmp_path):
+    (tmp_path / "elsewhere").write_text("KEY=1\n")
+    (tmp_path / "elsewhere").chmod(0o644)
+    (clone / ".env").symlink_to(tmp_path / "elsewhere")
+    assert run_env_step(clone, tmp_path).returncode == 0
+    assert (clone / ".env").is_symlink() and (tmp_path / "elsewhere").read_text() == "KEY=1\n"
+    assert (tmp_path / "elsewhere").stat().st_mode & 0o007 == 0
+    (tmp_path / "elsewhere").unlink()
+    r = run_env_step(clone, tmp_path)
+    assert r.returncode != 0 and "leads to nothing" in r.stderr and not (tmp_path / "elsewhere").exists()
+
+
+def test_a_link_that_appears_while_the_settings_file_is_made_is_not_followed(clone, tmp_path):
+    """The shell of the owner makes the file only when there is nothing of that name, in one step."""
+    (tmp_path / "victim").write_text("keep")
+    make = re.search(r"sh -c '([^']*)'", _block("# 7b. ", "# 8. "))[1]
+    make = make.replace("set -C", f"ln -s {tmp_path / 'victim'} \"$1\"; set -C")  # just before it writes
+    r = subprocess.run(["sh", "-c", make, "sh", str(clone / ".env")], capture_output=True, text=True)
+    assert r.returncode != 0 and (tmp_path / "victim").read_text() == "keep"
+
+
+def test_the_setup_stops_when_the_settings_file_cannot_be_made_or_stays_open(clone, tmp_path):
+    r = run_env_step(clone, tmp_path, owner_can=False)
+    assert r.returncode != 0 and "cannot make" in r.stderr and not (clone / ".env").exists()
+    check = _block("# 8b. ", "# 8c. ")
+    assert 'sudo -u "$OP_USER" test -r "$REPO/.env"' in check and "exit 1" in check
+    assert "[ -e" not in check  # always looked at
