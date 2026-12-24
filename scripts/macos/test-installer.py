@@ -271,6 +271,9 @@ def a_code_step(when: str) -> None:
           found["run"]["status"] == "completed" and "WORDS OF THE PERSON" in json.dumps(found), json.dumps(found))
 
 
+HERE_BEFORE: set[str] = set()  # such as a harness.go of the Go that GitHub's Macs have
+
+
 def leftovers() -> set[str]:
     names = out("sudo find /opt /usr/local /Library /private/var/lib /private/var/db /private/etc /private/tmp /private/var/folders "
                 f"/private/var/root /private/var/at {HOME} -xdev \\( -path {HOME}/work -o -path {WORK} -o -path '{HOME}/actions-runner*' "
@@ -289,6 +292,8 @@ def leftovers() -> set[str]:
 
 def refusals() -> None:
     before = leftovers()
+    HERE_BEFORE.update(before)
+    note(f"names like TeamAI's that this Mac had before: {sorted(before)}")
     done = terminal("root", f"sudo CURL_CA_BUNDLE={WORK}/all.pem /bin/bash -c {shlex.quote(COMMAND)}", [])
     check("root is refused", done.code == 1 and "root" in done.text, done)
     shown = subprocess.run(["/bin/bash", "-c", COMMAND], capture_output=True, text=True, start_new_session=True, timeout=60,
@@ -419,7 +424,7 @@ def uninstall() -> None:
     time.sleep(3)
     done = terminal("uninstall", "teamai uninstall", KEEP)
     check("the next one finishes it", done.code == 0 and "Your data is still here" in done.text, done.text)
-    left = leftovers()
+    left = leftovers() - HERE_BEFORE
     named = {str(DATA), str(CONFIG), str(HOME / ".local/share/harness"), str(HOME / ".local/state/teamai"),
              str(HOME / ".local/share/teamai-backups")}
     check("only what it named is left", left <= named, left - named)
@@ -439,7 +444,8 @@ def come_back() -> None:
     back = out(f"cd / && sudo -u {OPERATOR} -H /bin/ls /private/var/lib/harness/repos/demo; cat /private/var/lib/harness/operator/own/note.md")
     check("so are the Operator's files", "linked" in back and "note" in back, back)
     done = terminal("delete", "teamai uninstall", DELETE)
-    check("with `delete` nothing is left", done.code == 0 and not leftovers(), (done.text, leftovers()))
+    left = leftovers() - HERE_BEFORE
+    check("with `delete` nothing is left", done.code == 0 and not left, (left, done.text))
     note(f"what else stays: {out('ls -ld /usr/local/bin /private/var/lib 2>&1')}")
 
 
