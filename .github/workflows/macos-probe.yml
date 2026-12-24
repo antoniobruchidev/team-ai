@@ -30,10 +30,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, macos-26]
+        os: [macos-15, macos-15-intel, macos-26, xcode-27] # the last is macOS 27 on an Apple chip
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      - run: sw_vers; uname -a; csrutil status
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
