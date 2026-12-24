@@ -22,6 +22,17 @@ from test_mac_sandbox import PY, _attack, _free, _left, _spawn, make_sandbox, sb
 pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform != "darwin", reason="needs a Mac")]
 
 
+async def _settled(sb) -> tuple[list, list]:
+    """_left(sb), once the sandbox's own async clean-up has caught up: a run's scratch folder is wiped by a task
+    that finishes a moment after the process exits, and _attack does not hand back the run to await."""
+    for _ in range(100):
+        left = _left(sb)
+        if left == ([], []):
+            return left
+        await asyncio.sleep(0.05)
+    return _left(sb)
+
+
 async def test_two_runs_at_once_cannot_reach_each_others_scratch_or_port(sb, tmp_path):
     """One run listens on an inbound port and leaves a secret in its scratch. Another, started at the same time, must
     not read the first run's scratch folder (both live under /private/tmp) nor connect to its port."""
@@ -53,7 +64,7 @@ async def test_two_runs_at_once_cannot_reach_each_others_scratch_or_port(sb, tmp
     finally:
         await victim.kill()
     assert got == [], got
-    assert _left(sb) == ([], [])
+    assert await _settled(sb) == ([], [])
 
 
 PROFILE_BREAKERS = [
@@ -86,7 +97,7 @@ async def test_metacharacters_in_a_mount_name_do_not_open_the_profile(sb, tmp_pa
     assert "wrote in the mount" in dict(got), (evil, got)   # the mount really works under its odd name
     assert [w for w, _ in got if w != "wrote in the mount"] == [], (evil, got)
     assert (store / "made").read_text() == "x"
-    assert _left(sb) == ([], [])
+    assert await _settled(sb) == ([], [])
 
 
 async def test_many_mounts_swapped_under_load_still_end_the_run_quickly(sb, tmp_path):
@@ -141,4 +152,4 @@ async def test_many_mounts_swapped_under_load_still_end_the_run_quickly(sb, tmp_
     import warnings
     warnings.warn(f"{count} mounts, CPU pinned: run ended {over:.2f} s after the swap")
     assert over < 3.0, f"the watch took {over:.2f} s to end the run with {count} mounts under load"
-    assert _left(sb) == ([], [])
+    assert await _settled(sb) == ([], [])
