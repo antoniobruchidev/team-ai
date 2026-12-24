@@ -148,9 +148,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
 - `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
-- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:447fa098-->
-- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:efc793d7-->
-- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:543b0183-->
+- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:3c6ed767-->
+- `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, and 26). <!--hash:63648334-->
+- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:10fe22e3-->
 
 ## backend/
 
