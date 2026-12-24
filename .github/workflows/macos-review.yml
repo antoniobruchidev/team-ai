@@ -1,0 +1,37 @@
+name: Mac review
+# A fresh reviewer's own attacks on the Mac sandbox. Only for the review branch, so it does not take Macs from
+# the main Mac work. The three macos-*.yml workflows are narrowed on this branch not to run for it.
+on:
+  push:
+    branches: [feat/macos-review-merged]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  review:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: A Python of our own, as the installer brings it
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/uv/uv" python install -q 3.13
+          PY="$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)"; echo "$PY"
+          echo "REVIEW_PYTHON=$PY" >> "$GITHUB_ENV"
+      - name: The reviewer's sandbox attacks, plus the existing sandbox suite
+        timeout-minutes: 30
+        run: |
+          "$REVIEW_PYTHON" -m venv backend/.venv
+          backend/.venv/bin/pip install -q './backend[dev]' requests
+          scripts/test.sh -ra tests/sandbox/test_review_attacks.py \
+            tests/sandbox/test_mac_sandbox.py tests/sandbox/test_mac_parts.py

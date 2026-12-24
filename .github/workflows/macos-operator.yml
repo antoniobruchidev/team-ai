@@ -2,7 +2,7 @@ name: Mac Operator
 on:
   workflow_dispatch: # by hand, for a commit whose files start only some of the three
   push:
-    branches: [feat/macos, "feat/macos-*"]
+    branches: [feat/macos, "feat/macos-*", "!feat/macos-review-merged"]
     paths: # GitHub runs only a few Macs at a time
       - "backend/app/operator/**"
       - "backend/app/api/operator*.py"
