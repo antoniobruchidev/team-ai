@@ -173,6 +173,7 @@ class OperatorService:
             raise RuntimeError(RESERVED_SLUG)
         if not self.settings.operator_os_user or self.settings.operator_dir is None:
             raise RuntimeError(NO_2B)
+        files.require_launcher(self.settings)
         if self._live(slug):
             raise RuntimeError("already running")
         await self._reap(slug)  # a session that ended on its own may still be cleaning up

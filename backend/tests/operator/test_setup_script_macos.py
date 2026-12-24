@@ -304,6 +304,11 @@ def test_a_record_is_read_as_it_was_written(tmp_path):
     assert (tmp_path / "record").stat().st_mode & 0o777 == 0o600
 
 
+def test_a_first_record_which_says_nothing_of_cron_is_still_read(tmp_path):
+    (tmp_path / "record").write_text(f"USER_GUID={GUID}\nGROUP_GUID={GUID}\nMADE_LIB=0\nMADE_BASE=1\n")
+    assert record(tmp_path, 'read_record; echo "$MADE_LIB $MADE_BASE $MADE_CRON"').stdout == "0 1 1\n"
+
+
 def test_there_may_be_no_record(tmp_path):
     assert record(tmp_path, "read_record || echo none").stdout == "none\n"
 

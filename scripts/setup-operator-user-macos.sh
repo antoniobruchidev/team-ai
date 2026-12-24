@@ -271,11 +271,11 @@ check_folders() {
 
 # --- the record of what this script made: root's file in root's folder, written before anything is made. The
 # user and the group carry the GUIDs in it, so another user or group of the same name is never taken for ours.
-USER_GUID="" GROUP_GUID="" MADE_LIB=0 MADE_BASE=0
+USER_GUID="" GROUP_GUID="" MADE_LIB=0 MADE_BASE=0 MADE_CRON=0
 
 write_record() {
-  (umask 077; printf 'USER_GUID=%s\nGROUP_GUID=%s\nMADE_LIB=%s\nMADE_BASE=%s\n' \
-    "$USER_GUID" "$GROUP_GUID" "$MADE_LIB" "$MADE_BASE" >"$RECORD.new")
+  (umask 077; printf 'USER_GUID=%s\nGROUP_GUID=%s\nMADE_LIB=%s\nMADE_BASE=%s\nMADE_CRON=%s\n' \
+    "$USER_GUID" "$GROUP_GUID" "$MADE_LIB" "$MADE_BASE" "$MADE_CRON" >"$RECORD.new")
   mv -f "$RECORD.new" "$RECORD"
 }
 
@@ -286,10 +286,10 @@ read_record() { # 1 when there is none; a record that is not whole, or not root'
     fail "the record $RECORD is not root's own file: nothing was changed"
   fi
   text="$(cat "$RECORD")"
-  line="^USER_GUID=($guid)"$'\n'"GROUP_GUID=($guid)"$'\n'"MADE_LIB=([01])"$'\n'"MADE_BASE=([01])\$"
+  line="^USER_GUID=($guid)"$'\n'"GROUP_GUID=($guid)"$'\n'"MADE_LIB=([01])"$'\n'"MADE_BASE=([01])("$'\n'"MADE_CRON=([01]))?\$"
   if ! [[ "$text" =~ $line ]]; then fail "the record $RECORD cannot be read: nothing was changed"; fi
   USER_GUID="${BASH_REMATCH[1]}" GROUP_GUID="${BASH_REMATCH[3]}"
-  MADE_LIB="${BASH_REMATCH[5]}" MADE_BASE="${BASH_REMATCH[6]}"
+  MADE_LIB="${BASH_REMATCH[5]}" MADE_BASE="${BASH_REMATCH[6]}" MADE_CRON="${BASH_REMATCH[8]:-1}" # none in the first records
 }
 
 # --- users and groups, which macOS keeps in its directory (dscl)
@@ -326,22 +326,28 @@ close_other_starts() {
   crontab -u "$OP_USER" -r >/dev/null 2>&1 </dev/null || true
   for list in "$CRON_DENY" "$AT_DENY"; do
     if [ -L "$list" ] || { [ -e "$list" ] && [ ! -f "$list" ]; }; then fail "$list is not a file: the Operator is not set up"; fi
+    if [ ! -e "$list" ]; then
+      # Without its lists macOS lets everybody use cron, but only root use at: a list of ours would open at to all.
+      if [ "$list" = "$AT_DENY" ]; then continue; fi
+      MADE_CRON=1
+      write_record
+    fi
     if [ -e "$list" ] && grep -F -x "$OP_USER" "$list" >/dev/null; then continue; fi
     if [ -s "$list" ] && [ -n "$(tail -c 1 "$list")" ]; then echo >>"$list"; fi # its last line has no end
     echo "$OP_USER" >>"$list" \
       || fail "macOS did not let this program write $list. Allow your terminal app in System Settings > Privacy & Security > Full Disk Access, then run this again."
-    chown root:wheel "$list"
   done
 }
 
-open_other_starts() { # nothing is left of ours; an empty at.deny stays, for without it only root may use at
+open_other_starts() { # the lists are again as they were found
   local list rest
   for list in "$CRON_DENY" "$AT_DENY"; do
     if [ -L "$list" ] || [ ! -f "$list" ]; then continue; fi
+    if ! grep -F -x "$OP_USER" "$list" >/dev/null; then continue; fi
     rest="$(grep -v -F -x "$OP_USER" "$list" || true)"
     if [ -n "$rest" ]; then printf '%s\n' "$rest" >"$list"; else : >"$list"; fi
   done
-  if [ ! -s "$CRON_DENY" ]; then rm -f "$CRON_DENY"; fi
+  if [ "$MADE_CRON" -eq 1 ] && [ ! -s "$CRON_DENY" ]; then rm -f "$CRON_DENY"; fi
 }
 
 # --- the given Python
@@ -608,6 +614,9 @@ if [ ! -e "$SUDOERS" ]; then pty_text | put_rule; fi
 close_other_starts
 if ! (as_operator /usr/bin/crontab -l </dev/null 2>&1 || true) | grep -F "not allowed" >/dev/null; then
   fail "macOS still lets $OP_USER make jobs for cron, which would run outside its session: is it in /private/var/at/cron.allow?"
+fi
+if ! (as_operator /usr/bin/at -l </dev/null 2>&1 || true) | grep -F "permission" >/dev/null; then
+  fail "macOS still lets $OP_USER make jobs for at, which would run outside its session: is it in /private/var/at/at.allow?"
 fi
 
 #    Its private home: 700, or 750 with --owner-reads-home, when the owner, in its group, reads the transcripts

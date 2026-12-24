@@ -6,6 +6,12 @@
 #   scripts/clone-operator-repo.sh [NAME]
 set -euo pipefail
 
+# There `sudo -u` would leave the operator's program in your desktop session, where it could act as you.
+if [ "$(uname -s)" = Darwin ]; then
+  echo "this script is only for Linux: on a Mac use the git clone command that scripts/setup-operator-user-macos.sh prints at its end" >&2
+  exit 1
+fi
+
 SRC=/var/lib/harness/repos
 DEST=/media/dev/operator-repos
 OP_USER=harness-operator
