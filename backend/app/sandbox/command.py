@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from .core import Limits, Mount
@@ -137,7 +138,7 @@ def lay_out(mounts: list[Mount], python_paths: list[Path] = ()) -> list[Mount]:
             raise ValueError(f"{m.inside} is a place of the sandbox's own")
         around = next((k for k in kept if _under(place, k.inside)), None)
         if around is None:
-            kept.append(Mount(m.host, place, m.writable))
+            kept.append(replace(m, inside=place))
         elif os.path.normpath(around.host / os.path.relpath(place, around.inside)) != os.path.normpath(m.host) \
                 or around.writable != m.writable:
             raise ValueError(f"{m.inside} lies inside {around.inside}, which is another folder of this run")

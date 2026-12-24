@@ -209,20 +209,24 @@ class AppService(NodeType):
             raise NodeError(why)
         if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
             raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
-        mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host.for_mount(), s.inside, s.writable) for s in storage]
-        watched = []
-        for sm in storage:
-            if sm.writable:
-                with sm.open() as folder:
-                    watched.append((sm, await start_size(folder, sm)))
+        bases: dict[tuple, int] = {}  # each folder's size when the app first got it: a restart does not begin anew
         loopback = free_port()
 
         async def launch() -> SandboxedApp:
             """The app spawned and listening on `loopback`; a restart launches it again the same way."""
             folders: dict[str, Folder] = {}
             try:
-                for sm, _ in watched:  # opened again at each launch: the owner may have made the folder anew
-                    folders[sm.port] = sm.open()
+                watched = []
+                for sm in storage:  # opened again at each launch: the owner may have made the folder anew
+                    if sm.writable:
+                        folder = folders[sm.port] = sm.open()
+                        at = os.fstat(folder.fd)
+                        key = (sm.port, at.st_dev, at.st_ino)
+                        if key not in bases:
+                            bases[key] = await start_size(folder, sm)
+                        watched.append((sm, bases[key]))
+                mounts = [Mount(Path(m), m) for m in real] + [
+                    Mount(s.host.for_mount(), s.inside, s.writable, folders.get(s.port)) for s in storage]
                 spawned = await get_sandbox().spawn(
                     [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
                     network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),

@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from app.config import Settings
+from app.nodes import subprocess_runner
+from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, systemd
 from app.sandbox.command import FETCH_SCRIPT
 from test_mount_links import PY, _answer, _start, sb  # noqa: F401
@@ -190,3 +192,27 @@ async def test_the_sandbox_sweeps_when_it_starts(sb, tmp_path):
         if left.is_dir():
             (left / "s").unlink(missing_ok=True)
             left.rmdir()
+
+
+async def test_the_folder_that_is_measured_is_the_one_the_run_gets(sb, tmp_path, monkeypatch):
+    """Another real folder of that name when the run starts: the size limit would watch one, the run fill the other."""
+    top = tmp_path.resolve()
+    (top / "s").mkdir()
+    (top / "other").mkdir()
+    real = systemd._HandOver
+
+    def late(mounts):
+        (top / "s").rename(top / "aside")
+        (top / "other").rename(top / "s")
+        return real(mounts)
+
+    monkeypatch.setattr(systemd, "_HandOver", late)
+    monkeypatch.setattr(subprocess_runner, "get_sandbox", lambda: sb)
+    monkeypatch.setattr(subprocess_runner, "STORAGE_FIRST_CHECK_S", 0.5)
+    monkeypatch.setattr(subprocess_runner, "STORAGE_CHECK_S", 0.2)
+    code = "import time\nopen('/storage/s/big', 'wb').write(b'x' * 3_000_000)\ntime.sleep(20)\nout = 1"
+    with pytest.raises(NodeError, match="storage full"):
+        await subprocess_runner.run_python(
+            code, {}, ["out"], 40, print, lambda: False, python=PY, limits=Limits(memory_mb=512),
+            storage=[StorageMount("s", top / "s", "/storage/s", True, 1_000_000, "folder", storage_id="s")])
+    assert (top / "aside/big").exists() and not list((top / "s").iterdir())

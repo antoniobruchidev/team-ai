@@ -439,7 +439,7 @@ async def _run_python(
     if storage:
         inputs = dict(inputs)
         for sm in storage:
-            mount = Mount(sm.host.for_mount(), sm.inside, sm.writable)
+            mount = Mount(sm.host.for_mount(), sm.inside, sm.writable, folders.get(sm.port))
             mounts.append(mount)
             inputs[sm.port] = sandbox.path_inside(mount)
     watched = [sm for sm in storage if sm.writable]

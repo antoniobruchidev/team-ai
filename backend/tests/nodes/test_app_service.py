@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -278,6 +279,50 @@ async def test_the_relaunch_spawns_the_same_app_on_the_same_port(monkeypatch, tm
         assert await accepts(loopback)
     finally:
         await again.stop()
+
+
+async def test_the_size_limit_is_counted_in_the_folder_that_the_app_gets(monkeypatch, tmp_path):
+    """Another run may put another real folder in its place at any moment, also between two starts of the app."""
+    from types import SimpleNamespace
+    from app.nodes.base import StorageMount
+    from app.nodes.builtin import app_service
+
+    top = tmp_path.resolve()
+    for name, size in (("s", 10), ("other", 5000)):
+        (top / name).mkdir()
+        (top / name / "f").write_bytes(b"x" * size)
+    own = (top / "s").stat().st_ino
+    seen = []
+
+    class Sandbox(_HostSandbox):
+        async def spawn(self, argv, **kw):
+            [mount] = kw["mounts"]
+            seen.append(os.fstat(mount.folder.fd).st_ino)
+            return await super().spawn(argv, **kw)
+
+    class Keeping:
+        async def start(self, ctx, service, *, exposed, relaunch=None):
+            self.service, self.relaunch = service, relaunch
+            return dict(service.addresses)
+
+    monkeypatch.setattr(app_service, "get_sandbox", lambda sb=Sandbox(): sb)
+    real, bases = app_service.SandboxedApp, []
+    monkeypatch.setattr(app_service, "SandboxedApp", lambda s, a, watched, folders: bases.append(watched[0][1]) or real(
+        s, a, watched, folders))
+    sm = StorageMount("s", top / "s", "/storage/s", True, 10 ** 9, "folder")
+    services, config = Keeping(), _cfg(program=PY, args=["-x"], storage=["s"])
+    ctx = SimpleNamespace(services=services, storage_mounts=lambda *a: [sm], approved=lambda texts: True)
+    await AppService().run(ctx, {}, config)
+    await services.service.stop()
+    (top / "s/f").write_bytes(b"x" * 700)  # what the app wrote still counts after a restart
+    await (await services.relaunch()).stop()
+    (top / "s").rename(top / "aside")
+    (top / "other").rename(top / "s")
+    await (await services.relaunch()).stop()
+    (top / "s").rename(top / "other")
+    (top / "aside").rename(top / "s")
+    await (await services.relaunch()).stop()
+    assert seen == [own, own, (top / "other").stat().st_ino, own] and bases == [10, 10, 5000, 10]
 
 
 async def test_a_config_with_problems_never_spawns(monkeypatch):

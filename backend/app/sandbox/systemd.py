@@ -119,7 +119,7 @@ class _HandOver:
         try:
             for m in mounts:
                 try:
-                    self.held.append(open_mount(m.host))
+                    self.held.append(os.dup(m.folder.fd) if m.folder else open_mount(m.host))
                 except OSError as e:
                     why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
                     raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None

@@ -18,7 +18,7 @@ from app.nodes.base import StorageMount
 from app.nolinks import StoragePath
 
 APP = Path(__file__).parents[1] / "app"
-ABOUT = re.compile(r"[Ss]torage|\bMount\(|\bFolder\b|open_mount")  # a module that says one of these is looked at
+ABOUT = re.compile(r"[Ss]torage|\bMount\b|\bFolder\b|open_mount")  # a module that says one of these is looked at
 ALSO = ("render/", "api/thumbs.py")  # they get what is in a Storage folder from their callers
 
 OS = set("""open stat lstat listdir scandir walk fwalk mkdir makedirs unlink remove rmdir removedirs rename renames
@@ -112,8 +112,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     },
     "nodes/builtin/app_service.py": {
         "_real": ("os.path.realpath", ONCE),
-        "AppService.run": (".for_mount .open", FOLDER),
-        "AppService.run.launch": (".open", FOLDER),
+        "AppService.run.launch": (".for_mount .open", FOLDER),
     },
     "nodes/builtin/docker_service.py": {
         "podman_status": ("os.path.exists", PROGRAM),
@@ -147,6 +146,8 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
         "_write_archive": ".mkdir .open .read_bytes .unlink"}.items()},
     "render/hosting.py": {"host": (".touch", FOLDER)},
     "sandbox/command.py": {"_top_dir": (".is_symlink .readlink", "the system's /bin, /lib and such")},
+    "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir os.path.realpath",
+                                                    OWN + ", but for the one environment a build of it writes in")},
     "sandbox/systemd.py": {
         "_sweep_hand_overs": ("open_unlinked", "below the open runtime folder, following no link"),
         "_HandOver.__init__": ("open_mount os.open tempfile.mkdtemp", "opens with no link followed; the socket's folder is OWN"),
