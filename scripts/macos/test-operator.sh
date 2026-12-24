@@ -303,9 +303,9 @@ echo "== keyboard, microphone, camera and display, measured (person is the deskt
 # length of these checks its "claude" is the tool. Each check first proves the capability as the person (the control);
 # if the control cannot be shown on this runner, the check is INCONCLUSIVE and fails loudly rather than passing.
 person_m() { (cd / && limit 30 "$MEASURE_BIN" "$@" 2>&1); }
-# Measure as the Operator, via the launcher. Not wrapped in limit(): that perl-execs its first word, which here is
-# the shell function as_owner, not a program. The tool bounds its own time (tap runs for the seconds it is given).
-op_m() { (cd / && as_owner sudo -n -H -- $RUN claude "$@" 2>&1); }
+# Measure as the Operator, via the launcher. limit() must exec a program, not the as_owner function, so sudo is
+# spelled out here; the bound is kept so a call that blocks in the Operator's session cannot hang the whole run.
+op_m() { (cd / && limit 40 sudo -n -u "$OWNER" -H sudo -n -H -- $RUN claude "$@" 2>&1); }
 if [ ! -x "$MEASURE_BIN" ]; then
   no "keys, mic and camera are not measured: the tool did not build"
 else
