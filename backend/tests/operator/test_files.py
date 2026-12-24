@@ -270,10 +270,10 @@ def test_system_prompt_names_the_repos_folder():
 
 
 def test_the_repos_folder_is_in_the_settings_file_never_a_flag(tmp_path, monkeypatch):
-    monkeypatch.setattr(files, "_MAC", False)
     """--add-dir asks "Adding a new directory ... trust?" in every new conversation, and an unattended
     start waits there. A folder named in the settings file is part of the workspace without a question
     (checked against the real CLI as the Operators' user, 2026-12-03)."""
+    monkeypatch.setattr(files, "_MAC", False)
     repos = Path("/var/lib/harness/repos")
     s = _os_user_settings(operator_repos=repos)
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
