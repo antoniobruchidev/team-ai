@@ -187,6 +187,8 @@ def _finish_upgrade(ctx: Ctx) -> int:
                 ctx.sys.say(f"The new version stays, but this part is not done: {step.name}. {error}\n"
                             f"To finish it, run: {COMMAND}")
     _set_up_operator_again(ctx, journal)
+    if mac.HERE:
+        voice.after_upgrade(ctx)
     upgrade.clean_up(ctx.sys, ctx.paths, journal)
     if mac.HERE and (not ctx.state.agents or not subscription.needs_repair(ctx.state)):
         mac.delete_other_pythons(ctx.paths.root)  # nothing uses them any more

@@ -222,7 +222,7 @@ def _columns(sys: System) -> int:
 def open_signed_in(ctx: "Ctx", workflow: str = "") -> None:
     """Opens TeamAI in the browser, signed in, or shows the link where there is no desktop."""
     sys = ctx.sys
-    _check_running(sys)
+    _check_running(ctx)
     service.hide_tokens(sys, ctx.paths)
     backend = ctx.paths.app / "backend"
     made = sys.run([str(backend / ".venv/bin/python"), "-m", "app.tokens", "url", "--base",
@@ -246,12 +246,12 @@ def open_signed_in(ctx: "Ctx", workflow: str = "") -> None:
                     f"link there: ssh -L {service.PORT}:127.0.0.1:{service.PORT} <this computer>")
 
 
-def _check_running(sys: System) -> None:
-    if service.is_running(sys):
+def _check_running(ctx: "Ctx") -> None:
+    if service.is_running(ctx.sys):
         return
-    if service.port_is_taken(sys):  # the link would hand it the owner's token
+    if service.port_is_taken(ctx.sys):  # the link would hand it the owner's token
         raise StepFailed(service.PORT_TAKEN)
-    raise StepFailed("TeamAI is not running. To start it, run: " + service.HOW_TO_START)
+    raise StepFailed(service.not_running(ctx.sys, ctx.paths))
 
 
 def _open_browser(sys: System, link: str) -> bool:
@@ -292,6 +292,7 @@ _LEFT_OUT = {
                           f"{subscription.GUIDE}",
     NOT_WANTED: "TeamAI on a phone, with voice, the terminal password and pairing",
     voice.SKIPPED: "Talking to the Operator by voice",
+    voice.BLOCKED: "Voice: it is not known that TeamAI itself reaches the service on the other computer. " + mac.NETWORK,
     PASSWORD: "The terminal password, so a phone cannot run commands here",
     PAIRING: "Pairing a phone",
 }
@@ -299,7 +300,7 @@ _LEFT_OUT = {
 
 def finish(ctx: "Ctx") -> None:
     sys, paths, state = ctx.sys, ctx.paths, ctx.state
-    _check_running(sys)
+    _check_running(ctx)
     left_out = dict(_LEFT_OUT)
     if service.SANDBOX in state.skipped:
         problem = service.sandbox_problem(paths)
@@ -309,13 +310,14 @@ def finish(ctx: "Ctx") -> None:
             state.skipped = [item for item in state.skipped if item != service.SANDBOX]
     skipped = set(state.skipped)
     if state.phone != "yes" or vpn.SKIPPED in skipped:
-        skipped = skipped - {vpn.SKIPPED, voice.SKIPPED, PASSWORD, PAIRING} | {NOT_WANTED}
+        skipped = skipped - {vpn.SKIPPED, voice.SKIPPED, voice.BLOCKED, PASSWORD, PAIRING} | {NOT_WANTED}
     lines = [f"TeamAI {service.installed_version(paths)} is installed. {service.RUNS}"]
     if state.agents and subscription.SKIPPED not in skipped:
         lines.append(f"The Operator works with {' and '.join(subscription.NAMES[agent] for agent in state.agents)}.")
     if NOT_WANTED not in skipped:
         works = [text for name, text in ((voice.SKIPPED, "voice"), (PASSWORD, "the terminal password"),
-                                         (PAIRING, "a paired phone")) if name not in skipped]
+                                         (PAIRING, "a paired phone"))
+                 if name not in skipped and not (name == voice.SKIPPED and voice.BLOCKED in skipped)]
         lines.append(f"On your phone: {env_get(paths.app / '.env', 'HARNESS_PUBLIC_URL')}"
                      + (f", with {', '.join(works)}" if works else ""))
     if state.restart_needed:

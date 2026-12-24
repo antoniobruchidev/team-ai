@@ -1453,8 +1453,11 @@ from pathlib import Path
 import app.installer.cli
 from app.installer import cli, service, uninstall, upgrade
 assert "yaml" not in sys.modules
+before = set(sys.modules)
 sys.path.append(sys.argv[1])
 from tests.installer import test_uninstall as t
+for name in set(sys.modules) - before:
+    del sys.modules[name]  # what only the tests loaded hides no late import
 top = Path(sys.argv[2])
 service.BASE, service.POLL_S, service.SYSTEM_ROOT = "http://127.0.0.1:1", 0.01, top / "system"
 paths = t.dataclass_paths(top)

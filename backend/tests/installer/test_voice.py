@@ -1,5 +1,6 @@
 """The voice step. The transcribe service is a made-up one on a free port, uv and transcribe are made-up
 commands; no network, no real service, no real home."""
+import io
 import json
 import re
 import threading
@@ -458,6 +459,27 @@ def test_a_port_that_another_program_uses(ctx, home, server):
     c = ctx(Computer(["y", ""], home, server, {"ss -ltnH": Result(0, "LISTEN 0 5 127.0.0.1:1 0.0.0.0:*\n", "")}))
     voice.run(c)
     assert failed(c) and "uses port 1." in shown(c) and not any("install" in call for call in c.sys.calls)
+
+
+# --- through TeamAI, for a Mac ---
+
+@pytest.mark.parametrize("code,answer,problem", [
+    (200, {"text": HEARD}, ""), (200, {"text": ""}, "no text came back."), (500, ["x"], "error 500."),
+    (502, {"detail": "transcribe service unreachable: ConnectError"}, "transcribe service unreachable: ConnectError.")])
+def test_the_running_teamai_makes_the_text(ctx, home, server, monkeypatch, code, answer, problem):
+    c, asked = ctx(Computer([], home, server)), []
+    (c.paths.config / "owner_token").write_text("the-owners\n")
+
+    def send(request, timeout):
+        asked.append((request.full_url, request.unredirected_hdrs["Authorization"], request.data))
+        if code != 200:
+            raise urllib.error.HTTPError(request.full_url, code, "x", {}, io.BytesIO(json.dumps(answer).encode()))
+        return json.dumps(answer).encode()
+    monkeypatch.setattr(voice, "_send", send)
+    assert voice._through_teamai(c.paths) == problem
+    (address, token, body), = asked
+    assert address == f"{voice.service.BASE}/api/voice/transcribe" and token == "Bearer the-owners"
+    assert b'name="audio"; filename="voice-test.ogg"' in body and voice.CLIP.read_bytes() in body
 
 
 # --- the test recording ---

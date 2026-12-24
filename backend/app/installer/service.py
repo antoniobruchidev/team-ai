@@ -22,7 +22,7 @@ from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK, opens_profile
 
 from . import mac
 from .state import RECORD, Paths, State, env_get, write_private
-from .system import Result, StepFailed, System
+from .system import Result, SaysWhatNext, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/setup-and-run.md"
@@ -40,9 +40,7 @@ POLL_S = 2.0  # each look at the service adds lines to the log
 PORT_TAKEN = (f"Port {PORT}, which TeamAI uses, is taken by another program or another TeamAI. Stop it "
               "first. To see which one it is, run: "
               + (f"sudo lsof -nP -iTCP:{PORT} -sTCP:LISTEN" if mac.HERE else f"sudo ss -ltnp 'sport = :{PORT}'"))
-# For a person. systemd starts it before the login too.
-HOW_TO_START = f"launchctl bootstrap gui/{os.getuid()} {mac.agent_file(Path.home())}" if mac.HERE else "systemctl --user start teamai"
-HOW_TO_LOOK = f"tail -n 50 {mac.service_log()}" if mac.HERE else "journalctl --user -u teamai"
+HOW_TO_LOOK = f"tail -n 50 {shlex.quote(str(mac.service_log()))}" if mac.HERE else "journalctl --user -u teamai"
 RUNS = ("It runs in the background and starts when you log in to this Mac, not before. While the Mac sleeps, TeamAI "
         "rests too." if mac.HERE else "It runs in the background and starts with the computer.")
 
@@ -280,7 +278,21 @@ def _refuse_another_unit(paths: Paths) -> None:
 
 def _write_unit(paths: Paths) -> None:
     """In one step: a cut leaves the old one or this one."""
+    if mac.HERE:
+        _check_agents_folder(paths.unit.parent)
     write_private(paths.unit, unit_text(paths))
+
+
+def _check_agents_folder(folder: Path) -> None:
+    """Some programs leave ~/Library/LaunchAgents to root. The same command again would stop here again."""
+    if not folder.is_dir() or os.access(folder, os.W_OK | os.X_OK):
+        return
+    place = shlex.quote(str(folder))
+    anothers = folder.stat().st_uid != os.getuid()
+    repair = f"sudo chown {shlex.quote(account())} {place}" if anothers else f"chmod u+rwx {place}"
+    raise SaysWhatNext(f"TeamAI cannot be set to start when you log in, because your account may not write to {folder}"
+                       + (", which belongs to another user of this Mac" if anothers else "")
+                       + f". To repair that, run:\n  {repair}\nThen go on with:\n  {COMMAND}")
 
 
 def _mend_unit(sys: System, paths: Paths) -> None:
@@ -342,6 +354,22 @@ def why_not_working(sys: System, paths: Paths) -> str:
     except StepFailed as error:
         return str(error)
     return ""
+
+
+def not_running(sys: System, paths: Paths) -> str:
+    """What to tell a person when it does not answer, with a command that works as things are."""
+    if not mac.HERE:
+        return "TeamAI is not running. To start it, run: systemctl --user start teamai"
+    if not paths.unit.exists():
+        return f"TeamAI is not running, and what starts it is not there: {paths.unit}\nTo repair it, run: {COMMAND}"
+    state = _service(sys).active
+    start = mac.start_by_hand(sys, paths.unit)
+    if state == "inactive":
+        return f"TeamAI is not running. To start it, run: {start}"
+    if state == "active":
+        return f"TeamAI is still starting, or does not answer. Try again in a minute. To see what it does, run: {HOW_TO_LOOK}"
+    return (f"TeamAI keeps failing: macOS has started it, and it ended again. To see why, run: {HOW_TO_LOOK}\n"
+            f"Once that is repaired, start it with: {start}")
 
 
 def unit_is_current(paths: Paths) -> bool:

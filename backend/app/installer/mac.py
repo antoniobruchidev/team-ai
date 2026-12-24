@@ -6,10 +6,12 @@ Code, whose sign-in may be in their Keychain. So it starts at the login and not 
 
 Every program is named by its whole path: macOS lets sudo look through the person's own PATH, where Homebrew may have
 others by the same names. Standard library only: an upgrade runs this while the Python environment's files move."""
+import ctypes
 import fcntl
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys as python
@@ -26,6 +28,7 @@ AGENT = "dev.antoniobruchi.teamai"  # as in scripts/install.sh
 LIB = "/private/var/lib"  # where the Operator's folders are: /var is a link
 SCRATCH = Path("/private/tmp")  # as app.sandbox.macos has it
 APPLICATIONS = Path("/Applications")
+HOMEBREW = ("/opt/homebrew/bin", "/usr/local/bin")
 ENVIRONMENTS = ("library-envs", "test-scratch")  # in the data folder; the sandbox gets folders in them
 PORT = 7440  # as service.py has it
 UNLOAD_S, POLL_S = 40.0, 0.2  # launchd gives TeamAI 20 seconds to end
@@ -37,6 +40,11 @@ _PROGRAMS = {"chmod": "/bin/chmod", "chown": "/usr/sbin/chown", "cp": "/bin/cp",
              "install": "/usr/bin/install", "launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "mkdir": "/bin/mkdir",
              "mv": "/bin/mv", "netstat": "/usr/sbin/netstat", "open": "/usr/bin/open", "pkill": "/usr/bin/pkill", "ps": "/bin/ps",
              "rm": "/bin/rm", "rmdir": "/bin/rmdir", "sh": "/bin/sh", "tar": "/usr/bin/tar"}
+NETWORK = ("macOS asks you before a program that runs in the background, as TeamAI does, may reach other devices in your "
+           "network. It does not ask for what the Terminal app starts. If a window asks about the local network, click "
+           "Allow. If there is none, or you clicked something else: open System Settings, Privacy & Security, Local Network, "
+           "and switch TeamAI on. It is probably listed by the name of its Python, such as python3.13.")
+_LIBC = ctypes.CDLL(None, use_errno=True) if HERE else None  # now: a program that deletes itself cannot load it later
 _FULL_SYNC, _SYNC_AND_WAIT = getattr(fcntl, "F_FULLFSYNC", None), 0x01 | 0x02  # SYNC_VOLUME_FULLSYNC, SYNC_VOLUME_WAIT
 
 
@@ -60,9 +68,7 @@ def flush(fd: int) -> None:
 
 def sync_volume(folder: Path) -> None:
     """What `sync -f` does on Linux: all of the folder's file system is on the disk when this returns."""
-    import ctypes
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.sync_volume_np(os.fsencode(folder), _SYNC_AND_WAIT):
+    if _LIBC.sync_volume_np(os.fsencode(folder), _SYNC_AND_WAIT):
         number = ctypes.get_errno()
         raise OSError(number, os.strerror(number))
 
@@ -75,10 +81,14 @@ def copy_command(source: Path, target: Path, *, share: bool = False) -> list[str
 
 
 def git() -> str:
-    """One that works, as scripts/install.sh found it: /usr/bin/git opens a dialog until Apple's tools are there."""
-    if not subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=60).returncode:
+    """One that works, as scripts/install.sh finds it. /usr/bin/git opens a dialog until Apple's tools are there, and
+    then it can still refuse, such as when an update of Xcode has a new licence."""
+    def works(*command: str) -> bool:
+        return not subprocess.run(command, capture_output=True, timeout=60).returncode
+    if works("/usr/bin/xcode-select", "-p") and works("/usr/bin/git", "--version"):
         return "/usr/bin/git"
-    return next((place for place in ("/opt/homebrew/bin/git", "/usr/local/bin/git") if os.access(place, os.X_OK)), "git")
+    return next((f"{folder}/git" for folder in HOMEBREW
+                 if all(os.access(f"{folder}/{name}", os.X_OK) for name in ("git", "git-upload-pack"))), "git")
 
 
 # --- the Python that the installer brings ---
@@ -204,14 +214,26 @@ def load(sys: System, agent: Path, *, restart: bool) -> str:
         return ""
     if active != "inactive" and (problem := unload(sys)):
         return problem
-    switches = sys.run([program("launchctl"), "print-disabled", _domain()])
-    if re.search(rf'"{re.escape(AGENT)}" => (disabled|true)', switches.out):
+    if _is_switched_off(sys):
         sys.run([program("launchctl"), "enable", f"{_domain()}/{AGENT}"])
     done = sys.run([program("launchctl"), "bootstrap", _domain(), str(agent)])
     if not done.code:
         return ""
     return (f"{_said(done)}\nIf you switched TeamAI off in System Settings, under General, Login Items & Extensions, switch "
             "it on there: it is listed as python3 or by the name of who made that.")
+
+
+def _is_switched_off(sys: System) -> bool:
+    switches = sys.run([program("launchctl"), "print-disabled", _domain()])
+    return bool(re.search(rf'"{re.escape(AGENT)}" => (disabled|true)', switches.out))
+
+
+def start_by_hand(sys: System, agent: Path) -> str:
+    """The command for a person. launchd refuses to load what is loaded, and what was switched off."""
+    if is_loaded(sys):
+        return f"launchctl kickstart {_domain()}/{AGENT}"
+    enable = f"launchctl enable {_domain()}/{AGENT} && " if _is_switched_off(sys) else ""
+    return f"{enable}launchctl bootstrap {_domain()} {shlex.quote(str(agent))}"
 
 
 def unload(sys: System) -> str:

@@ -24,6 +24,10 @@ class Declined(Exception):
     """The person said no to a sudo command."""
 
 
+PASSWORD = ("If macOS asks for a password now or later, it is the one you log in to this Mac with. Nothing shows while you "
+            "type it: type it and press Enter." if sys.platform == "darwin" else "")
+
+
 class StepFailed(Exception):
     """str() is the sentence shown to the person."""
 
@@ -46,6 +50,7 @@ class System:
         self.stdout = stdout or sys.stdout
         self.log_may_fail = False  # for work that a full disk must not leave half done
         self.put_off = False  # the person said no to a restart of TeamAI in this run
+        self._told_password = not PASSWORD
         self._hidden: set[str] = set()
         self._approved: set[tuple[str, ...]] = set()
 
@@ -102,6 +107,7 @@ class System:
             raise ValueError("An attached command reads the terminal, so it takes no input.")
         command = ["sudo", *argv]
         self.say(why)
+        self._tell_password()
         self.say(f"    {shlex.join(command)}")
         if not self.yes("Run it?", default=False):
             raise Declined(self.mask(shlex.join(command)))
@@ -117,11 +123,18 @@ class System:
         if all(tuple(command) in self._approved for command in commands):
             return
         self.say(why)
+        self._tell_password()
         for command in commands:
             self.say(f"    {shlex.join(command)}")
         if not self.yes("Allow these commands?", default=False):
             raise Declined(self.mask("; ".join(shlex.join(command) for command in commands)))
         self._approved.update(tuple(command) for command in commands)
+
+    def _tell_password(self) -> None:
+        """Once. sudo itself says only "Password:", and asks again after some minutes."""
+        if not self._told_password:
+            self._told_password = True
+            self.say(PASSWORD)
 
     def run_approved(self, argv: list[str], *, timeout: float | None = 60, cwd: str | None = None,
                      private: bool = False, read_from: BinaryIO | None = None,

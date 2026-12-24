@@ -16,6 +16,7 @@ import pytest
 
 MODULES = ["system", "mac", "mac_agent", "state", "pack", "unpack", "service", "subscription", "vpn", "voice", "phone",
            "upgrade", "uninstall", "merge", "cli"]
+BACKEND = Path(__file__).resolve().parents[2]
 OLD, NEW = "3.13.17-20261101", "3.13.18-20261215"
 LABEL = "dev.antoniobruchi.teamai"
 RUNNING = "gui/501/{label} = {{\n\tactive count = 1\n\tstate = running\n\n\tprogram = x\n\truns = {runs}\n\tpid = {pid}\n" \
@@ -41,6 +42,7 @@ def m(monkeypatch, tmp_path):
     monkeypatch.setattr(loaded.mac, "group_number", lambda name: 350)
     monkeypatch.setattr(loaded.mac, "mounts", list)
     monkeypatch.setattr(loaded.mac, "sync_volume", lambda folder: None)
+    loaded.git = loaded.mac.git
     monkeypatch.setattr(loaded.mac, "git", lambda: "git")
     monkeypatch.setattr(loaded.mac, "POLL_S", 0.01)
     monkeypatch.setattr(loaded.mac, "UNLOAD_S", 0.05)
@@ -163,6 +165,67 @@ def test_one_that_was_switched_off_is_switched_on(m, tmp_path):
     launchd.disabled = True
     m.mac.load(launchd.sys, tmp_path / "x", restart=False)
     assert launchd.calls[0] == f"/bin/launchctl enable gui/{os.getuid()}/{LABEL}"
+
+
+@pytest.mark.parametrize("loaded,state,off,said", [
+    (False, "", False, f"To start it, run: launchctl bootstrap gui/{os.getuid()} "),
+    (False, "", True, f"To start it, run: launchctl enable gui/{os.getuid()}/{LABEL} && launchctl bootstrap gui/{os.getuid()} "),
+    (True, "spawn scheduled", False, "keeps failing"), (True, "running", False, "still starting, or does not answer")])
+def test_what_to_do_when_teamai_does_not_answer(m, paths, loaded, state, off, said):
+    """launchd refuses to load a job that it has: "Bootstrap failed: 5"."""
+    m.service._write_unit(paths)
+    launchd = Launchd(m)
+    launchd.loaded, launchd.state, launchd.runs, launchd.disabled = loaded, state, 3, off
+    with pytest.raises(m.system.StepFailed) as told:
+        m.phone.open_signed_in(m.cli.Ctx(launchd.sys, paths, m.state.State.load(paths)))
+    assert said in str(told.value) and ("launchctl bootstrap" in str(told.value)) != loaded
+    assert loaded == ("Library/Logs/TeamAI/teamai.log" in str(told.value))
+    assert ("launchctl kickstart" in str(told.value)) == (state == "spawn scheduled")
+
+
+def test_what_to_do_when_the_agent_is_gone(m, paths):
+    assert m.service.COMMAND in m.service.not_running(Launchd(m).sys, paths)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root may write everywhere")
+@pytest.mark.parametrize("anothers", [True, False])
+def test_a_folder_for_agents_that_the_person_may_not_write_to(m, paths, monkeypatch, anothers):
+    paths.unit.parent.mkdir(parents=True)
+    paths.unit.parent.chmod(0o500)
+    me, name = os.getuid(), m.service.account()
+    monkeypatch.setattr(m.service, "account", lambda: name)
+    monkeypatch.setattr(m.service.os, "getuid", lambda: me + anothers)
+    try:
+        with pytest.raises(m.system.SaysWhatNext) as told:
+            m.service._write_unit(paths)
+    finally:
+        paths.unit.parent.chmod(0o700)
+    assert (f"sudo chown {m.service.account()} {paths.unit.parent}" if anothers else f"chmod u+rwx {paths.unit.parent}") in str(told.value)
+    assert m.service.COMMAND in str(told.value)
+
+
+def test_the_password_is_explained_once_and_before_the_first_command(m):
+    launchd = Launchd(m, answers=["y", "y"])
+    launchd.sys.sudo("Why.", ["first"])
+    launchd.sys.approve("Why not.", [["sudo", "second"]])
+    assert launchd.said.count("the one you log in to this Mac with. Nothing shows while you type") == 1
+    assert launchd.said.index("Nothing shows") < launchd.said.index("sudo first")
+
+
+@pytest.mark.parametrize("apples,homebrews,found", [
+    (0, ["git", "git-upload-pack"], "/usr/bin/git"), (69, ["git", "git-upload-pack"], "homebrew"), (69, ["git"], "git"),
+    (None, ["git", "git-upload-pack"], "homebrew")])
+def test_a_git_that_works(m, monkeypatch, tmp_path, apples, homebrews, found):
+    """69: a licence that nobody accepted. None: Apple's tools are not there, and its git would open a dialog."""
+    for name in homebrews:
+        (tmp_path / name).touch(0o755)
+
+    def run(command, **_):
+        assert apples is not None or command[0] != "/usr/bin/git"
+        return SimpleNamespace(returncode=(2 if apples is None else 0) if "xcode-select" in command[0] else apples)
+    monkeypatch.setattr(m.mac, "HOMEBREW", (str(tmp_path / "none"), str(tmp_path)))
+    monkeypatch.setattr(m.mac.subprocess, "run", run)
+    assert m.git() == (f"{tmp_path}/git" if found == "homebrew" else found)
 
 
 def test_the_agent_is_known_as_ours_and_another_is_not(m, paths):
@@ -493,6 +556,58 @@ def operator(m, paths):
     return state
 
 
+LATE = """\
+import os, sys, subprocess, urllib.request  # as this system has them
+from pathlib import Path
+from types import SimpleNamespace
+top = Path(sys.argv[2])
+platform, sys.platform = sys.platform, "darwin"
+from app.installer import cli, mac, service, state, system, uninstall
+sys.platform = platform
+before = set(sys.modules)
+sys.path.append(sys.argv[1])
+from tests.installer import test_mac as t
+for name in set(sys.modules) - before:
+    del sys.modules[name]  # what only the tests loaded hides no late import
+service.BASE, service.SYSTEM_ROOT, mac.POLL_S, mac.UNLOAD_S = "http://127.0.0.1:1", top / "system", 0.01, 0.05
+mac.SCRATCH, mac.APPLICATIONS = top / "scratch", top / "Applications"
+mac.has_record, mac.mounts = lambda kind, name: False, list
+synced = []
+mac._LIBC = SimpleNamespace(sync_volume_np=lambda folder, how: synced.append(folder) and 0 or 0)
+paths = state.Paths(**{name: Path(value) for name, value in eval(sys.argv[3]).items()})
+late, moved = [], []
+sys.addaudithook(lambda event, args: late.append(args[0]) if event == "import" and moved else None)
+real = os.rename
+def rename(source, target):
+    real(source, target)
+    if str(source) == str(paths.app):
+        moved.append(True)
+os.rename = rename
+cli.hold_lock = lambda home: None
+launchd = t.Launchd(SimpleNamespace(system=system), answers=["y", "delete", "y"], log=paths.log)
+code = cli.main(["uninstall"], launchd.sys, paths)
+assert moved and synced, launchd.said
+print("late:", code, late)
+"""
+
+
+def test_nothing_is_loaded_once_the_program_goes(m, paths, tmp_path):
+    """Its own Python goes too, with all that it could still load. Without an Operator, and with `delete`."""
+    from dataclasses import asdict
+    state = m.state.State.load(paths)
+    state.version, state.finished = "0.4.0", True
+    state.save()
+    paths.data.mkdir(parents=True)
+    paths.command.parent.mkdir(parents=True)
+    paths.command.write_text(m.service.command_text(paths))
+    (paths.config / "owner_token").write_text("x")
+    done = subprocess.run([sys.executable, "-c", LATE, str(BACKEND), str(tmp_path),
+                           repr({name: str(value) for name, value in asdict(paths).items()})], cwd=BACKEND, text=True,
+                          capture_output=True, timeout=60)
+    assert done.stdout.endswith("late: 0 []\n"), done.stdout + done.stderr
+    assert not paths.app.exists() and not paths.config.exists() and not paths.data.exists() and not paths.log.exists()
+
+
 def test_the_commands_of_an_uninstall(m, paths):
     ctx = m.cli.Ctx(Launchd(m).sys, paths, operator(m, paths))
     commands = m.uninstall._commands(ctx, m.uninstall._look(ctx))
@@ -619,6 +734,66 @@ def test_voice_offers_no_install(m, paths):
     m.voice.run(ctx)
     assert "Install one on this computer" not in launchd.said and "has not been tried on a Mac" in launchd.said
     assert "phone's own speech recognition" in launchd.said and ctx.state.skipped == ["voice"]
+
+
+ELSEWHERE = "http://box.example:7390"
+
+
+def a_voice_service(m, paths, monkeypatch, answers, *, restarts=True):
+    """On another computer, which the terminal reaches. `answers`: what goes wrong each time TeamAI itself tries."""
+    launchd = Launchd(m, answers=["y", "other", ELSEWHERE, "y", "its-token", *["again"] * (len(answers) - 1), "stop"])
+    (paths.app / ".env").write_text("")
+    ctx, tried, texts = m.cli.Ctx(launchd.sys, paths, m.state.State.load(paths)), [], list(answers)
+    monkeypatch.setattr(m.voice, "_health", lambda address: ({"ok": True, "model": "x", "loaded": True}, ""))
+    monkeypatch.setattr(m.voice, "_takes", lambda address, token: True)
+    monkeypatch.setattr(m.voice, "_transcribe", lambda address, token: (" ".join(m.voice.WORDS), 3.0))
+
+    def restart(sys, paths, state):
+        tried.append("restart")
+        state.restart_needed = not restarts
+        return restarts
+
+    def through(paths):
+        tried.append(m.state.env_get(paths.app / ".env", m.voice.URL))
+        return texts.pop(0)
+    monkeypatch.setattr(m.service, "restart_if_needed", restart)
+    monkeypatch.setattr(m.voice, "_through_teamai", through)
+    m.voice.run(ctx)
+    return ctx, launchd, tried
+
+
+def test_voice_elsewhere_is_tested_by_teamai_itself(m, paths, monkeypatch):
+    ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, [""])
+    assert tried == ["restart", ELSEWHERE] and "Voice works" in launchd.said and ctx.state.skipped == []
+    assert "Privacy & Security, Local Network" not in launchd.said
+
+
+def test_when_macos_keeps_teamai_out_of_the_network_it_says_where_to_allow_it(m, paths, monkeypatch):
+    ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, ["transcribe service unreachable: ConnectError.", ""])
+    assert launchd.said.count("Privacy & Security, Local Network") == 1 and "Voice works" in launchd.said
+    assert tried == ["restart", ELSEWHERE, ELSEWHERE] and ctx.state.skipped == []
+
+
+def test_voice_that_teamai_cannot_reach_is_kept_told_and_tested_again(m, paths, monkeypatch):
+    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, ["transcribe service unreachable: ConnectError."])
+    assert "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
+    assert m.state.env_get(paths.app / ".env", m.voice.URL) == ELSEWHERE and m.voice.BLOCKED in m.phone._LEFT_OUT
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "no.")
+    assert m.voice.done(ctx) and ctx.state.skipped == [m.voice.BLOCKED]
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "")
+    assert m.voice.done(ctx) and ctx.state.skipped == []
+
+
+def test_voice_is_not_called_working_when_teamai_was_not_restarted(m, paths, monkeypatch):
+    ctx, launchd, tried = a_voice_service(m, paths, monkeypatch, [""], restarts=False)
+    assert tried == ["restart"] and "Voice works: " not in launchd.said and ctx.state.skipped == [m.voice.BLOCKED]
+
+
+def test_an_upgrade_looks_again_whether_teamai_reaches_the_service(m, paths, monkeypatch):
+    ctx, launchd, _ = a_voice_service(m, paths, monkeypatch, [""])
+    monkeypatch.setattr(m.voice, "_through_teamai", lambda paths: "no.")
+    m.voice.after_upgrade(ctx)
+    assert ctx.state.skipped == [m.voice.BLOCKED] and "Privacy & Security, Local Network" in launchd.said
 
 
 def test_the_command_gets_its_folder_on_a_new_mac(m, paths):

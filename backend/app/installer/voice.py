@@ -29,6 +29,7 @@ UV_INSTALLER = "https://astral.sh/uv/install.sh"
 AMD_BUILDS = "https://github.com/OpenNMT/CTranslate2/releases"
 APP = "teamai"  # the token's name in the service
 SKIPPED = "voice"  # in state.skipped
+BLOCKED = "voice-network"  # in state.skipped: set up, but TeamAI itself has not reached it; only on a Mac
 PORT = 7390  # unless transcribe's own settings name another
 URL, TOKEN, TIMEOUT = "HARNESS_VOICE_SERVICE_URL", "HARNESS_VOICE_SERVICE_TOKEN", "HARNESS_VOICE_TIMEOUT_S"
 
@@ -66,6 +67,10 @@ def done(ctx: "Ctx") -> bool:
         ctx.state.save()
     if _health(address)[0] is None:
         ctx.sys.say(f"The voice service at {address} does not answer now, so voice does not work until it does.")
+    elif BLOCKED in ctx.state.skipped and not ctx.state.restart_needed:
+        ctx.sys.say("Testing whether TeamAI itself reaches the voice service now.")
+        if not _through_teamai(ctx.paths):
+            _mark(ctx, blocked=False)
     return True
 
 
@@ -123,6 +128,11 @@ def _unskip(ctx: "Ctx") -> None:
     ctx.state.save()
 
 
+def _mark(ctx: "Ctx", *, blocked: bool) -> None:
+    ctx.state.skipped = [item for item in ctx.state.skipped if item != BLOCKED] + ([BLOCKED] if blocked else [])
+    ctx.state.save()
+
+
 def _set_up(ctx: "Ctx") -> bool:
     """False when the person chose to do it later."""
     sys, paths = ctx.sys, ctx.paths
@@ -160,7 +170,10 @@ def _set_up(ctx: "Ctx") -> bool:
     _save(ctx, address, token, slow)
     ctx.state.voice = "remote" if choice == "other" else "local"
     _unskip(ctx)
-    sys.say(f"Voice works: the test recording became text in {seconds:.0f} seconds.")
+    asks_first = mac.HERE and not _is_here(address)
+    _mark(ctx, blocked=asks_first)
+    if not asks_first or _reached_by_teamai(ctx):
+        sys.say(f"Voice works: the test recording became text in {seconds:.0f} seconds.")
     if seconds * CLIPS_IN_LONGEST > min(service_limit, SLOW_LIMIT_S if slow else TEAMAI_LIMIT_S):
         sys.say("That is slow for this service's time limit, so long recordings may fail: the phone records up to 5 "
                 "minutes. Keep them short, or choose a smaller model with: transcribe setup --service")
@@ -350,6 +363,56 @@ def _again(sys: System) -> None:
         raise _Problem("no service was chosen.")
 
 
+def _reached_by_teamai(ctx: "Ctx") -> bool:
+    """What went from here to the service went from the Terminal app, which macOS lets into the local network. TeamAI
+    runs in the background, and macOS may keep it out until the person allows it: https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy"""
+    sys = ctx.sys
+    try:
+        if not service.restart_if_needed(sys, ctx.paths, ctx.state):
+            sys.say("Whether TeamAI itself reaches the service is tested when you run the install command again.")
+            return False
+    except StepFailed as error:
+        sys.say(f"TeamAI did not start again, so voice could not be tested to the end: {error}")
+        return False
+    sys.say("The service works from this terminal. Now TeamAI itself sends it the recording. If macOS asks whether a "
+            "program such as python3.13 may find devices on your local network, that is TeamAI: click Allow.")
+    while problem := _through_teamai(ctx.paths):
+        sys.say(f"TeamAI itself could not use the service: {problem}\n{mac.NETWORK}")
+        if sys.choose("What now?", [("again", "Try again"), ("stop", "Go on. Voice works once TeamAI reaches the service")],
+                      "stop") == "stop":
+            return False
+    _mark(ctx, blocked=False)
+    return True
+
+
+def after_upgrade(ctx: "Ctx") -> None:
+    """On a Mac. macOS knows a program by its signature, and an upgrade can bring another Python."""
+    address = env_get(ctx.paths.app / ".env", URL)
+    if not address or _is_here(address) or BLOCKED in ctx.state.skipped or _health(address)[0] is None:
+        return
+    ctx.sys.say("Testing whether TeamAI still reaches the voice service.")
+    if problem := _through_teamai(ctx.paths):
+        _mark(ctx, blocked=True)
+        ctx.sys.say(f"TeamAI could not use the voice service: {problem}\n{mac.NETWORK}")
+
+
+def _through_teamai(paths: Paths) -> str:
+    """Has the running TeamAI turn the test recording into text. Returns what went wrong, or nothing."""
+    try:
+        token = (paths.config / "owner_token").read_text(encoding="utf-8").strip()
+        body, kind = _form("audio")
+        answer = json.loads(_send(_request(f"{service.BASE}/api/voice/transcribe", token, body, kind), SLOW_LIMIT_S + ASK_S))
+        return "" if isinstance(answer, dict) and answer.get("text") else "no text came back."
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read())["detail"]
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            detail = f"error {error.code}"
+        return f"{_plain(detail)}."
+    except (OSError, ValueError, http.client.HTTPException):  # an error may quote the token
+        return "TeamAI did not answer."
+
+
 def _ask_address(sys: System) -> str:
     while True:
         address = sys.ask("The service's address, such as https://my-box.example.ts.net:").rstrip("/")
@@ -458,12 +521,7 @@ def _test(sys: System, address: str, token: str) -> float:
 
 def _transcribe(address: str, token: str) -> tuple[str, float]:
     """The text of the test recording, and how long it took, asked for as TeamAI does."""
-    mark = uuid.uuid4().hex
-    body = b"".join([
-        f'--{mark}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n'.encode(),
-        f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{CLIP.name}"\r\n'
-        "Content-Type: audio/ogg\r\n\r\n".encode(), CLIP.read_bytes(), f"\r\n--{mark}--\r\n".encode()])
-    request = _request(f"{address}/v1/audio/transcriptions", token, body, f"multipart/form-data; boundary={mark}")
+    request = _request(f"{address}/v1/audio/transcriptions", token, *_form("file", response_format="json"))
     began = time.monotonic()
     try:
         answer = json.loads(_send(request, SLOW_LIMIT_S))
@@ -479,6 +537,15 @@ def _transcribe(address: str, token: str) -> tuple[str, float]:
     if not isinstance(text, str):
         raise _Problem("the service's answer to the test recording could not be read.")
     return text, time.monotonic() - began
+
+
+def _form(name: str, **fields: str) -> tuple[bytes, str]:
+    """The test recording as a form's file, and the form's type."""
+    mark = uuid.uuid4().hex
+    parts = [f'--{mark}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n' for key, value in fields.items()]
+    parts.append(f'--{mark}\r\nContent-Disposition: form-data; name="{name}"; filename="{CLIP.name}"\r\n'
+                 "Content-Type: audio/ogg\r\n\r\n")
+    return "".join(parts).encode() + CLIP.read_bytes() + f"\r\n--{mark}--\r\n".encode(), f"multipart/form-data; boundary={mark}"
 
 
 def _request(url: str, token: str, body: bytes | None = None, kind: str = "") -> urllib.request.Request:
