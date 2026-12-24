@@ -283,7 +283,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Package marker for TeamAI's installer and the teamai command. <!--hash:81167bef-->
 - `__main__.py` — Runs the installer's commands as `python -m app.installer`, never as root. <!--hash:54a9445c-->
 - `cli.py` — The teamai command (install, setup, open, status, uninstall), the installer's steps in their order, and the end of an upgrade. <!--hash:98b3cf16-->
-- `mac.py` — What the installer does its own way on a Mac: launchd service, own Python, users, writing to the disk, Tailscale's app and the system's tools. <!--hash:58dc8d01-->
+- `mac.py` — What the installer does its own way on a Mac: launchd service, own Python, users, writing to the disk, Tailscale's app and the system's tools. <!--hash:fb96ba4b-->
 - `mac_agent.py` — What launchd starts on a Mac: becomes TeamAI, with a child that keeps its log private and small. <!--hash:2fd111a0-->
 - `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:ac19ad28-->
 - `pack.py` — Copies the Operator's files into a tar on a Mac, as the Operator's user, with hard links as files and without sign-ins. <!--hash:534dec75-->
@@ -711,7 +711,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:c0cdddb4-->
 - `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:98df74f6-->
 - `test_install_sh_mac.py` — Runs the installer's first stage on a made-up Mac: refusals, waiting for Apple's git, the own Python, upgrades. <!--hash:ea6a8189-->
-- `test_mac.py` — Tests the Mac's part of the installer on any system, with a second copy of it loaded as if on a Mac. <!--hash:9d6838b3-->
+- `test_mac.py` — Tests the Mac's part of the installer on any system, with a second copy of it loaded as if on a Mac. <!--hash:1d43d693-->
 - `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:60a5bfe5-->
 - `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:e4818f73-->
 - `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->

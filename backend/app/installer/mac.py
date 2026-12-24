@@ -238,9 +238,14 @@ def _said(done: Result) -> str:
 
 def listeners(sys: System, port: int) -> set[int]:
     """The processes that listen on the port. -1 is one of another account, which only netstat shows."""
-    mine = sys.run([program("lsof"), "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"])  # an error when there is none
-    found = {int(line) for line in mine.out.split() if line.isdigit()}
-    return found or ({-1} if port in listening_ports(sys) else set())
+    def mine() -> set[int]:
+        shown = sys.run([program("lsof"), "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"])  # an error when there is none
+        return {int(line) for line in shown.out.split() if line.isdigit()}
+    if found := mine():
+        return found
+    if port not in listening_ports(sys):
+        return set()
+    return mine() or {-1}  # again: TeamAI may have opened it between the two looks
 
 
 def listening_ports(sys: System) -> set[int]:

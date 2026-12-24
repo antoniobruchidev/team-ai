@@ -235,6 +235,20 @@ def test_a_process_that_does_not_end_is_told(m):
     assert "did not end in time" in m.mac.unload(launchd.sys)
 
 
+def test_a_port_that_opens_between_the_two_looks_is_not_anothers(m):
+    """lsof looked before TeamAI opened its port and netstat after: the installer then stopped TeamAI's first start."""
+    launchd = Launchd(m)
+    normal = launchd.answer
+
+    def answer(argv):
+        found = normal(argv)
+        if argv[0] == "/usr/sbin/lsof":
+            launchd.listening = {7440: 500}
+        return found
+    launchd.answer = answer
+    assert m.mac.listeners(launchd.sys, 7440) == {500}
+
+
 def test_who_listens(m):
     launchd = Launchd(m)
     assert m.mac.listeners(launchd.sys, 7440) == set()
