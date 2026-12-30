@@ -7,11 +7,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:9beb667a-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:af0ca94e-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:7f88f338-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:55f381bc-->
 
 ## .claude/
 
@@ -148,9 +148,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
 - `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
-- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:3c6ed767-->
+- `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:54bb673d-->
 - `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, 26 and 27). <!--hash:e75775ae-->
-- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:10fe22e3-->
+- `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:feff8d0c-->
 
 ## backend/
 
@@ -165,7 +165,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
-- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:ca450782-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:195fa5b3-->
 - `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:a3217fc3-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
@@ -259,7 +259,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/app/deployer/remote/
 
-- `teamai_deploy.py` — Root-installed host helper that is the only command TeamAI may run on a deploy host, limited to fixed verbs. <!--hash:7cbf11e6-->
+- `teamai_deploy.py` — Root-installed host helper that is the only command TeamAI may run on a deploy host, limited to fixed verbs. <!--hash:ef1c8068-->
 
 ## backend/app/engine/
 
@@ -413,7 +413,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `check.py` — Lists the reasons a workflow cannot be packaged, such as nodes needing a person or the owner's machine, or unapproved code. <!--hash:aba5353a-->
 - `health.py` — TeamAI-side receiver of deployed package health posts that tracks instances, heartbeats and silences and raises incidents. <!--hash:5b145509-->
 - `trim.py` — Drops display nodes with no outgoing wires from a workflow copy before packaging, since a server cannot show them. <!--hash:f3ee163f-->
-- `unit.py` — Template for the systemd user unit that runs a package's serve command on its server. <!--hash:e22900a1-->
+- `unit.py` — Template for the systemd user unit that runs a package's serve command on its server. <!--hash:3e311341-->
 
 ## backend/app/pods/
 
@@ -450,19 +450,19 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/sandbox/
 
 - `__init__.py` — Entry point for the sandbox that runs workflow code: starts the Linux or the Mac one and holds the current sandbox. <!--hash:9aaee33d-->
-- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:e8c0aa4a-->
-- `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:d87bd19d-->
+- `command.py` — Builds the command line for one sandboxed run, including limits, network rules and the home-network block. <!--hash:f29cecde-->
+- `core.py` — Shared sandbox types and limits, mounts, the spawn interface and the environment interpreter check. <!--hash:e64fc17f-->
 - `hostproxy.py` — HTTPS CONNECT proxy that lets node tests reach only allowed public sites and refuses private or local addresses. <!--hash:97a82304-->
-- `interpreter.py` — Shared check of which Python may run in a sandbox and the folders it needs, plus the helper-command runner. <!--hash:44de82f5-->
+- `interpreter.py` — Shared check of which Python may run in a sandbox and the folders it needs, plus the helper-command runner. <!--hash:13dd9d91-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:f08eb43f-->
 - `macnet.py` — Reads a Mac's own addresses and networks from ifconfig and holds an App's port on every address but loopback. <!--hash:822c666f-->
-- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:e13a1516-->
+- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:09646f65-->
 - `macprocs.py` — macOS process calls that find, measure and kill a run's processes, scratch cleanup, and the guard for a dead backend. <!--hash:f3abc533-->
 - `macprofile.py` — Builds the Seatbelt profile and sandbox-exec command line of one sandboxed run on a Mac. <!--hash:e7eddb40-->
 - `macwatch.py` — Watcher thread that enforces the Mac sandbox's memory, process, CPU, scratch and time limits. <!--hash:ab2d5c8e-->
 - `netproxy.py` — Filtering HTTP proxy that is the only way out of a Mac sandbox with network, judging every address itself. <!--hash:3021fad9-->
 - `paths.py` — Rules for which folders a Storage node may point at, the managed folder path, and opening a path with no link on the way. <!--hash:7a56738d-->
-- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:f55f3133-->
+- `systemd.py` — Runs each sandboxed workload as a transient systemd user service in a shared slice, with memory and time limits. <!--hash:5df2c867-->
 
 ## backend/app/services/
 
@@ -546,7 +546,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `fake_telegram.py` — Fake Telegram Bot API over an httpx mock transport, recording calls and serving queued updates for tests. <!--hash:9c248658-->
 - `fastapi_caches.py` — Empties FastAPI's module-level caches so closed test apps are freed and the test run stays under its memory cap. <!--hash:00ea3333-->
 - `media_catalog.py` — Test model catalog with fixed image and video prices, so media tests do not depend on the real models file. <!--hash:3d897140-->
-- `sandbox_fake.py` — Test-only passthrough sandbox that runs code without isolation, shared by tests that need a sandbox double. <!--hash:da92e3a8-->
+- `sandbox_fake.py` — Test-only passthrough sandbox that runs code without isolation, shared by tests that need a sandbox double. <!--hash:331c5415-->
 - `serving_fake.py` — Fake service and node used by API tests of serving runs, which exits only when stopped. <!--hash:cd9fc312-->
 - `test_aio.py` — Tests for end_tasks: whose cancellation propagates, and no exception reported as never retrieved <!--hash:bc8d82b2-->
 - `test_config.py` — Tests settings: a relative data directory becomes absolute, and the default Operator agent is read and checked. <!--hash:cc9a22c8-->
@@ -557,7 +557,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
 - `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:f55e3452-->
 - `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
-- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:8df7129a-->
+- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:3c610604-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
 
 ## backend/tests/agents/
@@ -607,7 +607,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_reply_api.py` — Tests the reply route that delivers owner replies to an Operator, with access and length limits. <!--hash:5dae968f-->
 - `test_run_history.py` — Tests paged run history for a workflow, newest first, with limit bounds. <!--hash:5a1b7071-->
 - `test_runs_api.py` — Tests the runs API: starting, stopping, human input, step mode, run-from-here and event ordering. <!--hash:61e64bf5-->
-- `test_sandbox_status.py` — Tests the sandbox status route, including why the network is unavailable and who may read it. <!--hash:5a81b89e-->
+- `test_sandbox_status.py` — Tests the sandbox status route, including why the network is unavailable and who may read it. <!--hash:93c742d6-->
 - `test_secrets_api.py` — Tests the secrets API: secrets are never returned, operators cannot list or set them, and bad names are refused. <!--hash:3444f3ba-->
 - `test_serving_api.py` — Tests serving runs: one per workflow at a time, listing their services, and stopping a service. <!--hash:699ba396-->
 - `test_settings_models.py` — Tests the model settings API: model listing, price fields, key state and owner-only writes. <!--hash:3ebebce2-->
@@ -671,7 +671,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_package_settings.py` — Tests the settings.json a deploy writes for a package, including services and folders when named. <!--hash:8f86b292-->
 - `test_setup.py` — Tests the generated host setup script for correctness and restricted keys, without running it as root. <!--hash:6dcf1346-->
 - `test_store.py` — Tests the deployer's stored servers, deployments and settings files, including corrupt-file handling. <!--hash:0c02e29c-->
-- `test_teamai_deploy.py` — Tests the host-side deploy command run as a child process, covering verbs, slugs and archive install safety. <!--hash:aa6930fb-->
+- `test_teamai_deploy.py` — Tests the host-side deploy command run as a child process, covering verbs, slugs and archive install safety. <!--hash:55c31b1b-->
 - `test_transport.py` — Tests the SSH transport helpers using fake binaries: error parsing, key creation and known-hosts handling. <!--hash:1bb59044-->
 
 ## backend/tests/engine/
@@ -878,7 +878,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/tests/packager/
 
 - `__init__.py` — Empty package marker that makes the packager test folder importable. <!--hash:e69de29b-->
-- `test_build.py` — Tests that building a package produces the expected archive and refuses unsafe content such as secrets. <!--hash:9cb76abe-->
+- `test_build.py` — Tests that building a package produces the expected archive and refuses unsafe content such as secrets. <!--hash:9f93c65c-->
 - `test_check.py` — Tests the packager's pre-build checks for allowed node types, reserved names and owner-machine references. <!--hash:f5e9dd42-->
 - `test_health.py` — Tests that a deployed package's failures and silences open incidents and notify the owner once. <!--hash:85706ce1-->
 - `test_trim.py` — Tests removal of display nodes that feed nothing from a workflow before it is packaged. <!--hash:4e2362d7-->
@@ -913,18 +913,21 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/sandbox/
 
+- `fake_computer.py` — A computer with a home network, Docker, Tailscale and an internet of its own in a throwaway network namespace, for `test_routes.py`. <!--hash:061430ac-->
 - `open_operations.c` — Lists the operations that this macOS's sandbox knows, and which of them are open to a process; built and run by test_mac_sandbox.py on a Mac. <!--hash:abf2513c-->
-- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:0a6f8567-->
+- `test_command.py` — Tests construction of the sandbox launch command: limits, network, mounts and environment settings. <!--hash:17062838-->
 - `test_hand_over.py` — Tests how a run gets the open folders of its mounts, and that what a killed backend left of it is removed. <!--hash:c28619a2-->
 - `test_hostproxy.py` — Tests the sandbox host proxy: which destinations it connects to, its socket permissions and reached-site reporting. <!--hash:b68d58e1-->
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
+- `test_literal_text.py` — Tests, in the real sandbox, that arguments, environment values and folder names arrive as they are, also with what systemd would expand. <!--hash:2898a64e-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
-- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:2acb6fd1-->
-- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:e101c7d1-->
+- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:5654d5a8-->
+- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:362486d0-->
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:f4f2c635-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:913f6397-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->
-- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:6be88388-->
+- `test_real_sandbox.py` — Runs the real sandbox on this machine to check isolation, limits and cleanup; skipped where the sandbox cannot start. <!--hash:0bcd9c94-->
+- `test_routes.py` — Tests what networked code reaches, with real connections, on a fake computer with usual and with odd routes. <!--hash:9260bf7c-->
 
 ## backend/tests/services/
 
@@ -996,7 +999,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
-- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:0042f851-->
+- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:14e252c1-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
 - `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:57c7212b-->

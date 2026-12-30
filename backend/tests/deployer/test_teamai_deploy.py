@@ -790,3 +790,10 @@ def test_judge_folder_returns_the_realpath_it_judged(tmp_path):
     assert D.judge_folder(str(tmp_path / "alias")) == (None, str(real))
     assert D.judge_folder("relative") == ("relative: not absolute", "")
     assert D.judge_folder("/etc")[0] == "/etc: /etc is a system folder"
+
+
+@pytest.mark.parametrize("home", ["/h ome", "/h%h", "/$HOME", "/h\\x", "/h'", "/h\nExecStart=x"])
+def test_a_unit_has_no_path_that_systemd_would_change(home):
+    with pytest.raises(D.Refused, match="unit path"):
+        D._fill_unit("ExecStart={python} --home {home}", Path("/p"), Path("/a"), Path(home))
+    assert D._fill_unit("ExecStart={python} --home {home}", Path("/p"), Path("/a"), Path("/h")) == "ExecStart=/p --home /h"

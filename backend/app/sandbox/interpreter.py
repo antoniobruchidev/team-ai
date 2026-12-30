@@ -11,7 +11,7 @@ from .core import SandboxUnavailable, env_interpreter_problem
 
 
 async def run_helper(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
-    """Run a helper command; a missing binary or a hang reads as a failure."""
+    """Run a helper command; a missing binary or a hang reads as a failure. It ends with a cancel of the caller too."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -19,9 +19,12 @@ async def run_helper(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
         return 127, "", str(e)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except BaseException as e:
+        # Kills it and closes our ends of its pipes. wait() waits for those too, and what it started may hold them.
+        proc._transport.close()
         await proc.wait()
+        if not isinstance(e, asyncio.TimeoutError):
+            raise
         return -1, "", f"{cmd[0]} timed out"
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 

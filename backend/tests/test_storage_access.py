@@ -164,11 +164,12 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "SystemdSandbox.spawn": "asyncio.create_subprocess_exec", "SystemdSpawned._watch_cgroup": ".exists"}.items()}},
     "sandbox/macos.py": {
         "moved": ("os.stat", "only which folder is there, nothing is opened"),
+        "_keep": ("open os.open", "the scratch folder of a run that has not begun: no other run can write in it"),
         "MacSandbox._folders": ("open_mount", "opens with no link followed, and compares it with the open folder"),
         **{name: (calls, "the system's files and programs, and " + OWN) for name, calls in {
         "MacSandbox.__init__": "real_path subprocess.Popen", "MacSandbox.start": "os.path.exists",
         "MacSandbox._self_test": ".mkdir .write_text", "MacSandbox._start_guard": "subprocess.Popen",
-        "MacSandbox.spawn": "asyncio.create_subprocess_exec os.mkdir real_path"}.items()}},
+        "MacSandbox._spawn": "asyncio.create_subprocess_exec os.mkdir real_path"}.items()}},
     "sandbox/paths.py": {
         "": ("getattr.os", "a constant: O_PATH"),
         "open_mount": ("open_unlinked*2", "opens with no link followed: this is what the sandbox mounts"),

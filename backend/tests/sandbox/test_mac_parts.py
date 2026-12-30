@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import json
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -583,6 +586,147 @@ async def test_a_run_whose_folder_is_replaced_ends_and_says_so(mac, tmp_path, mo
     (top / "store").mkdir()
     assert "was moved or replaced" in await asyncio.wait_for(spawned.outcome(), 5)
     await spawned.kill()
+
+
+# --- the network check, made again
+
+class _Answers:
+    """A run of the network check that says these, one after the other; None: it is still at it."""
+
+    def __init__(self, sb, monkeypatch, *answers):
+        self.sb, self.answers, self.runs, self.killed = sb, list(answers), 0, 0
+
+        async def spawn(argv, **kw):
+            assert kw["network"] and not sb.network  # nobody else gets a network before the check has passed
+            self.runs += 1
+            answer = self.answers.pop(0)
+
+            async def communicate():
+                await asyncio.sleep(60 if answer is None else 0)
+                return answer.encode(), b""
+
+            async def kill():
+                self.killed += 1
+
+            return SimpleNamespace(proc=SimpleNamespace(communicate=communicate), kill=kill)
+
+        monkeypatch.setattr(sb, "_spawn", spawn)
+
+    def due(self):
+        self.sb._network_checked -= core.CHECK_AGAIN_S + 1
+
+
+async def _wants_network(sb):
+    await sb.spawn(["/x"], python="none", limits=Limits(), network=True, mounts=[], timeout_s=1)
+
+
+async def test_a_failed_network_check_is_made_again_on_a_mac_when_a_run_needs_it(mac, monkeypatch):
+    net = _Answers(mac, monkeypatch, "direct open", "ok", "the run itself")
+    await mac._check_network()
+    assert not mac.network and "direct open" in mac.network_reason
+    with pytest.raises(SandboxUnavailable, match="direct open"):  # not at once
+        await _wants_network(mac)
+    assert net.runs == 1
+    net.due()
+    monkeypatch.setattr(mac, "_spawn", _until_open(mac, mac._spawn))
+    await _wants_network(mac)
+    assert mac.network and net.runs == net.killed == 2
+
+
+def _until_open(sb, spawn):
+    """The check goes to `spawn`; the run after it, which has its network, is not looked at."""
+    async def either(argv, **kw):
+        return None if sb.network else await spawn(argv, **kw)
+    return either
+
+
+async def test_the_status_has_the_network_of_a_mac_looked_at_again(mac, monkeypatch):
+    net = _Answers(mac, monkeypatch, "no", "no", "ok")
+    await mac._check_network()
+    mac.look_again()
+    await asyncio.sleep(0.02)
+    assert net.runs == 1  # not at once
+    for runs, network in ((2, False), (3, True), (3, True)):
+        net.due()
+        mac.look_again()
+        mac.look_again()
+        await asyncio.sleep(0.02)
+        assert (net.runs, mac.network) == (runs, network)
+
+
+async def test_a_network_check_on_a_mac_ends_with_the_backend(mac, monkeypatch):
+    net = _Answers(mac, monkeypatch, None)
+    await mac.close()  # nothing to end
+    net.due()
+    mac.look_again()
+    await asyncio.sleep(0.02)
+    await asyncio.wait_for(mac.close(), 2)
+    assert mac._again.cancelled() and net.killed == 1 and not mac.network
+
+
+def test_every_sandbox_has_all_that_the_backend_calls():
+    from sandbox_fake import PassthroughSandbox
+
+    from app.sandbox import UnavailableSandbox
+    from app.sandbox.systemd import SystemdSandbox
+
+    needed = [n for n in vars(core.Sandbox) if not n.startswith("_")]
+    assert {"look_again", "close", "spawn", "sweep", "path_inside"} <= set(needed)
+    for kind in (macos.MacSandbox, SystemdSandbox, UnavailableSandbox, PassthroughSandbox):
+        assert not [n for n in needed if not callable(getattr(kind, n, None))], kind
+
+
+# --- text of a run
+
+HOSTILE = {"DYLD_INSERT_LIBRARIES": "/x.dylib", "MallocLogFile": "/x", "SHELLOPTS": "xtrace", "ENV": "/x", "PATH": "/x",
+           "BASH_FUNC_ulimit%%": "() { :; }", "$HOME": "k", "T": "$HOME `id` ${HOME}\n\\ é \udcff", "EMPTY": ""}
+
+
+async def test_the_values_of_a_run_come_only_after_its_profile(mac, tmp_path, monkeypatch):
+    """What starts a run (sandbox-exec, still outside the sandbox, and a shell) must not take a run's values for its own."""
+    seen, py = tmp_path / "seen", sys.executable
+    fake = tmp_path / "sandbox-exec"
+    fake.write_text(f"#!{py} -IS\nimport json, os, sys\n"
+                    f"json.dump([dict(os.environ), sys.argv], open({str(seen)!r}, 'w'))\n"
+                    "at = sys.argv.index('-p') + 2\nos.execv(sys.argv[at], sys.argv[at:])\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr("app.sandbox.macprofile.SANDBOX_EXEC", str(fake))
+    monkeypatch.setattr(mac, "_start_guard", lambda: None)
+    monkeypatch.setattr(mac, "_process_ceiling", lambda limits: 0)
+    monkeypatch.setattr(mac._procs, "kill_all", lambda mark, seconds: True, raising=False)
+    show = "import json, os, sys; print(json.dumps([dict(os.environ), sys.argv[1:], os.listdir('.')]))"
+    words = ["$HOME", "${HOME}", "`id`", "$(id)", "--", "-c", "", "two\nlines", "a=b"]
+    folder = tmp_path / "a=b $HOME"
+    folder.mkdir()
+    (folder / "python").symlink_to(py)
+    spawned = await mac.spawn([str(folder / "python"), "-IS", "-c", show, *words], python=py, limits=Limits(), network=False,
+                              mounts=[], timeout_s=20, env=HOSTILE)
+    out, err = await spawned.proc.communicate()
+    assert spawned.proc.returncode == 0, err.decode()
+    await spawned.outcome()
+    env, args, files = json.loads(out)
+    assert args == words and files == []
+    assert {k: env[k] for k in HOSTILE} == HOSTILE and env["HOME"].startswith(str(mac.scratch_root))
+    before, command_line = json.loads(seen.read_text())
+    assert not set(before) & (set(HOSTILE) - {"PATH"}) and before["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert "/x.dylib" not in "".join(command_line)  # other users can read a command line
+
+
+async def test_a_program_that_cannot_be_started_is_told_in_one_line(tmp_path):
+    p = subprocess.run([sys.executable, "-IS", "-c", macos.WITH_VALUES, str(tmp_path / "values"), "/none/x"],
+                       capture_output=True, text=True)
+    assert p.returncode and "values" in p.stderr
+    (tmp_path / "values").write_text("{}")
+    p = subprocess.run([sys.executable, "-IS", "-c", macos.WITH_VALUES, str(tmp_path / "values"), "/none/x"],
+                       capture_output=True, text=True)
+    assert (p.returncode, p.stderr) == (127, "/none/x: No such file or directory\n") and not (tmp_path / "values").exists()
+
+
+@pytest.mark.parametrize("name, value", [("a=b", "x"), ("", "x"), ("a\0", "x"), ("a", "\0")])
+async def test_a_value_that_no_program_can_have_is_refused(mac, name, value):
+    with pytest.raises(SandboxUnavailable, match="variable"):
+        await mac.spawn([sys.executable], python=sys.executable, limits=Limits(), network=False, mounts=[], timeout_s=1,
+                        env={name: value})
 
 
 # --- cleanup and paths

@@ -910,6 +910,41 @@ async def test_a_dead_backend_leaves_nothing(make_sandbox, tmp_path, guard_too):
     assert _left(sb) == ([], [])
 
 
+# --- text of a run
+
+async def test_text_arrives_as_it_is(sb, tmp_path):
+    texts = ["$HOME", "${HOME}", "x${HOME}y", "$$", "a$", "%h", "\\", "b\\n\\x41\\", "\"q' `id` $(id)", "two\nlines", " ", "", "é", "--",
+             "-c", "a=b"]
+    folders = [tmp_path.resolve() / n for n in ("$HOME", "d${HOME}", "d$$", "d\\x41", "d\"q'", "d\nl", 'P0") (allow default) ("', "a=b")]
+    for n, folder in enumerate(folders):
+        folder.mkdir()
+        (folder / f"file {n}").touch()
+    env = {f"T_{n}": text for n, text in enumerate(texts)} | {"T_$HOME": "k"}
+    code = ("import json, os, sys; e = os.environ; print(json.dumps([sys.argv[1:], {k: v for k, v in e.items() if k[:2] == 'T_'}, "
+            "[os.listdir(p) for p in json.loads(e['FOLDERS'])], os.path.exists('/etc/passwd') and os.access('/etc/passwd', os.R_OK)]))")
+    spawned = await sb.spawn([PY, "-I", "-c", code, *texts], python=PY, limits=Limits(memory_mb=256), network=False,
+                             mounts=[Mount(f, str(f)) for f in folders], timeout_s=60,
+                             env={**env, "FOLDERS": json.dumps([str(f) for f in folders])})
+    out, err = await asyncio.wait_for(spawned.proc.communicate(), 60)
+    assert spawned.proc.returncode == 0, err.decode()
+    assert json.loads(out) == [texts, env, [[f"file {n}"] for n in range(len(folders))], False]
+
+
+async def test_values_of_a_run_change_nothing_in_what_starts_it(sb, tmp_path):
+    """sandbox-exec runs outside the sandbox, and the shell after it sets the ceiling on processes."""
+    top = tmp_path.resolve()
+    env = {"MallocLogFile": str(top / "log"), "MallocStackLogging": "1", "MallocStackLoggingDirectory": str(top),
+           "SHELLOPTS": "xtrace",
+           "BASH_FUNC_ulimit%%": "() { :; }", "__BASH_FUNC<ulimit>()": "() { :; }", "BASH_FUNC_ulimit()": "() { :; }"}
+    code = "import json, os, resource; print(json.dumps([resource.getrlimit(resource.RLIMIT_CORE)[0], resource.getrlimit(resource.RLIMIT_NPROC)[0], os.environ['SHELLOPTS']]))"
+    plain, out, _ = await _run(sb, code.replace("os.environ['SHELLOPTS']", "''"))
+    core, processes, _ = json.loads(out)
+    _, out, err = await _run(sb, code, env=env)
+    got = json.loads(out.strip().splitlines()[-1])
+    assert got[0] == core == 0 and abs(got[1] - processes) < 200 and got[2] == "xtrace", (got, processes)
+    assert "ulimit" not in err and os.listdir(top) in ([], ["data"]), (err, os.listdir(top))
+
+
 # --- inbound ports
 
 def _free() -> int:

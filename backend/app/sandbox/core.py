@@ -5,6 +5,7 @@ import asyncio
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -14,6 +15,7 @@ from app.nolinks import PathChanged, real_path
 if TYPE_CHECKING:
     from app.nolinks import Folder
 
+CHECK_AGAIN_S = 60  # a network that failed its check is looked at again when a run or the canvas asks, at most this often
 INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")  # python, python3, python3.13; not python-dotenv
 
 
@@ -127,6 +129,45 @@ class Sandbox(Protocol):
 
     async def sweep(self) -> int: ...
 
+    def look_again(self) -> None:
+        """Without a network: have it looked at again in the background, if that is due. Never waits."""
+
+    async def close(self) -> None: ...
+
+
+class NetworkLooks:
+    """A network that failed its check is looked at again when a run or the canvas asks, on Linux and on a Mac."""
+
+    network: bool
+
+    def _start_looks(self) -> None:
+        self._network_checked = time.monotonic()
+        self._network_lock = asyncio.Lock()
+        self._again: asyncio.Task | None = None  # see look_again
+
+    async def _check_network(self) -> None:
+        raise NotImplementedError
+
+    async def _check_again(self) -> None:
+        """The network of this computer may have changed since the last check."""
+        async with self._network_lock:
+            if not self.network and self._due():
+                await self._check_network()
+                self._network_checked = time.monotonic()
+
+    def _due(self) -> bool:
+        return time.monotonic() - self._network_checked > CHECK_AGAIN_S
+
+    def look_again(self) -> None:
+        """Start a check that is due, in the background; the next one who asks for `network` sees what it found."""
+        if not self.network and self._due() and (self._again is None or self._again.done()):
+            self._again = asyncio.ensure_future(self._check_again())
+
+    async def close(self) -> None:
+        if self._again is not None:
+            self._again.cancel()
+            await asyncio.gather(self._again, return_exceptions=True)
+
 
 def shares_loopback(sandbox: object) -> bool:
     """The sandbox has no loopback of its own (a Mac): the caller's relays for a run listen on this machine's,
@@ -157,3 +198,9 @@ class UnavailableSandbox:
 
     async def sweep(self) -> int:
         return 0
+
+    def look_again(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass

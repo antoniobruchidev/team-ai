@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from app.nolinks import FOLDER, Folder, open_unlinked
 
 from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
-from .core import Limits, Mount, SandboxUnavailable, mb_text
+from .core import CHECK_AGAIN_S, Limits, Mount, NetworkLooks, SandboxUnavailable, mb_text
 from .interpreter import InterpreterFolders
 from .interpreter import last_line as _last_line
 from .interpreter import run_helper as _run
@@ -54,6 +54,11 @@ PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
 NAME = "pypi.org"  # any name on the internet; library installs need this one
 LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
 NAMES_FAIL = "no-names"
+NO_ROUTE = "no-ipv4-route"
+# What the network check runs in the sandbox.
+LOOK_UP_IN_SANDBOX = ["sh", "-c", f'"$@" >/dev/null 2>&1 || {{ echo {NAMES_FAIL}; '
+                      f"grep -Eq '^[^*[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route || echo {NO_ROUTE}; }}",
+                      "sh", *LOOK_UP]
 HAND_OVER_PREFIX = "teamai-mounts-"
 HAND_OVER = re.compile(HAND_OVER_PREFIX + r"[a-z0-9_]{8}")  # as tempfile names them
 NEW_S = 60  # a hand-over folder younger than this may not be locked yet
@@ -218,7 +223,7 @@ class _Inotify:
         os.close(self.fd)
 
 
-class SystemdSandbox(InterpreterFolders):
+class SystemdSandbox(NetworkLooks, InterpreterFolders):
     available = True
     reason = None
 
@@ -235,6 +240,7 @@ class SystemdSandbox(InterpreterFolders):
         self.network = False
         self.network_reason: str = NO_PASTA
         self.pasta_finds_dns = True
+        self._start_looks()
         self._binds_open_folders = False  # looked at when the first run with mounts starts
         self._python_paths: dict[str, list[Path]] = {}
         # The only interpreter ever run on the host: the backend's own (library envs are made from it).
@@ -299,6 +305,9 @@ class SystemdSandbox(InterpreterFolders):
             rc, out, err = await self._look_up(blocked)  # the network may have come up only now
             if rc == 0 and NAMES_FAIL in out:
                 self.network_reason = "names cannot be looked up in the sandbox, although this computer can look them up"
+                if NO_ROUTE in out:
+                    self.network_reason += (": the sandbox got no IPv4 default route. The network helper (pasta) copies "
+                                            "this computer's: look for a line with \"default\" in the output of `ip -4 route`")
                 return
         if rc != 0:
             self.network_reason = f"network helper failed: {_last_line(err)}"
@@ -308,11 +317,15 @@ class SystemdSandbox(InterpreterFolders):
     async def _look_up(self, blocked: list[str]) -> tuple[int, str, str]:
         """Looks up a name in the sandbox. The code is of the sandbox; the output says when the name was not found."""
         unit = self._unit_name()
-        cmd = build_command(["sh", "-c", f'"$@" >/dev/null 2>&1 || echo {NAMES_FAIL}', "sh", *LOOK_UP], unit=unit,
+        cmd = build_command(LOOK_UP_IN_SANDBOX, unit=unit,
                             slice_=self.slice, python_paths=[], limits=Limits(), network=True, mounts=[], env={},
                             resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip, nft=self.nft,
-                            nameserver=self._nameserver())
-        rc, out, err = await _run(*cmd)
+                            nameserver=self._nameserver(), runtime_max_s=RUNTIME_SLACK_S)
+        try:
+            rc, out, err = await _run(*cmd)
+        except BaseException:  # the end of systemd-run is not the end of its unit
+            await asyncio.shield(self._stop_units([f"{unit}.service"]))
+            raise
         if rc != 0:
             await self._stop_units([f"{unit}.service"])
         return rc, out, err
@@ -343,6 +356,8 @@ class SystemdSandbox(InterpreterFolders):
             raise ValueError("lan needs network")
         if host_ports and not network:
             raise ValueError("host_ports needs network")
+        if (network or inbound_ports) and not self.network:
+            await self._check_again()
         if (network or inbound_ports) and not self.network:
             raise SandboxUnavailable(self.network_reason)
         if limits.memory_mb > self.memory_max_mb:

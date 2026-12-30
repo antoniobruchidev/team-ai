@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import json
 import logging
 import os
 import resource
@@ -23,7 +24,7 @@ from app.nolinks import name_of, real_path
 
 from . import macnet, macprocs
 from .command import _inbound_forwards
-from .core import Limits, Mount, SandboxUnavailable, mb_text
+from .core import Limits, Mount, NetworkLooks, SandboxUnavailable, mb_text
 from .interpreter import InterpreterFolders, last_line
 from .localrelay import LocalRelay
 from .macprocs import scratch_folders, wipe
@@ -83,6 +84,30 @@ print("ok" if answer == (b"HTTP/1.1 403", b"HTTP/1.1 407") and direct == "closed
 """
 
 
+# Starts a program with the caller's own values. They come only here: sandbox-exec, which begins outside the sandbox, and
+# the shell after it would take some for their own (DYLD_..., Malloc..., a function named ulimit). They come in a file of
+# the run, which goes first: other users of the Mac can read a command line.
+WITH_VALUES = r"""
+import json, os, sys
+path, *argv = sys.argv[1:]
+with open(path) as f:
+    values = json.load(f)
+os.unlink(path)
+try:
+    os.execve(argv[0], argv, values)
+except OSError as e:
+    print(f"{argv[0]}: {e.strerror}", file=sys.stderr)
+    sys.exit(127)
+"""
+
+
+def _keep(scratch: Path, values: dict[str, str]) -> str:
+    path = scratch / ".values"
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump(values, f)
+    return str(path)
+
+
 def _taken(port: int) -> bool:
     """Something on this Mac has the port already, on the loopback or on every address."""
     for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
@@ -121,7 +146,7 @@ async def _close(closers: list) -> None:
             await waiting
 
 
-class MacSandbox(InterpreterFolders):
+class MacSandbox(NetworkLooks, InterpreterFolders):
     available = True
     reason = None
     # A run has no loopback of its own: relays listen on this Mac's, on ports given to spawn as relay_ports.
@@ -137,6 +162,7 @@ class MacSandbox(InterpreterFolders):
         self.scratch_root = scratch_root
         self.network = False
         self.network_reason: str = "not checked"
+        self._start_looks()
         self.base_python = str(real_path(sys.executable))
         self._python_paths: dict[str, list[Path]] = {}
         self._procs = procs
@@ -207,11 +233,11 @@ class MacSandbox(InterpreterFolders):
             listener.close()
 
     async def _check_network(self) -> None:
-        """Only this check sets `network`: a run reaches its proxy, and nothing directly."""
-        self.network = True
+        """Only this check sets `network`: a run reaches its proxy, and nothing directly. Until it has passed, no other
+        run gets a network: it is made again while TeamAI works."""
         try:
-            spawned = await self.spawn([self.base_python, "-I", "-S", "-c", NETWORK_TEST], python=self.base_python,
-                                       limits=self._test_limits(), network=True, mounts=[], timeout_s=60)
+            spawned = await self._spawn([self.base_python, "-I", "-S", "-c", NETWORK_TEST], python=self.base_python,
+                                        limits=self._test_limits(), network=True, mounts=[], timeout_s=60)
             try:
                 out, err = await asyncio.wait_for(spawned.proc.communicate(), 30)
             finally:
@@ -220,8 +246,9 @@ class MacSandbox(InterpreterFolders):
             if answer != "ok":
                 raise SandboxUnavailable(answer or last_line(err.decode(errors="replace")))
         except (SandboxUnavailable, asyncio.TimeoutError) as e:
-            self.network = False
             self.network_reason = f"the network check failed: {e or 'no answer'}"
+            return
+        self.network = True
 
     async def host_addresses(self) -> list[str]:
         """This machine's own addresses, read now (they change), for the network block."""
@@ -284,9 +311,23 @@ class MacSandbox(InterpreterFolders):
             raise ValueError("lan needs network")
         if host_ports and not network:
             raise ValueError("host_ports needs network")
-        forwards = _inbound_forwards(inbound_ports or [])
+        if network and not self.network:
+            await self._check_again()
         if network and not self.network:
             raise SandboxUnavailable(self.network_reason)
+        return await self._spawn(argv, python=python, limits=limits, network=network, mounts=mounts, timeout_s=timeout_s,
+                                 env=env, lan=lan, host_ports=host_ports, inbound_ports=inbound_ports,
+                                 relay_ports=relay_ports)
+
+    async def _spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
+                     timeout_s: float | None, env: dict[str, str] | None = None, lan: bool = False,
+                     host_ports: list[int] | None = None, inbound_ports: list[int | tuple[int, int]] | None = None,
+                     relay_ports: list[int] | None = None) -> MacSpawned:
+        """spawn(), for the network check too, which comes before there is a network."""
+        forwards = _inbound_forwards(inbound_ports or [])
+        for name, value in (env or {}).items():
+            if not name or "=" in name or "\0" in name + value:
+                raise SandboxUnavailable(f"no program can be given the variable {name!r}")
         if limits.memory_mb > self.memory_max_mb:
             raise SandboxUnavailable(f"memory limit {mb_text(limits.memory_mb)} is above the limit of all "
                                      f"sandboxes together ({mb_text(self.memory_max_mb)})")
@@ -333,9 +374,11 @@ class MacSandbox(InterpreterFolders):
                                    reads=[*(str(real_path(p)) for p in paths), *reads], writes=writes,
                                    scratch=str(run.scratch), seen=sorted({k for p in (python, *paths) for k in links(str(p))}),
                                    connect=sorted(set(connect)), listen=inside)
+            if env:
+                argv = [self.base_python, "-I", "-S", "-c", WITH_VALUES, _keep(run.scratch, {**values, **env}), *argv]
             proc = await asyncio.create_subprocess_exec(
                 *command(argv, text, params, self._process_ceiling(limits)), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env={**values, **(env or {})},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=values,
                 cwd=run.scratch, start_new_session=True)
         except BaseException as e:
             self._ports -= ports
