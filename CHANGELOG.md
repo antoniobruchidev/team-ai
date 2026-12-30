@@ -6,6 +6,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Security
 
 - An upgrade and an uninstall close `.env`, which holds your keys, to other users of the computer before they copy it, so the copy is closed from its first moment too.
