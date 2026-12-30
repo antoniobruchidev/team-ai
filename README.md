@@ -4,8 +4,6 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 ## Install
 
-> **Not live yet.** The address below does not answer yet. Until it does, [install by hand](#install-by-hand).
-
 On Ubuntu 24.04 or newer, Debian 12 or newer, or a Mac with macOS 15 or newer ([tested only on GitHub's Macs so far](#on-a-mac-tested-only-on-githubs-machines-so-far)), run this in a terminal as your normal user:
 
 ```bash
