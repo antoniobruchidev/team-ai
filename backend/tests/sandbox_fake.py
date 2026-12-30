@@ -47,6 +47,12 @@ class PassthroughSandbox:
     async def sweep(self) -> int:
         return 0
 
+    def look_again(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
 
 class RecordingSandbox(PassthroughSandbox):
     """A passthrough that keeps the keyword arguments of every spawn."""
@@ -57,6 +63,12 @@ class RecordingSandbox(PassthroughSandbox):
     async def spawn(self, argv, **kw) -> PassthroughSpawned:
         self.calls.append(kw)
         return await super().spawn(argv, **kw)
+
+
+def as_run(cmd: list[str]) -> list[str]:
+    """What build_command gives, with the unit's command as systemd starts it."""
+    at = cmd.index("--") + 1
+    return cmd[:at] + [w.replace("$$", "$") for w in cmd[at:]]
 
 
 def _keys():

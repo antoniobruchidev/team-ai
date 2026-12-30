@@ -523,6 +523,7 @@ async def lifespan(app: FastAPI):
             await _cancel(resend)
             await _cancel(box_flush)
     finally:
+        await box.close()  # a network check in the background
         await app.state.server_listener.stop()  # again on a failed start: idempotent
         proxy_server = getattr(app.state, "proxy_server", None)
         if proxy_server is not None:
@@ -624,9 +625,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     login.hide_url_tokens()
 
     @app.get("/api/sandbox", dependencies=[Depends(principal)])
-    def sandbox_status() -> dict:
+    async def sandbox_status() -> dict:
         box = app.state.sandbox
         network = bool(box.available and box.network)
+        if box.available and not network:
+            box.look_again()
         # Why network nodes cannot run: the sandbox's own reason when it is down, else the network check's.
         why = None if network else (getattr(box, "network_reason", None) if box.available else box.reason)
         return {"available": box.available, "network": network, "reason": box.reason, "network_reason": why}

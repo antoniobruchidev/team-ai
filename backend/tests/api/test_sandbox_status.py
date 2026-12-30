@@ -1,3 +1,5 @@
+import asyncio
+
 import app.sandbox
 from app.main import create_app
 from app.sandbox import UnavailableSandbox, get_sandbox
@@ -31,6 +33,16 @@ def test_status_names_why_the_network_is_missing(client):
     assert client.get("/api/sandbox").json() == {
         "available": True, "network": False, "reason": None,
         "network_reason": "network helper failed: no nft command to block the home network"}
+
+
+def test_status_has_a_missing_network_looked_at_again(client):
+    box, asked = client.app.state.sandbox, []
+    box.look_again = lambda: asked.append(asyncio.get_running_loop())  # it starts a task, so it needs the loop
+    client.get("/api/sandbox")
+    assert asked == []
+    box.network = False
+    client.get("/api/sandbox")
+    assert len(asked) == 1
 
 
 def test_status_needs_a_token(client):

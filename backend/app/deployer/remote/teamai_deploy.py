@@ -492,8 +492,8 @@ def do_settings(slug: str) -> dict:
 def _fill_unit(template: str, python: Path, archive: Path, home: Path) -> str:
     values = {"{python}": str(python), "{archive}": str(archive), "{home}": str(home)}
     for v in values.values():
-        if any(c in v for c in "\n\r") or " " in v:
-            raise Refused("a unit path must be one line with no spaces")
+        if any(c in v for c in "\n\r \t%$\\\"'"):  # the last ones mean something else to systemd
+            raise Refused(f"a unit path must be one line with no spaces, quotes, backslashes, % or $: {v!r}")
     for placeholder, value in values.items():
         template = template.replace(placeholder, value)
     return template

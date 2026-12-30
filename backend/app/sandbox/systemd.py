@@ -51,13 +51,19 @@ PASTA_FINDS_NO_DNS = "Couldn't get any nameserver address"
 NAME = "pypi.org"  # any name on the internet; library installs need this one
 LOOK_UP = ["env", "RES_OPTIONS=timeout:3 attempts:1", "getent", "ahosts", NAME]
 NAMES_FAIL = "no-names"
+NO_ROUTE = "no-ipv4-route"
+# What the network check runs in the sandbox.
+LOOK_UP_IN_SANDBOX = ["sh", "-c", f'"$@" >/dev/null 2>&1 || {{ echo {NAMES_FAIL}; '
+                      f"grep -Eq '^[^*[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route || echo {NO_ROUTE}; }}",
+                      "sh", *LOOK_UP]
+CHECK_AGAIN_S = 60  # a network that failed its check is looked at again when a run or the canvas asks, at most this often
 HAND_OVER_PREFIX = "teamai-mounts-"
 HAND_OVER = re.compile(HAND_OVER_PREFIX + r"[a-z0-9_]{8}")  # as tempfile names them
 NEW_S = 60  # a hand-over folder younger than this may not be locked yet
 
 
 async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
-    """Run a helper command; a missing binary or a hang reads as a failure."""
+    """Run a helper command; a missing binary or a hang reads as a failure. It ends with a cancel of the caller too."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -65,9 +71,12 @@ async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
         return 127, "", str(e)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except BaseException as e:
+        # Kills it and closes our ends of its pipes. wait() waits for those too, and what it started may hold them.
+        proc._transport.close()
         await proc.wait()
+        if not isinstance(e, asyncio.TimeoutError):
+            raise
         return -1, "", f"{cmd[0]} timed out"
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
@@ -253,6 +262,9 @@ class SystemdSandbox:
         self.network = False
         self.network_reason: str = NO_PASTA
         self.pasta_finds_dns = True
+        self._network_checked = time.monotonic()
+        self._network_lock = asyncio.Lock()
+        self._again: asyncio.Task | None = None  # see look_again
         self._binds_open_folders = False  # looked at when the first run with mounts starts
         self._python_paths: dict[str, list[Path]] = {}
         # The only interpreter ever run on the host: the backend's own (library envs are made from it).
@@ -317,20 +329,47 @@ class SystemdSandbox:
             rc, out, err = await self._look_up(blocked)  # the network may have come up only now
             if rc == 0 and NAMES_FAIL in out:
                 self.network_reason = "names cannot be looked up in the sandbox, although this computer can look them up"
+                if NO_ROUTE in out:
+                    self.network_reason += (": the sandbox got no IPv4 default route. The network helper (pasta) copies "
+                                            "this computer's: look for a line with \"default\" in the output of `ip -4 route`")
                 return
         if rc != 0:
             self.network_reason = f"network helper failed: {_last_line(err)}"
             return
         self.network = True
 
+    async def _check_again(self) -> None:
+        """The network of this computer may have changed since the last check."""
+        async with self._network_lock:
+            if not self.network and self._due():
+                await self._check_network()
+                self._network_checked = time.monotonic()
+
+    def _due(self) -> bool:
+        return time.monotonic() - self._network_checked > CHECK_AGAIN_S
+
+    def look_again(self) -> None:
+        """Start a check that is due, in the background; the next one who asks for `network` sees what it found."""
+        if not self.network and self._due() and (self._again is None or self._again.done()):
+            self._again = asyncio.ensure_future(self._check_again())
+
+    async def close(self) -> None:
+        if self._again is not None:
+            self._again.cancel()
+            await asyncio.gather(self._again, return_exceptions=True)
+
     async def _look_up(self, blocked: list[str]) -> tuple[int, str, str]:
         """Looks up a name in the sandbox. The code is of the sandbox; the output says when the name was not found."""
         unit = self._unit_name()
-        cmd = build_command(["sh", "-c", f'"$@" >/dev/null 2>&1 || echo {NAMES_FAIL}', "sh", *LOOK_UP], unit=unit,
+        cmd = build_command(LOOK_UP_IN_SANDBOX, unit=unit,
                             slice_=self.slice, python_paths=[], limits=Limits(), network=True, mounts=[], env={},
                             resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip, nft=self.nft,
-                            nameserver=self._nameserver())
-        rc, out, err = await _run(*cmd)
+                            nameserver=self._nameserver(), runtime_max_s=RUNTIME_SLACK_S)
+        try:
+            rc, out, err = await _run(*cmd)
+        except BaseException:  # the end of systemd-run is not the end of its unit
+            await asyncio.shield(self._stop_units([f"{unit}.service"]))
+            raise
         if rc != 0:
             await self._stop_units([f"{unit}.service"])
         return rc, out, err
@@ -394,6 +433,8 @@ class SystemdSandbox:
             raise ValueError("lan needs network")
         if host_ports and not network:
             raise ValueError("host_ports needs network")
+        if (network or inbound_ports) and not self.network:
+            await self._check_again()
         if (network or inbound_ports) and not self.network:
             raise SandboxUnavailable(self.network_reason)
         if limits.memory_mb > self.memory_max_mb:
