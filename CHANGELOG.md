@@ -6,7 +6,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
-## [0.3.4] - 2026-12-24
+## [0.3.4] - 2026-12-30
 
 Update if you use an App whose settings someone else wrote, for example from an imported workflow or proposed by the Operator. After the update, look through the arguments and environment values of such Apps.
 
