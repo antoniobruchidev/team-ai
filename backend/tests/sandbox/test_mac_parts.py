@@ -682,9 +682,15 @@ HOSTILE = {"DYLD_INSERT_LIBRARIES": "/x.dylib", "MallocLogFile": "/x", "SHELLOPT
            "BASH_FUNC_ulimit%%": "() { :; }", "$HOME": "k", "T": "$HOME `id` ${HOME}\n\\ é \udcff", "EMPTY": ""}
 
 
-async def test_the_values_of_a_run_come_only_after_its_profile(mac, tmp_path, monkeypatch):
-    """What starts a run (sandbox-exec, still outside the sandbox, and a shell) must not take a run's values for its own."""
-    seen, py = tmp_path / "seen", sys.executable
+# A Mac's loader ends a program that is given a library which is not there. The other one is in every program already.
+@pytest.mark.parametrize("library", ["/usr/lib/libSystem.B.dylib", "/x.dylib"])
+async def test_the_values_of_a_run_come_only_after_its_profile(mac, tmp_path, monkeypatch, library):
+    """What starts a run (sandbox-exec, still outside the sandbox, a shell, and the starter) must not take a run's values
+    for its own. The starter has what the shell gave it, and nothing but the program is started after its record."""
+    seen, started, py = tmp_path / "seen", tmp_path / "started", sys.executable
+    values = {**HOSTILE, "DYLD_INSERT_LIBRARIES": library}
+    monkeypatch.setattr(macos, "WITH_VALUES", "import json, os, sys\n"
+                        f"json.dump([dict(os.environ), sys.argv], open({str(started)!r}, 'w'))\n" + macos.WITH_VALUES)
     fake = tmp_path / "sandbox-exec"
     fake.write_text(f"#!{py} -IS\nimport json, os, sys\n"
                     f"json.dump([dict(os.environ), sys.argv], open({str(seen)!r}, 'w'))\n"
@@ -700,16 +706,22 @@ async def test_the_values_of_a_run_come_only_after_its_profile(mac, tmp_path, mo
     folder.mkdir()
     (folder / "python").symlink_to(py)
     spawned = await mac.spawn([str(folder / "python"), "-IS", "-c", show, *words], python=py, limits=Limits(), network=False,
-                              mounts=[], timeout_s=20, env=HOSTILE)
+                              mounts=[], timeout_s=20, env=values)
     out, err = await spawned.proc.communicate()
-    assert spawned.proc.returncode == 0, err.decode()
     await spawned.outcome()
+    for who, record in (("sandbox-exec", seen), ("the starter", started)):  # before the program's own answer
+        assert record.exists(), f"{who} did not start: {err.decode()}"
+        before, command_line = json.loads(record.read_text())
+        assert not set(before) & (set(values) - {"PATH"}), who
+        assert before["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin", who
+        assert library not in "".join(command_line), who  # other users can read a command line
+    if library == "/x.dylib" and sys.platform == "darwin":
+        assert spawned.proc.returncode == -signal.SIGABRT and library in err.decode() and not out, err.decode()
+        return
+    assert spawned.proc.returncode == 0, err.decode()
     env, args, files = json.loads(out)
     assert args == words and files == []
-    assert {k: env[k] for k in HOSTILE} == HOSTILE and env["HOME"].startswith(str(mac.scratch_root))
-    before, command_line = json.loads(seen.read_text())
-    assert not set(before) & (set(HOSTILE) - {"PATH"}) and before["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
-    assert "/x.dylib" not in "".join(command_line)  # other users can read a command line
+    assert {k: env[k] for k in values} == values and env["HOME"].startswith(str(mac.scratch_root))
 
 
 async def _both_ways(mac, tmp_path, monkeypatch, script: str):
