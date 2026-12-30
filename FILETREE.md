@@ -456,7 +456,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `interpreter.py` — Shared check of which Python may run in a sandbox and the folders it needs, plus the helper-command runner. <!--hash:13dd9d91-->
 - `localrelay.py` — Unix-socket relay that pipes a sandboxed run's connections to the configured local service addresses and nothing else. <!--hash:f08eb43f-->
 - `macnet.py` — Reads a Mac's own addresses and networks from ifconfig and holds an App's port on every address but loopback. <!--hash:822c666f-->
-- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:09646f65-->
+- `macos.py` — MacSandbox: runs each workload under a Seatbelt profile with a guard, a watcher, a network proxy and start checks. <!--hash:47f360e5-->
 - `macprocs.py` — macOS process calls that find, measure and kill a run's processes, scratch cleanup, and the guard for a dead backend. <!--hash:f3abc533-->
 - `macprofile.py` — Builds the Seatbelt profile and sandbox-exec command line of one sandboxed run on a Mac. <!--hash:e7eddb40-->
 - `macwatch.py` — Watcher thread that enforces the Mac sandbox's memory, process, CPU, scratch and time limits. <!--hash:ab2d5c8e-->
@@ -921,8 +921,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_limits.py` — Tests parsing and bounds checking of sandbox resource limits such as memory, CPUs, tasks and scratch space. <!--hash:141fcfcc-->
 - `test_literal_text.py` — Tests, in the real sandbox, that arguments, environment values and folder names arrive as they are, also with what systemd would expand. <!--hash:2898a64e-->
 - `test_localrelay.py` — Tests the local relay that pipes sandboxed runs to their own local service addresses through unix sockets. <!--hash:837c2e65-->
-- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:5654d5a8-->
-- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:362486d0-->
+- `test_mac_parts.py` — Tests the Mac sandbox parts that need no Mac: profile text, address rules, proxy, watcher, cleanup and callers. <!--hash:453037d6-->
+- `test_mac_sandbox.py` — Attacks the real sandbox on a Mac: files, processes, network, limits, leftovers and callers; skipped elsewhere. <!--hash:fad1973b-->
 - `test_mount_attacks.py` — Attacks the real sandbox with nested and swapped folders, and compares runs with and without a folder. <!--hash:f4f2c635-->
 - `test_mount_links.py` — Attacks the real sandbox with links put in place of mounted folders while runs start, and when an App starts again. <!--hash:913f6397-->
 - `test_paths.py` — Tests which folders the sandbox refuses to mount, such as the home directory, the repo and system paths. <!--hash:aa40d3c8-->

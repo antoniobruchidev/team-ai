@@ -712,6 +712,51 @@ async def test_the_values_of_a_run_come_only_after_its_profile(mac, tmp_path, mo
     assert "/x.dylib" not in "".join(command_line)  # other users can read a command line
 
 
+async def _both_ways(mac, tmp_path, monkeypatch, script: str):
+    """What a program answers without values of its own, and with them: sandbox-exec is left out."""
+    fake, program = tmp_path / "sandbox-exec", tmp_path / "program"
+    fake.write_text('#!/bin/sh\nwhile [ "$1" != -p ]; do shift; done\nshift 2\nexec "$@"\n')
+    program.write_text(script)
+    fake.chmod(0o755)
+    program.chmod(0o755)
+    monkeypatch.setattr("app.sandbox.macprofile.SANDBOX_EXEC", str(fake))
+    monkeypatch.setattr(mac, "_start_guard", lambda: None)
+    monkeypatch.setattr(mac, "_process_ceiling", lambda limits: 0)
+    monkeypatch.setattr(mac._procs, "kill_all", lambda mark, seconds: True, raising=False)
+    answers = []
+    for env in (None, {"A": "b"}):
+        spawned = await mac.spawn([str(program), "$HOME", "two words"], python=sys.executable, limits=Limits(), network=False,
+                                  mounts=[], timeout_s=20, env=env)
+        out, err = await spawned.proc.communicate()
+        await spawned.outcome()
+        answers.append((spawned.proc.returncode, out.decode(), err.decode()))
+    return answers
+
+
+async def test_a_pipe_that_is_closed_ends_a_program_quietly_also_with_values(mac, tmp_path, monkeypatch):
+    # The second line: every signal that is ignored, on a system that tells it.
+    plain, with_values = await _both_ways(mac, tmp_path, monkeypatch,
+                                          "#!/bin/sh\nyes | head -1\n"
+                                          "[ ! -e /proc/self/status ] || grep SigIgn /proc/self/status\n")
+    assert plain[0] == 0 and plain[1].startswith("y\n") and plain[2] == ""
+    assert with_values == plain
+
+
+async def test_a_script_that_names_no_program_runs_also_with_values(mac, tmp_path, monkeypatch):
+    plain, with_values = await _both_ways(mac, tmp_path, monkeypatch, 'printf "%s|" "$0" "$@"\nexit 3\n')
+    assert plain == (3, f"{tmp_path / 'program'}|$HOME|two words|", "")
+    assert with_values == plain
+
+
+@pytest.mark.parametrize("values", [{"A": "\ud800"}, {"\ud800": "a"}])
+def test_a_value_that_is_no_text_is_told_in_one_line(tmp_path, values):
+    (tmp_path / "values").write_text(json.dumps(values))
+    p = subprocess.run([sys.executable, "-IS", "-c", macos.WITH_VALUES, str(tmp_path / "values"), sys.executable, "-c", ""],
+                       capture_output=True, text=True)
+    assert p.returncode == 127 and len(p.stderr.splitlines()) == 1 and "variable" in p.stderr, p.stderr
+    assert not (tmp_path / "values").exists()
+
+
 async def test_a_program_that_cannot_be_started_is_told_in_one_line(tmp_path):
     p = subprocess.run([sys.executable, "-IS", "-c", macos.WITH_VALUES, str(tmp_path / "values"), "/none/x"],
                        capture_output=True, text=True)

@@ -88,16 +88,25 @@ print("ok" if answer == (b"HTTP/1.1 403", b"HTTP/1.1 407") and direct == "closed
 # the shell after it would take some for their own (DYLD_..., Malloc..., a function named ulimit). They come in a file of
 # the run, which goes first: other users of the Mac can read a command line.
 WITH_VALUES = r"""
-import json, os, sys
+import errno, json, os, signal, sys
 path, *argv = sys.argv[1:]
 with open(path) as f:
     values = json.load(f)
 os.unlink(path)
+for name in ("SIGPIPE", "SIGXFSZ"):  # Python ignores them, and a program started from it would too
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
 try:
-    os.execve(argv[0], argv, values)
+    try:
+        os.execve(argv[0], argv, values)
+    except OSError as e:
+        if e.errno != errno.ENOEXEC:
+            raise
+        os.execve("/bin/sh", ["/bin/sh", *argv], values)  # a script without a #! line: a shell's exec does this too
 except OSError as e:
     print(f"{argv[0]}: {e.strerror}", file=sys.stderr)
-    sys.exit(127)
+except ValueError as e:
+    print(f"{argv[0]}: a variable cannot be given to a program: {e}", file=sys.stderr)
+sys.exit(127)
 """
 
 

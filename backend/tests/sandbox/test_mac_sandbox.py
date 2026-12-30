@@ -945,6 +945,19 @@ async def test_values_of_a_run_change_nothing_in_what_starts_it(sb, tmp_path):
     assert "ulimit" not in err and os.listdir(top) in ([], ["data"]), (err, os.listdir(top))
 
 
+@pytest.mark.parametrize("first", ["#!/bin/sh\n", ""])
+async def test_a_program_runs_the_same_with_values_and_without(sb, tmp_path, first):
+    top = tmp_path.resolve() / "programs"
+    top.mkdir()
+    (top / "program").write_text(first + 'yes | head -1\nprintf "%s|" "$@"\n')
+    (top / "program").chmod(0o755)
+    for env in (None, {"A": "b"}):
+        spawned = await sb.spawn([str(top / "program"), "$HOME", "two words"], python=PY, limits=Limits(memory_mb=256),
+                                 network=False, mounts=[Mount(top, str(top))], timeout_s=60, env=env)
+        out, err = await asyncio.wait_for(spawned.proc.communicate(), 60)
+        assert (spawned.proc.returncode, out, err) == (0, b"y\n$HOME|two words|", b""), env
+
+
 # --- inbound ports
 
 def _free() -> int:
