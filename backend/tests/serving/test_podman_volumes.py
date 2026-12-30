@@ -67,6 +67,13 @@ async def test_the_fake_refuses_a_contract_podman_5_rejects(fake_volumes):
     assert code == 125 and "unknown command" in err
 
 
+async def test_on_a_mac_a_volume_says_that_it_does_not_work_there(fake_volumes, monkeypatch):
+    monkeypatch.setattr(volumes.podman, "_MAC", True)
+    with pytest.raises(VolumeError, match="do not work on a Mac"):
+        await create_volume("v1", {})
+    assert _calls(fake_volumes) == []
+
+
 async def test_a_missing_wrapper_is_a_volume_error(tmp_path, monkeypatch):
     monkeypatch.setattr(volumes, "podman_argv", lambda args: [str(tmp_path / "nope"), *args])
     with pytest.raises(VolumeError, match="volume exists"):

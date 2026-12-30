@@ -54,7 +54,7 @@ class Git(FakeSystem):
     """Runs git and cp for real, in the test's own folders."""
 
     def run(self, argv, **kwargs):
-        if argv[0] not in ("git", "cp"):
+        if argv[0].removeprefix("/bin/") not in ("git", "cp"):  # a Mac's cp by its whole path
             return super().run(argv, **kwargs)
         self.calls.append(" ".join(argv))
         return super(FakeSystem, self).run(argv, **kwargs)
@@ -124,6 +124,13 @@ def test_the_persons_own_files_are_copied_as_they_are(two):
     assert stat.S_IMODE((two.next / ".env").stat().st_mode) == 0o600
     assert (two.next / "config/local-models.yaml").read_text() == "local"
     assert [p.name for p in (two.next / ".claude/agents/teamai").iterdir()] == ["box.md"]
+
+
+def test_an_upgrade_closes_settings_that_were_open(two):
+    (two.app / ".env").write_text("OPENAI_API_KEY=mine\n")
+    (two.app / ".env").chmod(0o644)
+    merge_settings(Git(), two)
+    assert [stat.S_IMODE((folder / ".env").stat().st_mode) for folder in (two.app, two.next)] == [0o600, 0o600]
 
 
 def test_settings_that_cannot_be_read_stop_it_and_name_the_file(two):

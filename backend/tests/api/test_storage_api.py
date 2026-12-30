@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 
 import pytest
 from runs_helpers import edge, save
@@ -578,6 +579,10 @@ def _with_volume(client, fake_podman, size=4096, wired=True, cap_gb=2):
     return slug, name
 
 
+no_volumes = pytest.mark.skipif(sys.platform == "darwin", reason="a Mac has no podman volumes: container nodes need Linux")
+
+
+@no_volumes
 def test_volume_status_reports_size_cap_and_user(client, fake_podman):
     slug, _ = _with_volume(client, fake_podman)
     r = client.get(f"/api/workflows/{slug}/storage/st/volume")
@@ -599,6 +604,7 @@ def test_volume_status_is_404_without_an_entry(client, fake_podman):
     assert client.get("/api/workflows/flow/storage/st/volume").status_code == 404
 
 
+@no_volumes
 def test_delete_data_is_owner_only_and_refused_while_live(client, fake_podman, monkeypatch):
     slug, name = _with_volume(client, fake_podman)
     url = f"/api/workflows/{slug}/storage/st/volume"
@@ -614,6 +620,7 @@ def test_delete_data_is_owner_only_and_refused_while_live(client, fake_podman, m
     assert not (fake_podman / f"{name}.volume").exists()
 
 
+@no_volumes
 def test_delete_data_keeps_the_entry_when_removal_fails(client, fake_podman):
     slug, name = _with_volume(client, fake_podman)
     (fake_podman / "fail-volume").touch()
@@ -622,6 +629,7 @@ def test_delete_data_keeps_the_entry_when_removal_fails(client, fake_podman):
     assert client.app.state.volumes.get(slug, "st") == name
 
 
+@no_volumes
 def test_delete_data_of_a_box_removed_from_the_canvas(client, fake_podman):
     slug, name = _with_volume(client, fake_podman)
     stored = client.app.state.workflow_store.load(slug)

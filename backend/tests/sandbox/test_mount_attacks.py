@@ -4,6 +4,7 @@ import asyncio
 import ctypes
 import os
 import shutil
+import sys
 import threading
 import warnings
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 from app.sandbox import Limits, Mount, SandboxUnavailable
 from test_mount_links import PY, _answer, _start, sb  # noqa: F401
 
-pytestmark = pytest.mark.real_sandbox
+pytestmark = [pytest.mark.real_sandbox, pytest.mark.skipif(sys.platform == "darwin", reason="bubblewrap; a Mac has its own: test_mac_sandbox.py")]
 STARTS = int(os.environ.get("TEAMAI_ATTACK_STARTS", 30))
 libc = ctypes.CDLL(None)
 

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from app.installer import service
-from app.installer.state import Paths, State, env_get
+from app.installer import cli, service
+from app.installer.state import Paths, State, env_get, env_set
 from app.installer.system import Declined, Result, StepFailed
 
 from .fakes import FakeSystem, ServiceSystem
@@ -73,6 +73,28 @@ def test_the_data_folder_and_the_settings_are_private(paths):
     assert (paths.app / ".env").read_text() == "OPENAI_API_KEY=\n"
     assert mode(paths.app / ".env") == 0o600
     assert mode(paths.app / "workflows") == 0o750
+
+
+def test_the_settings_are_never_open_not_even_while_they_are_written(paths, monkeypatch):
+    """At the first install, and when `teamai setup` changes them: the file that gets the name is closed before."""
+    replace, seen = os.replace, []
+
+    def look(source, target):
+        seen.append((Path(target).name, mode(Path(source))))
+        replace(source, target)
+    monkeypatch.setattr(os, "replace", look)
+    before = os.umask(0)
+    try:
+        service.prepare_files(paths)
+        env_set(paths.app / ".env", {"HARNESS_OPERATOR_OS_USER": "harness-operator"})
+    finally:
+        os.umask(before)
+    assert seen == [(".env", 0o600)] * 2 and mode(paths.app / ".env") == 0o600
+
+
+def test_the_settings_are_there_and_closed_before_the_operators_user_is():
+    names = [step.name for step in cli.STEPS]
+    assert names[0] == "data folder and settings" and names.index("subscription") > 0
 
 
 def test_parents_that_had_to_be_made_are_private_and_others_stay(paths, tmp_path):

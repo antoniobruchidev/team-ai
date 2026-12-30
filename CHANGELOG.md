@@ -6,6 +6,22 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Security
+
+- An upgrade and an uninstall close `.env`, which holds your keys, to other users of the computer before they copy it, so the copy is closed from its first moment too.
+
+### Added
+
+- On a Mac with macOS 15 or later, `scripts/setup-operator-user-macos.sh` sets up the Operator's own user, and removes it again with `--uninstall`. The Operator's programs start in a session of their own there, away from your desktop, clipboard and screen. They can show no macOS alert on your screen, reach no Bluetooth or printer, make no background jobs, and cannot use `cron` or `at` or sign in over SSH. Start is refused, and names the setting to remove, when a setting would go around that. Service nodes that run a container say that they do not work on a Mac. There the Operator takes only a Codex version that was checked on Macs.
+- The same install command works on a Mac with macOS 15 or newer. So far it is tested only on GitHub's machines (macOS 15 with an Apple and an Intel chip, 26 and 27 with an Apple chip), not on anyone's own Mac; the README says what is not tested. It brings its own Python, and TeamAI starts when you log in.
+- Workflow code runs in a sandbox on a Mac too (macOS 15, 26 and 27). Some limits are weaker than on Linux; "The sandbox on a Mac" in the Security guide lists them.
+
+### Fixed
+
+- An upgrade that does not work goes back to the old version also when no Operator ever wrote a ticket. Before, it stopped half way.
+
 ## [0.3.4] - 2026-12-30
 
 Update if you use an App whose settings someone else wrote, for example from an imported workflow or proposed by the Operator. After the update, look through the arguments and environment values of such Apps.

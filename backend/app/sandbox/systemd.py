@@ -20,10 +20,13 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.nolinks import FOLDER, Folder, PathChanged, open_unlinked, real_path
+from app.nolinks import FOLDER, Folder, open_unlinked
 
 from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
-from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
+from .core import CHECK_AGAIN_S, Limits, Mount, NetworkLooks, SandboxUnavailable, mb_text
+from .interpreter import InterpreterFolders
+from .interpreter import last_line as _last_line
+from .interpreter import run_helper as _run
 from .paths import open_mount
 
 if TYPE_CHECKING:
@@ -56,34 +59,9 @@ NO_ROUTE = "no-ipv4-route"
 LOOK_UP_IN_SANDBOX = ["sh", "-c", f'"$@" >/dev/null 2>&1 || {{ echo {NAMES_FAIL}; '
                       f"grep -Eq '^[^*[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route || echo {NO_ROUTE}; }}",
                       "sh", *LOOK_UP]
-CHECK_AGAIN_S = 60  # a network that failed its check is looked at again when a run or the canvas asks, at most this often
 HAND_OVER_PREFIX = "teamai-mounts-"
 HAND_OVER = re.compile(HAND_OVER_PREFIX + r"[a-z0-9_]{8}")  # as tempfile names them
 NEW_S = 60  # a hand-over folder younger than this may not be locked yet
-
-
-async def _run(*cmd: str, timeout: float = 30) -> tuple[int, str, str]:
-    """Run a helper command; a missing binary or a hang reads as a failure. It ends with a cancel of the caller too."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    except OSError as e:
-        return 127, "", str(e)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except BaseException as e:
-        # Kills it and closes our ends of its pipes. wait() waits for those too, and what it started may hold them.
-        proc._transport.close()
-        await proc.wait()
-        if not isinstance(e, asyncio.TimeoutError):
-            raise
-        return -1, "", f"{cmd[0]} timed out"
-    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
-
-
-def _last_line(text: str) -> str:
-    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
-    return lines[-1] if lines else "no output"
 
 
 def _sweep_hand_overs() -> None:
@@ -245,7 +223,7 @@ class _Inotify:
         os.close(self.fd)
 
 
-class SystemdSandbox:
+class SystemdSandbox(NetworkLooks, InterpreterFolders):
     available = True
     reason = None
 
@@ -262,9 +240,7 @@ class SystemdSandbox:
         self.network = False
         self.network_reason: str = NO_PASTA
         self.pasta_finds_dns = True
-        self._network_checked = time.monotonic()
-        self._network_lock = asyncio.Lock()
-        self._again: asyncio.Task | None = None  # see look_again
+        self._start_looks()
         self._binds_open_folders = False  # looked at when the first run with mounts starts
         self._python_paths: dict[str, list[Path]] = {}
         # The only interpreter ever run on the host: the backend's own (library envs are made from it).
@@ -338,26 +314,6 @@ class SystemdSandbox:
             return
         self.network = True
 
-    async def _check_again(self) -> None:
-        """The network of this computer may have changed since the last check."""
-        async with self._network_lock:
-            if not self.network and self._due():
-                await self._check_network()
-                self._network_checked = time.monotonic()
-
-    def _due(self) -> bool:
-        return time.monotonic() - self._network_checked > CHECK_AGAIN_S
-
-    def look_again(self) -> None:
-        """Start a check that is due, in the background; the next one who asks for `network` sees what it found."""
-        if not self.network and self._due() and (self._again is None or self._again.done()):
-            self._again = asyncio.ensure_future(self._check_again())
-
-    async def close(self) -> None:
-        if self._again is not None:
-            self._again.cancel()
-            await asyncio.gather(self._again, return_exceptions=True)
-
     async def _look_up(self, blocked: list[str]) -> tuple[int, str, str]:
         """Looks up a name in the sandbox. The code is of the sandbox; the output says when the name was not found."""
         unit = self._unit_name()
@@ -389,39 +345,6 @@ class SystemdSandbox:
 
     def _unit_name(self) -> str:
         return f"{self.prefix}{secrets.token_hex(6)}"
-
-    async def python_paths(self, python: str) -> list[Path]:
-        """The folders an interpreter needs, bound read-only at their own paths.
-
-        `python` is never run here: an environment's folder is written by sandboxed installs, so its
-        bin/python could be any script. It must resolve to the backend's own interpreter (checked on
-        every call); that trusted interpreter is the one inspected (once), and a virtualenv's folder
-        is found by its pyvenv.cfg, read as a file only."""
-        try:
-            real = str(real_path(python))
-        except PathChanged:
-            real = ""
-        if real != self.base_python:
-            raise SandboxUnavailable(f"{python} is not the backend's interpreter")
-        venv = next((f for f in (Path(python).parent, Path(python).parent.parent) if (f / "pyvenv.cfg").is_file()),
-                    None)
-        if venv is not None and (why := env_interpreter_problem(venv, self.base_python)):
-            raise SandboxUnavailable(why)
-        if python not in self._python_paths:
-            # -S: no site, so no .pth file runs here, unsandboxed.
-            rc, out, err = await _run(self.base_python, "-I", "-S", "-c",
-                                      "import sys,json;print(json.dumps([sys.prefix, sys.base_prefix]))")
-            if rc != 0:
-                raise SandboxUnavailable(f"cannot inspect {self.base_python}: {_last_line(err)}")
-            found = [Path(p) for p in json.loads(out)] + [Path(self.base_python).parent]
-            if venv is not None:  # PEP 405 puts pyvenv.cfg next to bin/
-                found.append(venv.absolute())
-            paths: list[Path] = []
-            for p in sorted(set(found), key=lambda p: len(p.parts)):
-                if not any(p.is_relative_to(q) for q in paths):
-                    paths.append(p)
-            self._python_paths[python] = paths
-        return self._python_paths[python]
 
     def path_inside(self, mount: Mount) -> str:
         return mount.inside

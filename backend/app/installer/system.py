@@ -9,7 +9,9 @@ import signal
 import subprocess
 import sys
 import termios
-from contextlib import contextmanager
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,11 +19,16 @@ from typing import BinaryIO, TextIO
 
 LOCK_FD = 9  # the descriptor scripts/install.sh locks the home folder on
 NOT_STARTED, TIMED_OUT, INTERRUPTED = 127, 124, 128 + signal.SIGINT
+STILL_S = 30.0  # then a command that shows nothing itself is named, later less often
 SUDO_TIMEOUT = 600  # a captured sudo command may wait for a password first
 
 
 class Declined(Exception):
     """The person said no to a sudo command."""
+
+
+PASSWORD = ("If macOS asks for a password now or later, it is the one you log in to this Mac with. Nothing shows while you "
+            "type it: type it and press Enter." if sys.platform == "darwin" else "")
 
 
 class StepFailed(Exception):
@@ -46,6 +53,7 @@ class System:
         self.stdout = stdout or sys.stdout
         self.log_may_fail = False  # for work that a full disk must not leave half done
         self.put_off = False  # the person said no to a restart of TeamAI in this run
+        self._told_password = not PASSWORD
         self._hidden: set[str] = set()
         self._approved: set[tuple[str, ...]] = set()
 
@@ -102,12 +110,14 @@ class System:
             raise ValueError("An attached command reads the terminal, so it takes no input.")
         command = ["sudo", *argv]
         self.say(why)
+        self._tell_password()
         self.say(f"    {shlex.join(command)}")
         if not self.yes("Run it?", default=False):
             raise Declined(self.mask(shlex.join(command)))
         if attach:
             return Result(self.attach(command, cwd=cwd), "", "")
-        result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
+        with self._named_when_slow(command):
+            result = self.run(command, input=input, timeout=SUDO_TIMEOUT, cwd=cwd)
         _stop_if_interrupted(result.code)
         return result
 
@@ -117,21 +127,49 @@ class System:
         if all(tuple(command) in self._approved for command in commands):
             return
         self.say(why)
+        self._tell_password()
         for command in commands:
             self.say(f"    {shlex.join(command)}")
         if not self.yes("Allow these commands?", default=False):
             raise Declined(self.mask("; ".join(shlex.join(command) for command in commands)))
         self._approved.update(tuple(command) for command in commands)
 
-    def run_approved(self, argv: list[str], *, timeout: float | None = 60, cwd: str | None = None,
+    def _tell_password(self) -> None:
+        """Once. sudo itself says only "Password:", and asks again after some minutes."""
+        if not self._told_password:
+            self._told_password = True
+            self.say(PASSWORD)
+
+    def run_approved(self, argv: list[str], *, timeout: float | None = SUDO_TIMEOUT, cwd: str | None = None,
                      private: bool = False, read_from: BinaryIO | None = None,
                      write_to: BinaryIO | None = None) -> Result:
         if tuple(argv) not in self._approved:
             raise RuntimeError(f"This command was not approved: {self.mask(shlex.join(argv))}")
         files = {key: file for key, file in (("read_from", read_from), ("write_to", write_to)) if file}
-        result = self.run(argv, timeout=timeout, cwd=cwd, private=private, **files)
+        with self._named_when_slow(argv):
+            result = self.run(argv, timeout=timeout, cwd=cwd, private=private, **files)
         _stop_if_interrupted(result.code)
         return result
+
+    @contextmanager
+    def _named_when_slow(self, argv: list[str]) -> Iterator[None]:
+        ended = threading.Event()
+        what = " ".join(self.mask(shlex.join(argv)).split())
+        what = what if len(what) <= 100 else f"{what[:100]}..."
+
+        def watch() -> None:
+            pause = STILL_S
+            while not ended.wait(pause):
+                with suppress(OSError, ValueError):  # the terminal has gone
+                    self.show(f"\nStill waiting for: {what}\nCtrl-C stops it.")
+                pause *= 2
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            watcher.join()
 
     # --- the person ---
 
@@ -239,8 +277,8 @@ class System:
 
 
 def _environment(extra: dict[str, str] | None) -> dict[str, str]:
-    """C.UTF-8 so that output which is parsed is in English."""
-    return {**os.environ, **(extra or {}), "LC_ALL": "C.UTF-8"}
+    """So that output which is parsed is in English."""
+    return {**os.environ, **(extra or {}), "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
 
 
 def _stop_if_interrupted(code: int) -> None:

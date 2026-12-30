@@ -208,6 +208,12 @@ class HostProxy:
         self._path = path
         return path
 
+    async def listen(self) -> int:
+        """Serve on a free port of this machine's loopback instead of a socket file (a Mac sandbox has no loopback
+        of its own); the port."""
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=HEAD_MAX)
+        return self._server.sockets[0].getsockname()[1]
+
     async def close(self) -> None:
         if self._server is not None:
             self._server.close()

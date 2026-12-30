@@ -22,6 +22,7 @@ from app.config import REPO, Settings
 from pydantic import ValidationError
 
 from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, agent_steps, box_agents
+from app.agents import macacl
 from app.agents.profiles import CLAUDE_TOOLS
 from app.engine.graph import BoxAgent, Node, Workflow
 from app.nodes.builtin.agent_step import AgentStepConfig
@@ -103,7 +104,17 @@ _GROUP_RWX = struct.pack("<I", 2) + b"".join(
     for tag, perm in ((_ACL_USER_OBJ, 7), (_ACL_GROUP_OBJ, 7), (_ACL_OTHER, 0)))
 
 
+def _share(fd: int) -> None:
+    """What is made in the open folder `fd` stays writable for the backend and the Operator's user."""
+    if sys.platform == "darwin":
+        macacl.share(fd)
+    else:
+        os.setxattr(fd, _ACL_XATTR, _GROUP_RWX)
+
+
 def _has_default_acl(folder: Path) -> bool:
+    if sys.platform == "darwin":
+        return macacl.has_acl(folder)
     try:
         return bool(os.getxattr(folder, _ACL_XATTR, follow_symlinks=False))
     except OSError:
@@ -137,7 +148,7 @@ def make_step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
             fd = child
             os.fchmod(fd, SCRATCH_MODE)  # mkdir's mode is cut by the umask
             try:  # on each level: the Operator may write anywhere under steps/
-                os.setxattr(fd, _ACL_XATTR, _GROUP_RWX)
+                _share(fd)
             except OSError as exc:  # a filesystem without POSIX ACLs: the run's end may leave files behind
                 log.warning("scratch folder %s has no default ACL: %s", folder, exc)
     finally:

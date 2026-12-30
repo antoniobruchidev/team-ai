@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from runs_helpers import GOAL, OPERATOR, edge, save, start, wait_status
 
+from app import nolinks
 from app.main import create_app
 
 CASE = {"why": "w" * 200, "reach": "nothing", "effect": "read"}
@@ -178,6 +179,23 @@ def test_an_edit_while_a_link_lies_there_approves_nothing(client, place, edit):
     swap(chosen, other)
     put(client, _edits(doc(client))[edit])
     assert approved_places(client, other) == [] and waiting(client)
+
+
+# --- on a Mac a folder has several spellings ---
+
+def test_a_folder_in_another_spelling_waits_and_the_warning_has_the_true_one(client, place, monkeypatch):
+    """The disk may not tell capitals apart, and a run can change them. Only the one true spelling is approved, and it
+    is what the texts, the checks and the runs use."""
+    chosen, other = place
+    monkeypatch.setattr(nolinks, "MAC", True)
+    monkeypatch.setattr(nolinks, "_name_on_disk", lambda p: p.replace("CHOSEN", "chosen"))
+    save(client, "Flow", [storage(str(chosen).replace("chosen", "CHOSEN")), py()], WIRES)
+    said = [i["message"] for i in put(client, doc(client))["issues"] if i["node_id"] == "fo"]
+    assert set(waiting(client)) == {"fo", "py"} and any(f"is {chosen} on this Mac's disk" in s for s in said), said
+    wf = doc(client)
+    node(wf, "fo")["config"]["path"] = str(chosen)
+    put(client, wf)
+    assert waiting(client) == [] and finishes(client)
 
 
 # --- a folder that the owner newly chooses ---
@@ -401,7 +419,6 @@ def test_an_app_does_not_follow_such_a_link(client, place):
 
 def test_a_link_of_the_system_is_no_link(client, place, monkeypatch):
     """Such as /home -> /var/home: only root can have made it. The approval of the version before holds."""
-    from app import nolinks
     chosen, other = place
     top = chosen.parent.parent
     (top / "home").symlink_to("other")

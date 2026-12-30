@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
+import time
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -13,17 +15,20 @@ from app.nolinks import PathChanged, real_path
 if TYPE_CHECKING:
     from app.nolinks import Folder
 
+CHECK_AGAIN_S = 60  # a network that failed its check is looked at again when a run or the canvas asks, at most this often
 INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")  # python, python3, python3.13; not python-dotenv
 
 
 def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     """Why a virtualenv's interpreters cannot be trusted, or None: every bin/python* must resolve to
     the interpreter it was made from. Installs write the env folder, so setup code could swap one."""
-    base = os.path.realpath(base_python)
+    base = str(real_path(base_python))
     folder = venv / "bin"
     if folder.is_symlink() or not folder.is_dir():
         return "environment has no interpreter"
-    found = sorted(p for p in folder.iterdir() if INTERPRETER.fullmatch(p.name))
+    # A Mac's disk does not tell Python from python: a file of either name is the one that would run.
+    known = (lambda name: name.lower()) if sys.platform == "darwin" else (lambda name: name)
+    found = sorted(p for p in folder.iterdir() if INTERPRETER.fullmatch(known(p.name)))
     if not found:
         return "environment has no interpreter"
     for p in found:
@@ -119,7 +124,8 @@ class Sandbox(Protocol):
         them and reaches nothing outbound. A plain port is the same number on both sides; a (host port,
         port inside) pair maps one to the other."""
 
-    def path_inside(self, mount: Mount) -> str: ...
+    def path_inside(self, mount: Mount) -> str:
+        """Where code finds the mount. Not always mount.inside: a Mac shows it at the host's own path."""
 
     async def sweep(self) -> int: ...
 
@@ -127,6 +133,46 @@ class Sandbox(Protocol):
         """Without a network: have it looked at again in the background, if that is due. Never waits."""
 
     async def close(self) -> None: ...
+
+
+class NetworkLooks:
+    """A network that failed its check is looked at again when a run or the canvas asks, on Linux and on a Mac."""
+
+    network: bool
+
+    def _start_looks(self) -> None:
+        self._network_checked = time.monotonic()
+        self._network_lock = asyncio.Lock()
+        self._again: asyncio.Task | None = None  # see look_again
+
+    async def _check_network(self) -> None:
+        raise NotImplementedError
+
+    async def _check_again(self) -> None:
+        """The network of this computer may have changed since the last check."""
+        async with self._network_lock:
+            if not self.network and self._due():
+                await self._check_network()
+                self._network_checked = time.monotonic()
+
+    def _due(self) -> bool:
+        return time.monotonic() - self._network_checked > CHECK_AGAIN_S
+
+    def look_again(self) -> None:
+        """Start a check that is due, in the background; the next one who asks for `network` sees what it found."""
+        if not self.network and self._due() and (self._again is None or self._again.done()):
+            self._again = asyncio.ensure_future(self._check_again())
+
+    async def close(self) -> None:
+        if self._again is not None:
+            self._again.cancel()
+            await asyncio.gather(self._again, return_exceptions=True)
+
+
+def shares_loopback(sandbox: object) -> bool:
+    """The sandbox has no loopback of its own (a Mac): the caller's relays for a run listen on this machine's,
+    and spawn takes their ports as relay_ports, the only ones the run can reach."""
+    return bool(getattr(sandbox, "shares_loopback", False))
 
 
 class UnavailableSandbox:

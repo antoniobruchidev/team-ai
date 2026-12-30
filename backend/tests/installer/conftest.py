@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from app.installer import phone, service, subscription, voice, vpn
+from app.installer import mac, phone, service, subscription, voice, vpn
 
 from .fakes import made_paths
 
@@ -17,6 +17,7 @@ def _not_this_computer(tmp_path, monkeypatch):
     home.mkdir()
     home.chmod(0o750)  # as the systems make it now
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(mac, "git", lambda: "git")  # on a real Mac the tests' own stand-ins answer to that name
     monkeypatch.setattr(service, "BASE", "http://127.0.0.1:1")  # nothing listens there
     monkeypatch.setattr(service, "POLL_S", 0.01)
     monkeypatch.setattr(service, "START_TIMEOUT_S", 5)

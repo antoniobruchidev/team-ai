@@ -6,7 +6,7 @@ A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Pyt
 
 > **Not live yet.** The address below does not answer yet. Until it does, [install by hand](#install-by-hand).
 
-On Ubuntu 24.04 or newer, or Debian 12 or newer, run this as your normal user:
+On Ubuntu 24.04 or newer, Debian 12 or newer, or a Mac with macOS 15 or newer ([tested only on GitHub's Macs so far](#on-a-mac-tested-only-on-githubs-machines-so-far)), run this in a terminal as your normal user:
 
 ```bash
 curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
@@ -14,13 +14,28 @@ curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash
 
 It installs TeamAI and runs it in the background. It also connects Claude or Codex for the Operator and, if you want them, phone access, voice and the terminal password. First it says that it checks whether you may use `sudo`, and runs `sudo -n true` and, if that is not enough, `sudo -v`, which may ask for your password. After that, it shows every `sudo` command before it runs, and waits for your yes. What it does, other systems, upgrade and uninstall are in [docs/guide/install.md](docs/guide/install.md).
 
+### On a Mac: tested only on GitHub's machines so far
+
+Nobody has tried the Mac version on a Mac of their own yet. The automatic tests ran on Macs that GitHub rents out for tests, and passed on these:
+
+| macOS | Chip | GitHub's name for the machine |
+|---|---|---|
+| 15 | Apple | `macos-15` |
+| 15 | Intel | `macos-15-intel` |
+| 26 | Apple | `macos-26` |
+| 27 (27.0.1) | Apple | `xcode-27` |
+
+They cover the install, the upgrade, the uninstall, the sandbox for workflow code and the Operator's own user. Those machines run with Apple's System Integrity Protection switched off, unlike a normal Mac.
+
+Not tested on any Mac: signing in to Claude or Codex, the camera and the microphone, a restart or sleep, phone access and voice, and an Intel Mac with macOS 26. The independent security review of the Mac version is not complete either. So make a backup first, and do not run workflows there from people you do not trust. If you try it, please [open an issue](https://github.com/antoniobruchidev/team-ai/issues) and say how it went.
+
 ## Install by hand
 
 For development, or to set each part up yourself. These steps take a fresh machine to a running TeamAI with the example workflow open. More detail is in [docs/guide/setup-and-run.md](docs/guide/setup-and-run.md).
 
 ### 1. Requirements
 
-- **Linux with systemd.** Code nodes run in a sandbox built on bubblewrap and a systemd user session, and there is no unsandboxed fallback. macOS and Windows are untested, and code nodes cannot run there.
+- **Linux with systemd, or macOS 15 or newer.** On Linux, code nodes run in a sandbox built on bubblewrap and a systemd user session. On a Mac they run in macOS's own sandbox, with some [weaker limits](docs/guide/security.md). There is no unsandboxed fallback. Windows is untested, and code nodes cannot run there. On a Mac, the command above is the easy way: it brings a Python that the sandbox accepts, which Homebrew's is not.
 - **Python 3.11 or newer** (developed on 3.13) and **Node 24** (for example through [nvm](https://github.com/nvm-sh/nvm)).
 - **Sandbox packages**, on Debian or Ubuntu: `sudo apt install bubblewrap passt nftables iproute2 dbus-user-session`. `passt`, `nftables` and `iproute2` are only needed by code nodes that use the network or install packages.
 - Docker is not needed to run TeamAI.

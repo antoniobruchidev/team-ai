@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -524,7 +525,8 @@ async def test_a_helper_command_that_is_given_up_does_not_go_on(tmp_path, cancel
                 await helper
         else:
             assert await helper == (-1, "", "sh timed out")
-    assert not Path(f"/proc/{pid.read_text().strip()}").exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid.read_text()), 0)
 
 
 async def test_a_network_that_does_not_start_is_told_as_before(monkeypatch, tmp_path):

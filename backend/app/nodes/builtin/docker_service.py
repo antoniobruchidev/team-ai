@@ -53,7 +53,9 @@ async def podman_status(*, fresh: bool = False) -> str | None:
     `fresh`. Without the wrapper it never shells out."""
     global _podman_status
     if fresh or _podman_status is _UNCHECKED:
-        if not os.path.exists(podman.WRAPPER):
+        if podman._MAC:
+            why = podman.NOT_ON_A_MAC
+        elif not os.path.exists(podman.WRAPPER):
             why = f"rootless Podman is not set up for {CONTAINERS_USER}; {SETUP_HINT}"
         else:
             try:

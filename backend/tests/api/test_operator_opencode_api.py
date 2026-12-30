@@ -21,6 +21,7 @@ from app.main import create_app
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from conftest import OperatorClient
+import procs
 from op_user import as_operator_user
 
 HERE = Path(__file__).resolve().parent
@@ -140,33 +141,16 @@ def first_env_line(log: Path) -> dict:
 
 
 def pid_alive(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state != "Z"
+    return procs.alive(pid)
 
 
 def _cmdline(pid: int) -> str:
-    try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-    except OSError:
-        return ""
+    return procs.cmdline(pid)
 
 
 def started_by_this_test(log: Path) -> list[int]:
     """Live processes whose env carries this test's fake log: its fake servers, panes and sudos."""
-    mark = f"FAKE_OPENCODE_LOG={log}".encode()
-    found = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit() or int(d.name) == os.getpid():
-            continue
-        try:
-            if mark in (d / "environ").read_bytes().split(b"\0") and pid_alive(int(d.name)):
-                found.append(int(d.name))
-        except OSError:
-            continue
-    return found
+    return [pid for pid in procs.with_env(f"FAKE_OPENCODE_LOG={log}") if pid != os.getpid()]
 
 
 def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
@@ -719,7 +703,9 @@ def _reboot(c, settings=None):
 
 
 def _start_time(pid: int) -> int:
-    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    from app.operator.agents import server_proc
+
+    return server_proc.start_time(pid)
 
 
 def _row(c, row_id):

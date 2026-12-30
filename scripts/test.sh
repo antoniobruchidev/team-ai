@@ -16,5 +16,6 @@ CMD=(.venv/bin/python -m pytest -n "$WORKERS" --dist loadfile --basetemp "$HARNE
 if command -v systemd-run >/dev/null && systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 true 2>/dev/null; then
   exec systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 -E TMPDIR -E HARNESS_TEST_TMP "${CMD[@]}"
 else
-  ulimit -v 3145728; exec "${CMD[@]}"
+  [ "$(uname)" = Darwin ] || ulimit -v 3145728  # macOS has no such limit
+  exec "${CMD[@]}"
 fi

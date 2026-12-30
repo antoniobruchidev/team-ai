@@ -132,20 +132,26 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
         if log:
             log.close()
         if not ended:
-            _end(pid)
+            _end(pid, terminal)
         os.close(terminal)
 
 
-def _end(pid: int) -> None:
-    """Hangs up, as a closed terminal does, and kills a program that takes no notice."""
-    os.kill(pid, signal.SIGHUP)
-    end = time.monotonic() + SETTLE_S
-    while time.monotonic() < end:
-        if os.waitpid(pid, os.WNOHANG)[0]:
-            return
-        time.sleep(0.05)
-    os.kill(pid, signal.SIGKILL)
-    os.waitpid(pid, 0)
+def _end(pid: int, terminal: int) -> None:
+    """Hangs up, as a closed terminal does, and kills a program that takes no notice. Reads on meanwhile: on a Mac a
+    program cannot end while its terminal holds something that nobody has read."""
+    for number, seconds in ((signal.SIGHUP, SETTLE_S), (signal.SIGKILL, 60.0)):
+        os.kill(pid, number)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                return
+            if select.select([terminal], [], [], 0.05)[0]:
+                try:
+                    if os.read(terminal, 65536):
+                        continue
+                except OSError:  # the other side has closed
+                    pass
+                time.sleep(0.05)
 
 
 def _code(pid: int) -> int:

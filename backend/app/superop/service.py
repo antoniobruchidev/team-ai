@@ -55,7 +55,7 @@ PROMPT = (
 
 
 CLOSED_HOME = ("Operators' transcripts cannot be read: their home is closed. "
-               "The owner opens it with: sudo scripts/setup-operator-user.sh --owner-reads-home")
+               f"The owner opens it with: sudo {files.SETUP_SCRIPT} --owner-reads-home")
 
 
 def home_readable(settings: Settings) -> bool | None:

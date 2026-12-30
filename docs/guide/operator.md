@@ -41,7 +41,7 @@ To use Codex, stop the Operator and set **Agent** to `Codex`. **Model** is optio
   ```
 
   Without it, Start is refused with "Codex isn't signed in: run sudo -iu harness-operator /var/lib/harness-operator/.local/bin/codex login --device-auth". The backend never reads or copies that login.
-- **The version.** TeamAI is built against Codex `0.169` (`npm i -g @openai/codex@0.169`). Any other minor version is refused at Start with the command to install the right one.
+- **The version.** TeamAI is built against Codex `0.169` (`npm i -g @openai/codex@0.169`). Any other minor version is refused at Start with the command to install the right one. On a Mac only the versions that were checked there are taken, by the setup script and at Start: `scripts/macos/codex-checked.txt` lists them.
 - **The pane** is Codex's own terminal, connected to a Codex server that runs as `harness-operator`; you can type into it as usual.
 - **Pushed wakes.** A wake arrives as a new turn when Codex is idle, and is added to the running turn when it is busy. Only Codex's answers are posted to the replies list, not its progress lines.
 - **The allowance.** When your ChatGPT plan's allowance runs out, Codex shows its own message in the pane, and the wake that hit it is not retried. It counts as delivered.
@@ -113,6 +113,53 @@ The first start shows Claude Code's folder trust prompt in the pane; accept it o
 Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default Operator directory sits under your own token directory, which the Operator's user cannot read.
 
 The Operator can read files of yours that are open to other users of the computer. The script checks your token, your tickets and `workflows`, not the rest. If your home folder is open to others, you can close it with `chmod o-rwx ~`, but not when TeamAI's own folder is in there: the Operator has to read that.
+
+### On a Mac
+
+`scripts/setup-operator-user-macos.sh` does the same on macOS 15 and later. It needs a Python 3.11 or later for the `harness` MCP server, because Apple's own is too old, and git (Apple's command line tools: `xcode-select --install`):
+
+```bash
+sudo scripts/setup-operator-user-macos.sh --python /path/to/python3.13
+sudo scripts/setup-operator-user-macos.sh --python /path/to/python3.13 --codex "$(command -v codex)"
+scripts/setup-operator-user-macos.sh --print-sudoers     # changes nothing, needs no root
+```
+
+It takes the options above, except `--podman`: service nodes that run a container do not work on a Mac. The user is hidden and has no password. TeamAI itself, and that Python, must be in a folder that every user can open, such as `/opt/teamai`, not in your home folder. The folders are under `/private/var/lib` (the script prints the lines for `.env`), and `kill` is `/bin/kill`.
+
+To remove the user, its group, its sudo rule and its folders (the script first unmounts disk images that the Operator opened):
+
+```bash
+sudo scripts/setup-operator-user-macos.sh --uninstall
+```
+
+It removes only what the script made. When the Operators' work folders or repos hold something, it stops and says so; `--delete-work` removes them too.
+
+The sudo rule there is another: you may run one program of the system administrator's, `/private/var/lib/harness/bin/run-as-operator`, which starts `claude`, `codex`, `opencode` or `git-upload-pack` as the Operator and nothing else, and `/bin/kill` as the Operator. A program started from your desktop session belongs to that session, also when it runs as another user: it could read your clipboard and your screen, and open apps that run as you. So `run-as-operator` starts the Operator's programs in a session of their own, without a desktop, and starts nothing when macOS does not open one. macOS would still show an alert of theirs on your screen, with any text and a field for a password, so `run-as-operator` also runs them under a profile (`/private/var/lib/harness/bin/operator.sb`) that keeps them from macOS's alerts, and from sound, Bluetooth and printers. Always use it, also to sign in:
+
+```bash
+sudo /private/var/lib/harness/bin/run-as-operator claude                       # then /login, once
+sudo /private/var/lib/harness/bin/run-as-operator codex login --device-auth
+```
+
+Do not start them with `sudo -u harness-operator` from your desktop: that goes around it. For the same reason, Start is refused on a Mac while `HARNESS_OPERATOR_CLAUDE`, `HARNESS_OPERATOR_CODEX`, `HARNESS_OPERATOR_OPENCODE` or `HARNESS_OPERATOR_SUDO` is set: remove the ones that the message names from `.env` and restart TeamAI.
+
+To clone one of the Operator's repos, use the command that the script prints at its end; `scripts/clone-operator-repo.sh` is only for Linux.
+
+What is weaker there than on Linux: the Operator has no browser and no clipboard there, so you open a sign-in page yourself. macOS puts the user in a few groups that every account is in. The Operator gives macOS no background jobs (launchd). It cannot sign in to the Mac over SSH, which would go around the profile: its login has no shell, and the script writes `/etc/ssh/sshd_config.d/010-teamai-operator.conf`, which the uninstall removes. The script says so when your SSH settings do not read that file, and you then need to do nothing. It cannot use `cron` or `at`, because their jobs are outside its session and could take pictures of your screen (the script puts its name in `/var/at/cron.deny` and `at.deny`, which macOS comes with. Where one is missing, only the system administrator may use that program, so the script does not make it. What others may use does not change, and the uninstall takes only that name out again). The setup refuses to go on while your keychain's file is open to the Operator, and makes an empty, closed `.env` when there is none.
+
+macOS allows no sandbox inside another one, so under the profile a program that makes a macOS sandbox of its own fails, except Codex. What we found:
+
+| What fails for the Operator on a Mac | What to do |
+| --- | --- |
+| `swift build`, and `xcodebuild` with Swift packages | `swift build --disable-sandbox` |
+| Chromium with its own sandbox (Playwright's `chromiumSandbox: true`) | Playwright's default, which leaves it out |
+| `xcrun simctl`, Apple's simulators | run them yourself |
+| Claude Code's own `/sandbox` | leave it off |
+| `sudo`, `su`, `crontab` and other programs that change the user, except `ps` and `top` | do that step yourself |
+| Most `brew` commands (also `info` and `list`): Homebrew belongs to your user, so they end with a permission error, with or without the profile | run them yourself; the Operator can use the programs that you installed |
+| `say`, `afplay`, `lp`, `open` | they would reach you, not the work |
+
+Node with native modules, Python packages with C extensions, `make`, `clang`, `git` over SSH with a key, and Chromium through Playwright work there. One gap is left: a program that starts Codex's own sandbox, and tells it to allow all that it can, can still play sound.
 
 ### The Operator's own repos
 

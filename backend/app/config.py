@@ -1,5 +1,6 @@
 import logging
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -71,7 +72,8 @@ class Settings(BaseSettings):
     operator_sudo: list[str] = ["sudo", "-n", "-H"]
     operator_claude: Path | None = None  # None: <that user's home>/.local/bin/claude
     operator_python: Path | None = None  # runs the MCP server; None: the backend's own python
-    operator_kill: str = "/usr/bin/kill"
+    # The path that the sudo rule names; macOS has kill in /bin only.
+    operator_kill: str = "/bin/kill" if sys.platform == "darwin" else "/usr/bin/kill"
     # OpenCode as the Operator: the binary in that user's home.
     operator_opencode: Path | None = None  # None: <that user's home>/.local/bin/opencode
     operator_codex: Path | None = None  # None: <that user's home>/.local/bin/codex

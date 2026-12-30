@@ -15,6 +15,13 @@ from app.config import Settings
 log = logging.getLogger(__name__)
 
 BACKEND = Path(__file__).resolve().parents[2]
+# What the messages name: the script that makes the Operator's user, and the home it gives it.
+_MAC = sys.platform == "darwin"
+SETUP_SCRIPT = "scripts/setup-operator-user-macos.sh" if _MAC else "scripts/setup-operator-user.sh"
+OPERATOR_HOME = "/private/var/lib/harness-operator" if _MAC else "/var/lib/harness-operator"
+OPERATOR_USER = "harness-operator"
+# On a Mac: root's program that starts the Operator's in a session of their own (the setup script writes it).
+RUN_AS_OPERATOR = "/private/var/lib/harness/bin/run-as-operator"
 SERVER_NAME = "harness"  # the MCP server's name in mcp.json, its tools' prefix and its channel
 
 # Claude Code 2.1.310 reports Write(...) and NotebookEdit(...) deny rules as never matching:
@@ -86,19 +93,49 @@ def python(settings: Settings) -> Path:
     return settings.operator_python or Path(sys.executable)
 
 
+def sign_in(name: str) -> str:
+    """What the owner types to run `name` as the Operator, to sign it in."""
+    return f"sudo {RUN_AS_OPERATOR} {name}" if _MAC else f"sudo -iu {OPERATOR_USER} {OPERATOR_HOME}/.local/bin/{name}"
+
+
+def require_launcher(settings: Settings) -> None:
+    """On a Mac only root's launcher may start a program of the Operator: a program or a sudo command of the settings'
+    own would start it in the owner's desktop session, where what it opens runs as the owner."""
+    if not _MAC:
+        return
+    own = [name for name in ("operator_claude", "operator_codex", "operator_opencode") if getattr(settings, name) is not None]
+    if settings.operator_sudo != Settings.model_fields["operator_sudo"].default:
+        own.append("operator_sudo")
+    if own:
+        names = ", ".join(f"HARNESS_{name.upper()}" for name in own)
+        raise RuntimeError(f"On a Mac the Operator's programs start only through {RUN_AS_OPERATOR}, away from your "
+                           f"desktop: remove {names} from .env and restart TeamAI.")
+
+
+def start_as(settings: Settings, os_user: str | None, name: str, path: Path | None,
+             preserve: list[str] | None = None) -> list[str]:
+    """`name` as the operator's OS user, through the sudo rule; `path` when the settings name another copy than the
+    one in that user's home. sudo resets the environment, so the variables it needs are named in `preserve`."""
+    require_launcher(settings)
+    if not os_user:  # Start refuses first; never the owner's own copy
+        raise RuntimeError(f"operator_os_user is not set: run {SETUP_SCRIPT}")
+    sudo = [*settings.operator_sudo, *([f"--preserve-env={','.join(preserve)}"] if preserve else [])]
+    if path is None or _MAC:
+        try:
+            home = pwd.getpwnam(os_user).pw_dir
+        except KeyError:
+            raise RuntimeError(f"OS user {os_user} does not exist: run {SETUP_SCRIPT}") from None
+        if _MAC:  # never `sudo -u` (require_launcher says why)
+            if os_user != OPERATOR_USER:
+                raise RuntimeError(f"on a Mac the Operator's OS user is {OPERATOR_USER}: run {SETUP_SCRIPT}")
+            return [*sudo, "--", RUN_AS_OPERATOR, name]
+        path = Path(home) / ".local" / "bin" / name
+    return [*sudo, "-u", os_user, "--", str(path)]
+
+
 def command(settings: Settings) -> list[str]:
     """`claude` as the operator's OS user, through the sudo rule."""
-    user = settings.operator_os_user
-    if not user:  # Start refuses first; never the owner's own claude
-        raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
-    claude = settings.operator_claude
-    if claude is None:
-        try:
-            home = pwd.getpwnam(user).pw_dir
-        except KeyError:
-            raise RuntimeError(f"OS user {user} does not exist: run scripts/setup-operator-user.sh") from None
-        claude = Path(home) / ".local" / "bin" / "claude"
-    return [*settings.operator_sudo, "-u", user, "--", str(claude)]
+    return start_as(settings, settings.operator_os_user, "claude", settings.operator_claude)
 
 
 def write_private_text(path: Path, text: str, perm: int = 0o600) -> Path:

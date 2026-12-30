@@ -109,6 +109,15 @@ def test_podman_problem_names_the_setup_step_when_it_fails(monkeypatch):
     assert reason and reason.endswith("run: sudo scripts/setup-operator-user.sh --podman")
 
 
+def test_on_a_mac_the_hint_is_that_they_do_not_work_there(monkeypatch):
+    monkeypatch.setattr(podman, "_MAC", True)
+    called: list = []
+    fake_exec(monkeypatch, [], called)
+    why = asyncio.run(podman_problem())
+    assert why == podman.NOT_ON_A_MAC and "do not work on a Mac" in why and "scripts/" not in why
+    assert called == []
+
+
 def test_podman_problem_when_not_rootless(monkeypatch):
     fake_exec(monkeypatch, [(b"false\n", 0)], [])
     assert "run: sudo scripts/setup-operator-user.sh --podman" in (asyncio.run(podman_problem()) or "")

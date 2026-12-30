@@ -14,7 +14,8 @@ from app.sandbox.command import build_command
 from app.sandbox.core import Limits
 from app.sandbox.systemd import LOOK_UP_IN_SANDBOX
 
-pytestmark = pytest.mark.real_sandbox
+pytestmark = [pytest.mark.real_sandbox,
+              pytest.mark.skipif(sys.platform == "darwin", reason="network namespaces, routes and pasta are Linux's; a Mac's run has a proxy only")]
 
 PYTHON = "/usr/bin/python3"  # the user of the fake computer cannot read this one's home folder
 # Connects to everything at once and says what answered; "names" when the forwarder found one.

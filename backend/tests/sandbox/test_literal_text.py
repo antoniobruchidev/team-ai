@@ -12,6 +12,9 @@ from app.library.envs import LibraryEnvs
 from app.sandbox import Limits, Mount
 from app.sandbox.command import as_it_is
 
+pytestmark = pytest.mark.skipif(sys.platform == "darwin",
+                                reason="systemd's part: the text of a run on a Mac is tried in test_mac_sandbox.py")
+
 PY = sys.executable
 TEXTS = ["$HOME", "${HOME}", "a $HOME b", "x${HOME}y", "$$", "$", "a$", "$$HOME", "$NO_SUCH_NAME", "x${NO_SUCH_NAME}y",
          "%h", "%%", "\\", "b\\n\\x41\\", "\"q' `id` $(id)", "two\nlines", " ", "", "é"]

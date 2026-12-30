@@ -1,7 +1,10 @@
 """Opening files with no link on the way."""
 import errno
+import gc
 import os
+import stat
 import sys
+import warnings
 
 import pytest
 
@@ -125,7 +128,6 @@ def test_the_walk_gives_files_only_and_follows_no_link(tree):
     assert sorted(p for p, _ in top.walk(others=True)) == ["a/b/f", "a/b/file-link", "a/fifo", "folder-link"]
 
 
-@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="Linux only")
 def test_a_mount_is_a_folder_or_a_file_with_no_link_on_the_way(tree):
     for path in ("a", "a/b/f", "a/fifo"):
         os.close(open_mount(tree / path))
@@ -169,6 +171,7 @@ def _deep(root, depth, leaves=0):
 def test_a_deep_tree_is_walked_whole_with_few_folders_open(tmp_path):
     root = tmp_path.resolve() / "deep"
     _deep(root, 300)
+    gc.collect()  # what earlier tests left open closes now, not while this one counts
     before, most, seen = len(os.listdir("/dev/fd")), 0, []
     for path, _ in Folder(root).walk():
         seen.append(path)
@@ -268,6 +271,102 @@ def test_as_written_resolves_only_links_that_no_run_can_make(tmp_path, monkeypat
 def test_who_may_write_in_a_folder(tmp_path, monkeypatch):
     from app import nolinks
     assert nolinks._only_root_writes("/") and nolinks._only_root_writes("/usr")
-    assert not any(map(nolinks._only_root_writes, ("/tmp", str(tmp_path), "/none")))
+    assert not any(map(nolinks._only_root_writes, (os.path.realpath("/tmp"), str(tmp_path), "/none")))
     monkeypatch.setattr(os, "geteuid", lambda: 0)  # a run is root too then
     assert not nolinks._only_root_writes("/")
+
+
+# --- a Mac's disk: one folder has several spellings ---
+
+DATA = "/System/Volumes/Data"
+
+
+@pytest.fixture
+def mac_disk(monkeypatch):
+    """A disk like a Mac's: it does not tell capitals apart, and shows everything a second time under DATA."""
+    def name_on_disk(path):
+        at = "/"
+        for name in [p for p in path.removeprefix(DATA).split("/") if p]:
+            found = next((e for e in sorted(os.listdir(at)) if e.lower() == name.lower()), None)
+            if found is None:
+                raise FileNotFoundError(errno.ENOENT, "nothing there", path)
+            at = os.path.join(at, found)
+            if os.path.islink(at):
+                raise OSError(errno.ELOOP, "a link", path)
+        return at
+
+    monkeypatch.setattr(nolinks, "MAC", True)
+    monkeypatch.setattr(nolinks, "_name_on_disk", name_on_disk)
+    return name_on_disk
+
+
+def test_a_folder_has_one_spelling_on_a_mac(tmp_path, mac_disk):
+    top = tmp_path.resolve()
+    (top / "Work/Films").mkdir(parents=True)
+    for other in (f"{top}/work/FILMS", str(top).upper() + "/WORK/films", f"{DATA}{top}/work/films", f"{top}/Work/Films"):
+        assert nolinks.real_path(other) == top / "Work/Films", other
+    assert nolinks.real_path(f"{top}/work/New/Folder") == top / "Work/New/Folder"  # not there yet: as given
+    assert nolinks.real_path("/no/such") == nolinks.Path("/no/such")
+
+
+def test_a_link_put_there_during_the_look_is_not_followed_on_a_mac(tmp_path, mac_disk, monkeypatch):
+    top, looks = tmp_path.resolve(), []
+    (top / "store").mkdir()
+    (top / "other").mkdir()
+
+    def name_on_disk(path):
+        looks.append(path)
+        if len(looks) == 1:
+            (top / "store").rmdir()
+            (top / "store").symlink_to("other")
+        return mac_disk(path)
+
+    monkeypatch.setattr(nolinks, "_name_on_disk", name_on_disk)
+    assert nolinks.real_path(top / "store") == top / "other" and len(looks) == 2
+
+
+def test_as_written_never_asks_the_disk_where_a_run_may_write(tmp_path, mac_disk, monkeypatch):
+    """A run can give a folder's name other capitals. What the owner wrote must stay the same text then."""
+    top = tmp_path.resolve()
+    (top / "Users/me/Films").mkdir(parents=True)
+    root = {"/", *map(str, top.parents), str(top), str(top / "Users")}
+    monkeypatch.setattr(nolinks, "_only_root_writes", lambda f: f in root)
+    for given, found in {"users/ME/films": "Users/me/films", "Users/me/Films": "Users/me/Films", "users/you/x": "Users/you/x"}.items():
+        assert nolinks.as_written(top / given) == top / found, given
+    assert nolinks.as_written(top / "Users/me/Films") == nolinks.real_path(top / "users/me/films")
+
+
+def test_no_path_leads_up_and_out_on_a_mac(tree, monkeypatch):
+    """There the path is opened in one step, and macOS takes '..' for no link."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(nolinks, "NOFOLLOW_ANY", 0 if hasattr(os, "O_PATH") else nolinks.NOFOLLOW_ANY)
+    with Folder(tree) as top:
+        with top.open_file("a/b/f") as f:
+            assert f.read() == b"x"
+        for path in ("../top/a/b/f", "a/../a/b/f", ".."):
+            with pytest.raises(OSError):
+                top.open_file(path)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS itself")
+def test_a_folder_has_one_spelling_on_a_real_mac(tmp_path):
+    lib = nolinks.Path.home() / "Library"
+    for other in (str(lib).lower(), str(lib).upper(), DATA + str(lib)):
+        if os.path.exists(other):
+            assert nolinks.real_path(other) == lib, other
+            assert nolinks.real_path(other + "/no/such") == lib / "no/such", other
+    for other in ("/USERS", "/users"):
+        if os.path.exists(other):
+            assert nolinks.as_written(other) == nolinks.Path("/Users"), other
+    # The disk's second place is spelled as the first only when nobody but root can change what is on the way.
+    way = [os.lstat(p) for p in ("/System", "/System/Volumes", DATA)]
+    warnings.warn(f"{DATA}: " + ", ".join(f"{stat.filemode(st.st_mode)} {st.st_uid}:{st.st_gid}" for st in way))
+    closed = all(st.st_uid == 0 and not st.st_mode & 0o022 for st in way)
+    assert nolinks.as_written(DATA + "/Users") == nolinks.Path("/Users" if closed else DATA + "/Users")
+    assert nolinks.real_path(DATA + "/Users") == nolinks.Path("/Users")
+    assert nolinks.as_written("/tmp/x") == nolinks.real_path("/tmp/x") == nolinks.Path("/private/tmp/x")
+    # A file with two names has no one name: it keeps the one it was asked by.
+    (tmp_path / "one").write_text("x")
+    os.link(tmp_path / "one", tmp_path / "two")
+    for name in ("one", "two"):
+        assert nolinks.real_path(tmp_path / name).name == name

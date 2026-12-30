@@ -9,7 +9,6 @@ import asyncio
 import hashlib
 import logging
 import os
-import pwd
 import re
 import secrets
 import subprocess
@@ -24,25 +23,19 @@ from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
-from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, pane_overrides, supported
+from app.operator.agents.codex_config import overrides, pane_overrides, supported, unsupported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.transcript.codex import Conversation
 
 log = logging.getLogger(__name__)
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-NOT_FOUND = "codex not found: run sudo scripts/setup-operator-user.sh --codex $(command -v codex)"
-SIGN_IN = ("Codex isn't signed in: run sudo -iu harness-operator "
-           "/var/lib/harness-operator/.local/bin/codex login --device-auth")
+NOT_FOUND = f"codex not found: run sudo {files.SETUP_SCRIPT} --codex $(command -v codex)"
+SIGN_IN = f"Codex isn't signed in: run {files.sign_in('codex')} login --device-auth"
 SKILL = REPO / ".claude" / "skills" / "operator" / "SKILL.md"
 PANE_TOKEN_ENV = "HARNESS_CODEX_WS_TOKEN"
 # What the harness MCP server reads; Codex copies them from its own environment (env_vars).
 _SERVER_ENV = ["HARNESS_API", "HARNESS_OPERATOR_TOKEN", "HARNESS_SLUG", "HARNESS_AGENT", "PYTHONPATH"]
-
-
-def unsupported(found: str) -> str:
-    return (f"Codex {found} is not supported: install @openai/codex@{SUPPORTED_MINOR} "
-            "(sudo scripts/setup-operator-user.sh --codex PATH).")
 
 
 def _describe(exc: BaseException) -> str:
@@ -122,17 +115,7 @@ class CodexAgent:
     def _command(self, os_user: str | None, preserve: list[str]) -> list[str]:
         """`codex` as the operator's OS user. sudo resets the environment, so the variables the
         process needs are named for it to keep."""
-        if not os_user:  # Start refuses first; never the owner's own codex
-            raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
-        codex = self.settings.operator_codex
-        if codex is None:
-            try:
-                home = pwd.getpwnam(os_user).pw_dir
-            except KeyError:
-                raise RuntimeError(f"OS user {os_user} does not exist: run scripts/setup-operator-user.sh") from None
-            codex = Path(home) / ".local" / "bin" / "codex"
-        return [*self.settings.operator_sudo, f"--preserve-env={','.join(preserve)}", "-u", os_user, "--",
-                str(codex)]
+        return files.start_as(self.settings, os_user, "codex", self.settings.operator_codex, preserve)
 
     @staticmethod
     def _base_env() -> dict[str, str]:

@@ -20,13 +20,15 @@ from typing import Any
 
 from app.hostprep import APPARMOR_BLOCK, DELEGATE_BLOCK, opens_profile
 
-from .state import RECORD, Paths, State, write_private
-from .system import Result, StepFailed, System
+from . import mac
+from .state import RECORD, Paths, State, env_get, write_private
+from .system import Result, SaysWhatNext, StepFailed, System
 
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 GUIDE = "https://github.com/antoniobruchidev/team-ai/blob/main/docs/guide/setup-and-run.md"
 PROBLEMS = "https://github.com/antoniobruchidev/team-ai/issues"
 PORT = 7440
+SCRATCH = "teamai-sbx-"  # how the names of the sandbox's folders begin: app.config's sandbox_unit_prefix
 SANDBOX = "sandbox"  # in state.skipped: the person went on without a sandbox that fully works
 # The tests point these elsewhere.
 BASE = f"http://127.0.0.1:{PORT}"
@@ -36,7 +38,11 @@ STILL_STARTING_S = 30.0
 POLL_S = 2.0  # each look at the service adds lines to the log
 
 PORT_TAKEN = (f"Port {PORT}, which TeamAI uses, is taken by another program or another TeamAI. Stop it "
-              f"first. To see which one it is, run: sudo ss -ltnp 'sport = :{PORT}'")
+              "first. To see which one it is, run: "
+              + (f"sudo lsof -nP -iTCP:{PORT} -sTCP:LISTEN" if mac.HERE else f"sudo ss -ltnp 'sport = :{PORT}'"))
+HOW_TO_LOOK = f"tail -n 50 {shlex.quote(str(mac.service_log()))}" if mac.HERE else "journalctl --user -u teamai"
+RUNS = ("It runs in the background and starts when you log in to this Mac, not before. While the Mac sleeps, TeamAI "
+        "rests too." if mac.HERE else "It runs in the background and starts with the computer.")
 
 DELEGATION = "[Service]\nDelegate=cpu cpuset io memory pids\n"  # as DELEGATE_BLOCK writes it
 SANDBOXED = {"teamai-bwrap": "/usr/bin/bwrap", "teamai-pasta": "/usr/bin/pasta"}  # profile: program
@@ -68,9 +74,18 @@ def prepare_files(paths: Paths) -> None:
 
 def files_ready(paths: Paths) -> bool:
     settings, examples = paths.app / ".env", paths.app / "workflows"
-    return (paths.data.is_dir() and not paths.data.stat().st_mode & 0o077
+    return (not other_copies(paths) and paths.data.is_dir() and not paths.data.stat().st_mode & 0o077
             and settings.is_file() and not settings.stat().st_mode & 0o077
             and not examples.stat().st_mode & 0o007)
+
+
+def other_copies(paths: Paths) -> list[str]:
+    """Settings that name other copies of the Operator's programs, or another sudo. TeamAI refuses to start the Operator
+    with them. On a Mac those would start in the person's desktop
+    session, where they could act as the person, so the installer takes them out."""
+    names = ("HARNESS_OPERATOR_CLAUDE", "HARNESS_OPERATOR_CODEX", "HARNESS_OPERATOR_OPENCODE",
+             "HARNESS_OPERATOR_SUDO") if mac.HERE else ()
+    return [name for name in names if env_get(paths.app / ".env", name) is not None]
 
 
 def _private_folder(folder: Path) -> None:
@@ -83,7 +98,9 @@ def _private_folder(folder: Path) -> None:
 # --- the computer ---
 
 def prepare_host(sys: System, paths: Paths, state: State) -> None:
-    """Lets the sandbox work and the service run without a login. Asks only for what is missing."""
+    """Lets the sandbox work and the service run without a login. Asks only for what is missing. A Mac needs neither."""
+    if mac.HERE:
+        return
     if not _sandbox_allowed():
         _allow_sandbox(sys, state)
     if not starts_at_boot():
@@ -93,12 +110,12 @@ def prepare_host(sys: System, paths: Paths, state: State) -> None:
 
 
 def host_ready() -> bool:
-    return _sandbox_allowed() and starts_at_boot()
+    return mac.HERE or _sandbox_allowed() and starts_at_boot()
 
 
 def starts_at_boot() -> bool:
     """Whether the person's services run without a login."""
-    return _lingering().exists()
+    return not mac.HERE and _lingering().exists()
 
 
 def _allow_sandbox(sys: System, state: State) -> None:
@@ -206,6 +223,8 @@ def take_permissions_back(sys: System, state: State) -> None:
 # --- the service ---
 
 def unit_text(paths: Paths) -> str:
+    if mac.HERE:
+        return mac.agent_text(paths.app, paths.data)
     try:
         data = f"%h/{paths.data.relative_to(Path.home())}"
     except ValueError:
@@ -231,6 +250,8 @@ WantedBy=default.target
 
 def _is_our_unit(text: str, paths: Paths) -> bool:
     """Whether an installer of ours wrote it, this release's or an earlier one's. As in scripts/install.sh."""
+    if mac.HERE:
+        return mac.is_our_agent(text, paths.app)
     lines, backend = text.splitlines(), paths.app / "backend"
     return (f"WorkingDirectory={backend}" in lines
             and any(line.startswith(f"ExecStart={backend}/.venv/bin/python ") for line in lines))
@@ -239,7 +260,7 @@ def _is_our_unit(text: str, paths: Paths) -> bool:
 def _is_torn(paths: Paths) -> bool:
     """Whether the unit is only the beginning of ours, or empty. Earlier builds did not write it in one step, so
     a cut could leave that. Without our record nothing says that it is ours. As in scripts/install.sh."""
-    if paths.unit.is_symlink() or not paths.unit.is_file() or not (paths.config / RECORD).exists():
+    if mac.HERE or paths.unit.is_symlink() or not paths.unit.is_file() or not (paths.config / RECORD).exists():
         return False
     text, whole = (_read(paths.unit) or "").rstrip("\0"), unit_text(paths)
     return text != whole and whole.startswith(text)
@@ -259,7 +280,21 @@ def _refuse_another_unit(paths: Paths) -> None:
 
 def _write_unit(paths: Paths) -> None:
     """In one step: a cut leaves the old one or this one."""
+    if mac.HERE:
+        _check_agents_folder(paths.unit.parent)
     write_private(paths.unit, unit_text(paths))
+
+
+def _check_agents_folder(folder: Path) -> None:
+    """Some programs leave ~/Library/LaunchAgents to root. The same command again would stop here again."""
+    if not folder.is_dir() or os.access(folder, os.W_OK | os.X_OK):
+        return
+    place = shlex.quote(str(folder))
+    anothers = folder.stat().st_uid != os.getuid()
+    repair = f"sudo chown {shlex.quote(account())} {place}" if anothers else f"chmod u+rwx {place}"
+    raise SaysWhatNext(f"TeamAI cannot be set to start when you log in, because your account may not write to {folder}"
+                       + (", which belongs to another user of this Mac" if anothers else "")
+                       + f". To repair that, run:\n  {repair}\nThen go on with:\n  {COMMAND}")
 
 
 def _mend_unit(sys: System, paths: Paths) -> None:
@@ -271,7 +306,7 @@ def _mend_unit(sys: System, paths: Paths) -> None:
 
 @dataclass(frozen=True)
 class _Service:
-    active: str  # systemd's ActiveState
+    active: str  # systemd's ActiveState; mac.job gives a Mac's the same names
     sub: str  # its SubState
     pid: int  # the main process, 0 without one
     restarts: int
@@ -285,7 +320,8 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     unit = _read(paths.unit)
     new_unit = unit is None or unit != unit_text(paths) and not keep_unit or _is_torn(paths)
     if port_is_taken(sys):
-        if _service(sys).active not in ("inactive", "failed"):  # systemd would restart it for ever
+        # It would be restarted for ever. launchd goes on also with one that failed.
+        if _service(sys).active not in (("inactive",) if mac.HERE else ("inactive", "failed")):
             _stop_quietly(sys)
         raise StepFailed(PORT_TAKEN)
     restart = (new_unit or State.load(paths).version != installed_version(paths)
@@ -295,8 +331,13 @@ def start(sys: System, paths: Paths, *, keep_unit: bool = False) -> None:
     if new_unit:
         _write_unit(paths)
     sys.say("Starting TeamAI in the background. The first start can take a few minutes.")
-    for command in (["daemon-reload"], ["enable", "teamai"], ["restart" if restart else "start", "teamai"]):
-        _check(sys.run(["systemctl", "--user", *command]), "TeamAI's service could not be started")
+    if mac.HERE:
+        mac.tell_links(sys, paths.data)
+        if problem := mac.load(sys, paths.unit, restart=restart):
+            raise StepFailed(f"TeamAI's service could not be started: {problem}")
+    else:
+        for command in (["daemon-reload"], ["enable", "teamai"], ["restart" if restart else "start", "teamai"]):
+            _check(sys.run(["systemctl", "--user", *command]), "TeamAI's service could not be started")
     try:
         _wait_for_service(sys, paths)
     except StepFailed:
@@ -315,6 +356,22 @@ def why_not_working(sys: System, paths: Paths) -> str:
     except StepFailed as error:
         return str(error)
     return ""
+
+
+def not_running(sys: System, paths: Paths) -> str:
+    """What to tell a person when it does not answer, with a command that works as things are."""
+    if not mac.HERE:
+        return "TeamAI is not running. To start it, run: systemctl --user start teamai"
+    if not paths.unit.exists():
+        return f"TeamAI is not running, and what starts it is not there: {paths.unit}\nTo repair it, run: {COMMAND}"
+    state = _service(sys).active
+    start = mac.start_by_hand(sys, paths.unit)
+    if state == "inactive":
+        return f"TeamAI is not running. To start it, run: {start}"
+    if state == "active":
+        return f"TeamAI is still starting, or does not answer. Try again in a minute. To see what it does, run: {HOW_TO_LOOK}"
+    return (f"TeamAI keeps failing: macOS has started it, and it ended again. To see why, run: {HOW_TO_LOOK}\n"
+            f"Once that is repaired, start it with: {start}")
 
 
 def unit_is_current(paths: Paths) -> bool:
@@ -357,6 +414,8 @@ def port_is_taken(sys: System) -> bool:
 
 
 def _service(sys: System) -> _Service:
+    if mac.HERE:
+        return _Service(*mac.job(sys))
     shown = sys.run(["systemctl", "--user", "show", "teamai", "-p", "ActiveState,SubState,MainPID,NRestarts"])
     _check(shown, "The state of TeamAI's service could not be read")
     values = dict(line.split("=", 1) for line in shown.out.splitlines() if "=" in line)
@@ -366,6 +425,8 @@ def _service(sys: System) -> _Service:
 
 def _listeners(sys: System) -> set[int]:
     """The processes that listen on the port. -1 is one of another account, whose number is not shown."""
+    if mac.HERE:
+        return mac.listeners(sys, PORT)
     shown = sys.run(["ss", "-ltnpH", f"sport = :{PORT}"])
     _check(shown, f"What uses port {PORT} could not be read")
     found: set[int] = set()
@@ -377,7 +438,17 @@ def _listeners(sys: System) -> set[int]:
 
 def _stop_quietly(sys: System) -> None:
     """Without an error when it cannot: for a stop on the way to another error."""
-    sys.run(["systemctl", "--user", "stop", "teamai"])
+    if mac.HERE:
+        mac.unload(sys)
+    else:
+        sys.run(["systemctl", "--user", "stop", "teamai"])
+
+
+def _stop(sys: System) -> None:
+    if not mac.HERE:
+        _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
+    elif problem := mac.unload(sys):
+        raise StepFailed(f"TeamAI could not be stopped: {problem}")
 
 
 def restart_if_needed(sys: System, paths: Paths, state: State) -> bool:
@@ -427,16 +498,23 @@ def stop(sys: System, paths: Paths) -> None:
     _refuse_another_unit(paths)
     _mend_unit(sys, paths)
     if paths.unit.exists():
-        _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
+        _stop(sys)
 
 
 def remove(sys: System, paths: Paths) -> str:
     """Stops the service for good. Returns what was left there, if the unit is not ours any more."""
     if is_anothers(paths):
         if _runs_our_program(sys, paths):  # what the old unit started, and it goes on until a stop
-            _check(sys.run(["systemctl", "--user", "stop", "teamai"]), "TeamAI could not be stopped")
-        sys.run(["systemctl", "--user", "reset-failed", "teamai-*"])
+            _stop(sys)
+        if not mac.HERE:
+            sys.run(["systemctl", "--user", "reset-failed", "teamai-*"])
         return f"This installer did not write {paths.unit}, so it was left there, and its service was not changed."
+    if mac.HERE:
+        _stop(sys)
+        paths.unit.unlink(missing_ok=True)
+        mac.delete_log()
+        mac.clear_scratch(SCRATCH)
+        return ""
     _mend_unit(sys, paths)
     if paths.unit.exists():
         _check(sys.run(["systemctl", "--user", "disable", "--now", "teamai"]), "TeamAI's service could not be stopped")
@@ -449,6 +527,9 @@ def remove(sys: System, paths: Paths) -> str:
 
 def _runs_our_program(sys: System, paths: Paths) -> bool:
     """Whatever its file says now."""
+    if mac.HERE:
+        folder = mac.folder_of(sys, _service(sys).pid)
+        return bool(folder) and Path(folder).is_relative_to(os.path.realpath(paths.app))
     try:
         folder = os.readlink(SYSTEM_ROOT / "proc" / str(_service(sys).pid) / "cwd")
     except OSError:
@@ -483,8 +564,11 @@ def is_current(sys: System, paths: Paths, state: State) -> bool:
 
 def _journal(sys: System, paths: Paths) -> str:
     hide_tokens(sys, paths)  # a start makes new ones
-    shown = sys.run(["journalctl", "--user", "-u", "teamai", "-n", "20", "--no-pager", "-o", "cat"])
-    text = "\n".join(shown.out.splitlines()[-20:]) or "(it is empty)"
+    if mac.HERE:
+        shown = mac.log_tail(20)
+    else:
+        shown = sys.run(["journalctl", "--user", "-u", "teamai", "-n", "20", "--no-pager", "-o", "cat"]).out
+    text = "\n".join(shown.splitlines()[-20:]) or "(it is empty)"
     return sys.mask(re.sub(r"((?:token|pair|unlock)=)[^\s&\"']+", r"\1***", text))
 
 
@@ -584,10 +668,16 @@ def install_command(sys: System, paths: Paths) -> None:
             f"\n\n{text}")
     if paths.command.exists():
         sys.say(f"It takes the place of the {paths.command} that is there now.")
+    install = ["install", "-D", "-o", "root", "-g", "root"]
+    if mac.HERE:
+        install = [mac.program("install"), "-o", "root", "-g", "wheel"]
+        if not paths.command.parent.is_dir():  # as on a new Mac
+            _check(sys.sudo(f"The folder {paths.command.parent}, where macOS looks for commands, is not there yet. This "
+                            "makes it.", [*install, "-m", "755", "-d", str(paths.command.parent)]),
+                   "The folder for the command could not be made")
     try:
         source.write_text(text, encoding="utf-8")
-        done = sys.sudo("This puts it there.", ["install", "-D", "-o", "root", "-g", "root", "-m", "755",
-                                                str(source), str(paths.command)])
+        done = sys.sudo("This puts it there.", [*install, "-m", "755", str(source), str(paths.command)])
     finally:
         source.unlink(missing_ok=True)
     _check(done, "The command could not be installed")

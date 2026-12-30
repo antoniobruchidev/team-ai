@@ -5,6 +5,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "setup-operator-user.sh"
+pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="the Linux script; a Mac has its own")
 
 
 def print_sudoers(*extra: str, root: Path | None = None) -> str:

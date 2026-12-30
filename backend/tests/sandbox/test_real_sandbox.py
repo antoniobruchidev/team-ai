@@ -18,7 +18,8 @@ import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, systemd
 
-pytestmark = pytest.mark.real_sandbox
+pytestmark = [pytest.mark.real_sandbox,
+              pytest.mark.skipif(sys.platform == "darwin", reason="Linux's sandbox (systemd and bwrap): a Mac's is tried in test_mac_sandbox.py")]
 
 PY = sys.executable
 

@@ -8,6 +8,7 @@ import pty
 import signal
 import struct
 import subprocess
+import sys
 import termios
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ class PtyProcess:
         self._chunks: asyncio.Queue[bytes] = asyncio.Queue()
         self._pending = bytearray()
         self._writing = False
+        self._survivors = False  # EOF came, but the group may outlive it (macOS)
         self.size: tuple[int, int] | None = None  # (cols, rows) from the last resize
         os.set_blocking(master, False)
         self._loop = asyncio.get_running_loop()
@@ -63,9 +65,11 @@ class PtyProcess:
         if data:
             self._chunks.put_nowait(data)
         else:
-            self._close_master()
+            # macOS takes the terminal from everybody when the session's leader exits, so EOF comes also
+            # while a grandchild lives on: the watcher goes on, to kill what is left of the group.
+            self._close_master(watch=sys.platform == "darwin")
 
-    def _close_master(self) -> None:
+    def _close_master(self, watch: bool = False) -> None:
         if self._master is None:
             return
         self._loop.remove_reader(self._master)
@@ -76,7 +80,8 @@ class PtyProcess:
         os.close(self._master)
         self._master = None
         self._chunks.put_nowait(b"")
-        if self._watcher is not asyncio.current_task():
+        self._survivors = watch
+        if not watch and self._watcher is not asyncio.current_task():
             self._watcher.cancel()
 
     async def _close_after_exit(self) -> None:
@@ -88,6 +93,8 @@ class PtyProcess:
         if self._master is not None:
             self._signal_group(signal.SIGKILL)
             self._close_master()
+        elif self._survivors:
+            self._signal_group(signal.SIGKILL)
 
     async def read(self) -> bytes:
         """The next chunk of output; b"" at EOF, and on every call after it."""

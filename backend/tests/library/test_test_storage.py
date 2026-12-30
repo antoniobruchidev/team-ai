@@ -1,4 +1,6 @@
 """A test's Storage: a named port reads a real Storage folder read-only, every other port gets scratch."""
+from pathlib import Path
+
 import pytest
 
 from app.config import Settings
@@ -192,9 +194,16 @@ def test_scratch_listing_lists_written_files_and_caps_the_list(tmp_path):
     assert out["b"][-1] == {"more": 5}
 
 
-def test_a_scratch_folder_the_node_locked_is_removed_completely(tmp_path):
+@pytest.mark.parametrize("mac", [False, True])
+def test_a_scratch_folder_the_node_locked_is_removed_completely(tmp_path, monkeypatch, mac):
+    from app.library import test_storage
     from app.library.test_storage import remove_scratch
 
+    if mac:  # it has no /proc
+        monkeypatch.setattr(test_storage, "MAC", True)
+        monkeypatch.setattr(test_storage, "_unlock", None)
+    elif not Path("/proc/self/fd").is_dir():
+        pytest.skip("needs /proc")
     root = tmp_path / "scratch"
     locked = root / "frames" / "locked"
     locked.mkdir(parents=True)

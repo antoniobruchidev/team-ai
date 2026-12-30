@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from . import mac
 from .system import StepFailed
 
 RECORD = ".teamai-installer.json"
@@ -40,8 +41,9 @@ class Paths:
             root=root, app=root / "app", next=root / "app.next", previous=root / "app.previous",
             data=home / ".local/share/teamai", config=home / ".config/harness",
             tickets=home / ".local/share/harness/tickets", backups=home / ".local/share/teamai-backups",
-            log=home / ".local/state/teamai/install.log", unit=home / ".config/systemd/user/teamai.service",
-            command=Path("/usr/local/bin/teamai"), operator_files=Path("/var/lib/harness/operator"),
+            log=home / ".local/state/teamai/install.log", unit=mac.agent_file(home) if mac.HERE else home / ".config/systemd/user/teamai.service",
+            command=Path("/usr/local/bin/teamai"),
+            operator_files=Path(mac.LIB if mac.HERE else "/var/lib") / "harness/operator",
             journal=root / "upgrade.json")
 
 
@@ -64,8 +66,8 @@ class State:
     restart_needed: bool = False  # .env changed and TeamAI still runs with the old one
     setup_pending: bool = False  # the Operator's user may not have what agents and owner_reads_home say
     claude_copied: str = ""  # which of the person's Claude Code programs the Operator has a copy of
-    # The computer's Python, such as 3.12, when the Operator's user was last set up: its own environment works with
-    # no other. Empty in a record from before this was kept, and without an Operator.
+    # The computer's Python, such as 3.12 (on a Mac TeamAI's own, by its folder's name), when the Operator's user was
+    # last set up: its own environment works with no other. Empty in a record from before this was kept, and without an Operator.
     operator_python: str = ""
     # The copy that an uninstall made of the Operator's folders, while it has not deleted them all. Only another
     # uninstall reads it, to go on: whatever else changes TeamAI empties it first.
@@ -129,7 +131,7 @@ def write_private(path: Path, text: str) -> None:
             os.fchmod(fd, 0o600)
             file.write(text)
             file.flush()
-            os.fsync(fd)
+            mac.flush(fd)
         os.replace(temporary, path)
     except OSError as error:
         raise StepFailed(f"{path} cannot be written: {error.strerror}.") from error

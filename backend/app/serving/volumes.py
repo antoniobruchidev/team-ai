@@ -5,6 +5,7 @@ Nothing here prunes or force-removes: `volume rm` without -f refuses a volume a 
 import asyncio
 import contextlib
 
+from app.serving import podman
 from app.serving.podman import podman_argv
 
 TIMEOUT_S = 60
@@ -22,6 +23,8 @@ def _tail(text: str) -> str:
 
 async def _run(args: list[str]) -> tuple[int, str, str]:
     """One podman call: (exit code, stdout, stderr); VolumeError on a timeout or an OSError."""
+    if podman._MAC:
+        raise VolumeError(podman.NOT_ON_A_MAC)
     what = "podman " + " ".join(args[:2])
     try:
         proc = await asyncio.create_subprocess_exec(

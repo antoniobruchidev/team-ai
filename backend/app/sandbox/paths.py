@@ -16,15 +16,19 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 SYSTEM_DIRS = ["/etc", "/usr", "/bin", "/boot", "/dev", "/proc", "/sys", "/var", "/root", "/run"]
+# On a Mac also: what the system, and programs the owner starts, are read from. /opt is Homebrew.
+MAC_SYSTEM_DIRS = ["/System", "/Library", "/private", "/sbin", "/cores", "/opt", "/Applications"]
+MAC_HOME_DIRS = ["Library", "Applications"]  # keychains, app data, programs that start at login
+MOUNT = getattr(os, "O_PATH", os.O_RDONLY | os.O_NONBLOCK)  # a Mac has no O_PATH: there it needs the right to read
 
 
 def open_mount(path: Path | str) -> int:
-    """A descriptor (O_PATH) of a real path to mount, a folder or a file, opened so that no link on the way is
-    followed, whenever it was put there. OSError when there is one (ELOOP), or nothing."""
+    """A descriptor of a real path to mount, a folder or a file, opened so that no link on the way is followed, whenever
+    it was put there; only to mount it or to know it by, not to read. OSError when there is one (ELOOP), or nothing."""
     try:
-        return open_unlinked(path, os.O_PATH | os.O_DIRECTORY)  # as a folder: this also mounts an automount
+        return open_unlinked(path, MOUNT | os.O_DIRECTORY)  # as a folder: this also mounts an automount
     except NotADirectoryError:
-        fd = open_unlinked(path, os.O_PATH)  # a file, or a link itself
+        fd = open_unlinked(path, MOUNT)  # a file, or a link itself
     if stat.S_ISLNK(os.fstat(fd).st_mode):
         os.close(fd)
         raise OSError(errno.ELOOP, "there is a link on the way", str(path))
@@ -95,7 +99,10 @@ def _refused(p: Path, settings: Settings) -> str | None:
         return "this folder is, or contains, the home folder"
     if _hidden_under(p, home):
         return "this folder is inside a hidden folder of the home folder"
-    for d in SYSTEM_DIRS:
+    mac = sys.platform == "darwin"
+    if mac and any(_inside(p, home / d) for d in MAC_HOME_DIRS):
+        return "this folder holds the owner's apps or their data"
+    for d in [*SYSTEM_DIRS, *(MAC_SYSTEM_DIRS if mac else [])]:
         if _inside(p, real(d)):
             return f"{d} is a system folder"
     if _inside(p, real("/var/lib/harness")):

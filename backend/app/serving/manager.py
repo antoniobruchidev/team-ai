@@ -17,6 +17,7 @@ import logging
 import os
 import shutil
 import signal
+import sys
 import time
 from datetime import datetime, timezone
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -78,7 +79,15 @@ class _Entry:
 
 
 async def machine_addresses() -> list[str]:
-    """This machine's own addresses (from `ip -j addr`), read now; [] when they cannot be read."""
+    """This machine's own addresses (from `ip -j addr`, on a Mac ifconfig), read now; [] when they cannot be read."""
+    if sys.platform == "darwin":
+        from app.sandbox import SandboxUnavailable, macnet
+
+        try:
+            return await macnet.host_addresses()
+        except SandboxUnavailable as e:
+            log.warning("%s", e)
+            return []
     from app.sandbox.systemd import host_addresses
 
     ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip") if os.path.exists(p)), None)

@@ -19,7 +19,7 @@ async def test_connect_version_and_call(server):
     url, log, _ = server
     c = await CodexClient.connect(url, TOKEN, 5)
     try:
-        assert c.version == "0.169.0"
+        assert c.version == "0.169.1"
         res = await c.call("thread/start", {})
         assert res["thread"]["id"]
         methods = [json.loads(line).get("method") for line in log.read_text().splitlines()]

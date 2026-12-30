@@ -1,0 +1,11 @@
+name: A Python for the tests
+description: Sets TEST_PYTHON to a self-contained Python 3.13, apart from the one that the installer brings.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+        export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
+        "$RUNNER_TEMP/uv/uv" python install -q 3.13
+        echo "TEST_PYTHON=$("$RUNNER_TEMP/uv/uv" python find --managed-python 3.13)" >> "$GITHUB_ENV"

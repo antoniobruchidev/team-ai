@@ -11,6 +11,7 @@ from app.engine.codegate import canvas_id, linked_folders
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring
 from app.library.proposals import shown_path
+from app.nolinks import other_spelling
 from app.serving import volumes as volumes_mod
 from app.store.workflows import RESERVED
 from app.superop.key import KEY
@@ -61,6 +62,9 @@ def _link_warning(written: str, real: str) -> str:
     said = f"{shown_path(written)} leads to {shown} through a link, so a save does not approve it. "
     if shown != real:  # a run may have named it: what is shown would be another path
         return said + "That is not the folder's exact name, which is very long or has hidden characters. Find out who put the link there"
+    if other_spelling(written, real):
+        return (f"{shown_path(written)} is {shown} on this Mac's disk, so a save does not approve it. "
+                "Write the path exactly like that")
     return said + f"If {shown} is the folder you mean, write that as the path. If not, find out who put the link there"
 
 

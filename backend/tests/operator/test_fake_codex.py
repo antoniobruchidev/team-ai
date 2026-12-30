@@ -86,7 +86,7 @@ async def test_sha256_token_form(tmp_path):
     try:
         rpc = await open_rpc(url)
         init = await rpc.call("initialize", {"clientInfo": {"name": "harness"}})
-        assert init["result"]["userAgent"] == "harness/0.169.0 (fake)"
+        assert init["result"]["userAgent"] == "harness/0.169.1 (fake)"
         with pytest.raises(InvalidStatus):
             await connect(url, additional_headers={"Authorization": "Bearer wrong"})
     finally:

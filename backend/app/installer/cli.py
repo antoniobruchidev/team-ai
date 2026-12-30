@@ -7,9 +7,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import phone, service, subscription, uninstall, upgrade, voice, vpn
+from . import mac, phone, service, subscription, uninstall, upgrade, voice, vpn
 from .service import COMMAND
-from .state import Paths, State
+from .state import Paths, State, env_set
 from .system import Declined, SaysWhatNext, StepFailed, System, hold_lock
 
 BUS_STARTED = "TEAMAI_BUS_STARTED"  # set by scripts/install.sh for the run that follows it
@@ -60,6 +60,12 @@ def _start(ctx: Ctx) -> None:
 def _prepare_files(ctx: Ctx) -> None:
     uninstall.restore_settings(ctx)  # first: they bring their own .env
     service.prepare_files(ctx.paths)
+    if names := service.other_copies(ctx.paths):
+        ctx.state.restart_needed = True
+        ctx.state.save()
+        env_set(ctx.paths.app / ".env", dict.fromkeys(names))
+        ctx.sys.say(f"Taken out of TeamAI's settings: {', '.join(names)}. On a Mac the Operator's programs start only in "
+                    "a session apart from your desktop.")
 
 
 STEPS: list[Step] = [
@@ -77,6 +83,9 @@ STEPS: list[Step] = [
     Step("pairing", phone.pairing_done, phone.pair, needs_phone=True),
     Step("finish", phone.finish_done, phone.finish),
 ]
+
+if mac.HERE:  # it has neither: the sandbox needs no permission, and TeamAI starts at the login
+    STEPS = [step for step in STEPS if step.name != "sandbox permissions and start at boot"]
 
 # The names of the steps that `teamai setup` offers, once they are in STEPS.
 SETUP = {
@@ -112,6 +121,7 @@ def _install(ctx: Ctx) -> int:
             continue
         if step.name == "pairing":  # one restart for what voice and the password changed
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+            voice.test_from_teamai(ctx, ask="voice" in ran)
         if step.name == "subscription" and subscription.repair(ctx):
             ran.append("repair")
         try:
@@ -178,7 +188,11 @@ def _finish_upgrade(ctx: Ctx) -> int:
                 ctx.sys.say(f"The new version stays, but this part is not done: {step.name}. {error}\n"
                             f"To finish it, run: {COMMAND}")
     _set_up_operator_again(ctx, journal)
+    if mac.HERE:
+        voice.after_upgrade(ctx)
     upgrade.clean_up(ctx.sys, ctx.paths, journal)
+    if mac.HERE and (not ctx.state.agents or not subscription.needs_repair(ctx.state)):
+        mac.delete_other_pythons(ctx.paths.root)  # nothing uses them any more
     ctx.sys.say(f"TeamAI was upgraded from {journal.old} to {journal.new}.")
     return 0 if ctx.state.finished else _install(ctx)
 
@@ -246,6 +260,7 @@ def _setup(ctx: Ctx) -> int:
         _run(ctx, steps[name])
         if name in ("voice", "password"):  # these leave the restart to their caller
             service.restart_if_needed(ctx.sys, ctx.paths, ctx.state)
+            voice.test_from_teamai(ctx, ask=name == "voice")
 
 
 def _open(ctx: Ctx) -> int:
