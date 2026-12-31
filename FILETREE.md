@@ -238,7 +238,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the codespaces module; holds no code. <!--hash:e69de29b-->
 - `lifecycle.py` — Decides which TeamAI Codespaces may stay alive and runs the periodic loop that deletes the rest. <!--hash:6e9eebcd-->
-- `old_token.py` — Deletes the Claude token that TeamAI 0.4.0 or older saved, and keeps the mark for the one-time notice. <!--hash:5d3bc4e4-->
+- `old_token.py` — Deletes the Claude token that TeamAI 0.4.0 or older saved, and keeps the mark for the one-time notice. <!--hash:83195fb8-->
 - `preview.py` — Previews a plan ticket's pull request on a Codespace: tests its branch, then serves TeamAI there for review. <!--hash:889c08cc-->
 - `service.py` — Creates, runs commands in, keeps awake and deletes the GitHub Codespaces TeamAI uses. <!--hash:ca248df7-->
 
@@ -655,7 +655,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the codespaces test suite. <!--hash:e69de29b-->
 - `test_api.py` — Tests the codespaces settings API: owner-only storage of GitHub settings, validation and no echo of values. <!--hash:d29e0470-->
 - `test_devcontainer.py` — Tests the devcontainer file's shape and that the Vite dev server allows the codespace host. <!--hash:c1308683-->
-- `test_old_token.py` — Tests that a Claude token saved by an older version is deleted at start and that its notice shows until closed. <!--hash:063860c0-->
+- `test_old_token.py` — Tests that a Claude token saved by an older version is deleted at start and that its notice shows until closed. <!--hash:efe8f820-->
 - `test_preview.py` — Tests codespace preview behaviour using a fake service. <!--hash:ceda626f-->
 - `test_service.py` — Tests the codespace service's GitHub and SSH interactions with recording fakes and a controlled clock. <!--hash:400a7589-->
 - `test_wiring.py` — Tests how the codespace service is wired to tickets and its reaper that cleans up idle codespaces. <!--hash:1d610291-->
@@ -996,7 +996,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/guide/
 
 - `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:231b1a07-->
-- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:1a739f5f-->
+- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:ea4522a9-->
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
@@ -1074,7 +1074,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:0daf0532-->
 - `2026-12-22-curl-installer-vm-results.md` — Results of trying the curl installer on clean virtual machines: what was run, found and left open. <!--hash:b1db1593-->
 - `2026-12-22-curl-installer.md` — Implementation plan for the one-command installer: first stage, walkthrough, upgrade, uninstall, release files and clean-machine tests. <!--hash:ee052f90-->
-- `2026-12-31-remove-codespace-build.md` — Implementation plan for removing the Codespace build route and the saved Claude token, with a one-time notice. <!--hash:ffc8b38f-->
+- `2026-12-31-remove-codespace-build.md` — Implementation plan for removing the Codespace build route and the saved Claude token, with a one-time notice. <!--hash:80a52e70-->
 
 ## docs/superpowers/specs/
 
@@ -1334,7 +1334,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CostTab.test.tsx` — Tests the run panel cost tab: per-service spend, step costs and spend warnings. <!--hash:8e75995e-->
 - `DeployDialog.test.tsx` — Tests the deploy dialog: package preview, key entry and the deploy request it sends. <!--hash:2968d299-->
 - `DeployedTab.test.tsx` — Tests the deployed workflows settings tab and its deployer and deploy API calls, all mocked. <!--hash:a3e45795-->
-- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:fc150257-->
+- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:1bd2fdce-->
 - `DisplayButton.test.tsx` — Tests the phone Display button: hidden without a Display node, direct open or a picker for several. <!--hash:6ccf4e2b-->
 - `DisplayWindow.test.tsx` — Tests Display windows that show a Display node's last markdown output and update as runs finish. <!--hash:698715df-->
 - `Files.test.tsx` — Tests the handed-files list in the top bar and the files the Operator hands over. <!--hash:bb679354-->

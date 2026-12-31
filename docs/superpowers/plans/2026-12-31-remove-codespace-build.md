@@ -4,7 +4,7 @@
 
 **Goal:** Remove the Codespace choice of `Start build` and the saved Claude token, delete a token saved by an older version, and tell the owner once.
 
-**Architecture:** The launch code and the token store go. A small module deletes the old file at startup and keeps a "notice due" marker in the data folder; two owner-only calls read and close it, and a banner above the canvas shows it. Everything that follows or cleans up a Codespace build already running stays.
+**Architecture:** The launch code and the token store go. A small module deletes the old file at startup and keeps a "notice due" marker beside it; two owner-only calls read and close it, and a banner above the canvas shows it. Everything that follows or cleans up a Codespace build already running stays.
 
 **Tech Stack:** FastAPI, React, pytest, vitest.
 
@@ -91,7 +91,7 @@ Expected: all pass.
 - Test: `backend/tests/codespaces/test_api.py`, `frontend/src/test/CodespacesDialog.test.tsx`
 
 **Interfaces:**
-- Produces, in `old_token.py`: `drop_old_token(settings: Settings) -> None`, `notice_due(settings: Settings) -> bool`, `close_notice(settings: Settings) -> None`. The marker is the empty file `settings.data_dir / "claude-token-removed"`.
+- Produces, in `old_token.py`: `drop_old_token(settings: Settings) -> None`, `notice_due(settings: Settings) -> bool`, `close_notice(settings: Settings) -> None`. The marker is the empty file `settings.tokens_dir / "claude-token-removed"`.
 - Produces, for Task 3: `GET /api/codespaces/token-notice` → `{"due": bool}`; `DELETE` on the same path → 204; `api.tokenNotice(): Promise<{ due: boolean }>`; `api.closeTokenNotice(): Promise<void>`.
 
 - [ ] **Step 1: Write the failing backend tests**
@@ -150,7 +150,7 @@ Expected: the new tests fail (404 for the notice, 200 for the save).
 
 - [ ] **Step 3: Implement the backend**
 
-`drop_old_token`: if the token file is there (`os.path.lexists`), create the data folder and the marker, then unlink the file. An `OSError` from either is logged as `old Claude token not deleted (<type name>)` and not raised. `notice_due`: the marker exists and the token file does not. `close_notice`: unlink the marker, a missing one is fine. In `main.py` call `drop_old_token(settings)` where `ClaudeTokenStore` was made. In `api/codespaces.py` add the two owner-only notice calls, remove the Claude parts, and check for `claude_token` in the body before anything else.
+`drop_old_token`: if the token file is there (`os.path.lexists`), create the marker, then unlink the file. An `OSError` from either is logged as `old Claude token not deleted (<type name>)` and not raised. `notice_due`: the marker exists and the token file does not. `close_notice`: unlink the marker, a missing one is fine. In `main.py` call `drop_old_token(settings)` where `ClaudeTokenStore` was made. In `api/codespaces.py` add the two owner-only notice calls, remove the Claude parts, and check for `claude_token` in the body before anything else.
 
 - [ ] **Step 4: The settings tab, test first**
 

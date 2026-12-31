@@ -14,7 +14,8 @@ def _token(settings: Settings) -> Path:
 
 
 def _marker(settings: Settings) -> Path:
-    return settings.data_dir / "claude-token-removed"
+    """Beside the token: two checkouts share that folder, and either may be the one that deletes it."""
+    return settings.tokens_dir / "claude-token-removed"
 
 
 def drop_old_token(settings: Settings) -> None:
@@ -22,7 +23,6 @@ def drop_old_token(settings: Settings) -> None:
     if not os.path.lexists(_token(settings)):
         return
     try:
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
         _marker(settings).touch()
         _token(settings).unlink()
     except OSError as e:

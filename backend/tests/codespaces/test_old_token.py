@@ -38,6 +38,14 @@ def test_a_saved_token_is_deleted_at_start_and_the_notice_is_due_until_closed(se
     assert "SECRET" not in caplog.text
 
 
+def test_every_teamai_on_the_same_tokens_folder_tells_the_owner(settings, tmp_path):
+    saved(settings)
+    with start(settings.model_copy(update={"data_dir": tmp_path / "other-checkout"})):
+        pass
+    with start(settings) as c:
+        assert c.get(NOTICE).json() == {"due": True}
+
+
 def test_no_saved_token_no_notice(client):
     assert client.get(NOTICE).json() == {"due": False}
 

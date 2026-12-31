@@ -250,7 +250,7 @@ vi.mock('../components/Library', () => ({ default: () => <Probe path="/api/probe
 vi.mock('../components/Inspector', () => ({ default: () => null }))
 vi.mock('../components/RunPanel', () => ({ default: () => null }))
 vi.mock('../components/Toasts', () => ({ default: () => null }))
-vi.mock('../components/LimitBanner', () => ({ default: () => null }))
+vi.mock('../components/LimitBanner', () => ({ default: () => <div>limit banner</div> }))
 vi.mock('../components/Attribution', () => ({ default: () => null }))
 vi.mock('../components/HumanInputDialog', () => ({ default: () => null }))
 vi.mock('../components/WriteApprovalDialog', () => ({ default: () => null }))
@@ -302,6 +302,17 @@ describe('App start-up', () => {
     render(<App />)
     expect(await screen.findByText('Waiting for the owner')).toBeTruthy()
     expect(fetchMock.mock.calls.some((c) => c[0] === '/api/probe-topbar')).toBe(false)
+  })
+
+  it('shows the notice about the deleted Claude token above the canvas, in one column with the limit banner', async () => {
+    const { default: App } = await import('../App')
+    fetchMock.mockImplementation(async (url: string) =>
+      json(url === '/api/codespaces/token-notice' ? { due: true } : url === '/api/workflows/w' ? wfBody : []))
+    render(<App />)
+    const notice = await screen.findByText(/no longer keeps a Claude token/)
+    const column = notice.closest('.canvas-notices')
+    expect(column).not.toBeNull()
+    expect(column).toContainElement(screen.getByText('limit banner'))
   })
 
   it('an API 403 device_denied after start-up shows the denied page', async () => {

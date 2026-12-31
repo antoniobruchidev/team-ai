@@ -72,7 +72,7 @@ TeamAI keeps a registry of the Codespaces it made (`codespaces.json` in the data
 
 - Every Codespace TeamAI creates has an idle timeout of 30 minutes and a retention of 0 (GitHub deletes it when it stops), except a node with `keep`, which gets 24 hours.
 - A failed start (create, wait for `Available` up to 10 minutes) deletes the Codespace at once.
-- A sweep runs at startup and every minute. It deletes a Codespace whose deadline has passed or whose job is over: a preview whose ticket no longer has an open pull request or `Preview` on, a build started by TeamAI 0.4.0 or older whose ticket is no longer `building` or already has its pull request, and a node job from an earlier backend process.
+- A sweep runs at startup and every minute. It deletes a Codespace whose deadline has passed or whose job is over: a preview whose ticket no longer has an open pull request or `Preview` on, a build started by TeamAI 0.4.0 or older whose ticket is no longer `building`, was started again on another route or already has its pull request, and a node job from an earlier backend process.
 - Every 20 minutes it runs `true` over ssh in each live Codespace so the idle timeout does not stop it before its own deadline. With retention 0 an idle stop would delete it.
 - A deletion that fails stays in the registry and is retried on the next sweep. Check github.com/codespaces now and then; two running TeamAI Codespaces block a third.
 
