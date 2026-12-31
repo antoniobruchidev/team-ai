@@ -1073,6 +1073,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:0daf0532-->
 - `2026-12-22-curl-installer-vm-results.md` — Results of trying the curl installer on clean virtual machines: what was run, found and left open. <!--hash:b1db1593-->
 - `2026-12-22-curl-installer.md` — Implementation plan for the one-command installer: first stage, walkthrough, upgrade, uninstall, release files and clean-machine tests. <!--hash:ee052f90-->
+- `2026-12-31-remove-codespace-build.md` — Implementation plan for removing the Codespace build route and the saved Claude token, with a one-time notice. <!--hash:ffc8b38f-->
 
 ## docs/superpowers/specs/
 
@@ -1082,7 +1083,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-10-28-harness-canvas-display-and-tickets-design.md` — Design spec for the built-in Display node and the operator ticket system for harness changes. <!--hash:87ffa966-->
 - `2026-10-28-harness-canvas-phone-voice-design.md` — Design spec for talking to a workflow's Operator from the phone by voice with spoken replies. <!--hash:e16fd89d-->
 - `2026-10-28-harness-canvas-ticket-review-design.md` — Design spec for owner review of operator tickets and sending them to Claude sessions through GitHub. <!--hash:1e618074-->
-- `2026-10-29-codespace-node-design.md` — Design spec for a node and build route that run work in GitHub Codespaces, including branch previews. <!--hash:3920a4af-->
+- `2026-10-29-codespace-node-design.md` — Design spec for a node and build route that run work in GitHub Codespaces, including branch previews. <!--hash:eb9aa308-->
 - `2026-10-29-operator-cloud-build-design.md` — Design spec for the Operator writing a feature design and plan with the owner, then a cloud session building it. <!--hash:a1b58a1c-->
 - `2026-10-30-operator-repos-design.md` — Design spec for a local folder of git repos the Operator creates and the owner clones through a sudo rule. <!--hash:7b115964-->
 - `2026-10-30-workflow-rename-design.md` — Design spec for renaming a workflow in place while moving every record keyed on its old slug. <!--hash:10fce2fe-->
@@ -1110,6 +1111,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
 - `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
 - `2026-12-22-curl-installer-design.md` — Design spec for a one-command installer that sets up TeamAI, the Operator's subscription, Tailscale, voice, the terminal password and phone pairing. <!--hash:4e1284a6-->
+- `2026-12-31-claude-cloud-session-node-design.md` — Draft design, on hold until Anthropic answers, for a project list and a node that starts a claude.ai/code session. <!--hash:56f2a636-->
+- `2026-12-31-remove-codespace-build-design.md` — Design spec for removing the Codespace build route and the saved Claude token. <!--hash:97691f53-->
 
 ## docs/superpowers/spikes/
 
