@@ -825,7 +825,7 @@ export interface Ticket extends TicketRow {
   design_commit?: string | null
   plan_path?: string | null
   plan_commit?: string | null
-  route?: 'routine' | 'actions' | null
+  route?: 'routine' | 'actions' | 'codespace' | null // codespace: only builds started by 0.4.0 or older
   session_url?: string | null
   launch_error?: string | null
   preview_url?: string | null
@@ -845,7 +845,7 @@ export interface TicketApproval {
   revision: number
 }
 
-export type BuildVia = 'auto' | 'actions' | 'codespace'
+export type BuildVia = 'auto' | 'actions'
 
 export type PreviewState = 'starting' | 'ready' | 'failed' | 'stopped'
 

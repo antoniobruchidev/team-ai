@@ -514,7 +514,6 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
   const [auth, setAuth] = useState<TicketAuth>('subscription')
   const picked = useRef(false)
   const [routine, setRoutine] = useState<RoutineStatus | null>(null)
-  const [target, setTarget] = useState<'auto' | 'codespace'>(via === 'codespace' ? 'codespace' : 'auto')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -535,7 +534,7 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
     setBusy(true)
     setError(null)
     try {
-      onStarted(await api.buildTicket(id, auth, via === 'actions' ? via : target))
+      onStarted(await api.buildTicket(id, auth, via))
     } catch (err) {
       setError(apiMessage(err))
       void useTickets.getState().refresh()
@@ -559,21 +558,7 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
             API key
           </label>
         </fieldset>
-        {via !== 'actions' && (
-          <fieldset className="tg-field">
-            <legend>Run on</legend>
-            <label>
-              <input type="radio" name="build-route" disabled={busy} checked={target === 'auto'} onChange={() => setTarget('auto')} />
-              Automatic
-            </label>
-            <label>
-              <input type="radio" name="build-route" disabled={busy} checked={target === 'codespace'} onChange={() => setTarget('codespace')} />
-              Codespace
-            </label>
-          </fieldset>
-        )}
-        {target === 'codespace' && via !== 'actions' && <div>Route: Codespace (draws on your subscription allowance and GitHub Codespaces hours)</div>}
-        {routine && !(target === 'codespace' && via !== 'actions') && <div>Route: {via === 'auto' && routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
+        {routine && <div>Route: {via === 'auto' && routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
           <button type="button" disabled={busy || !routine} onClick={() => void start()}>

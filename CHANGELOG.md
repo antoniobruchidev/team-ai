@@ -6,6 +6,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- `Start build` no longer runs in a GitHub Codespace. It uses the claude.ai/code Routine or GitHub Actions. A Codespace build that is still running is followed and cleaned up as before.
+
 ## [0.4.0] - 2026-12-30
 
 ### Security

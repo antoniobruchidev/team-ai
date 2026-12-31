@@ -159,7 +159,7 @@ def launcher(monkeypatch):
     calls = []
     outcome = {"result": ("routine", "https://claude.ai/code/s1")}
 
-    async def fake(ticket, github, routine, auth, *, via="auto", codespaces=None, claude=None):
+    async def fake(ticket, github, routine, auth, *, via="auto"):
         calls.append((ticket["id"], auth, via))
         if isinstance(outcome["result"], Exception):
             raise outcome["result"]
@@ -360,11 +360,10 @@ def test_startup_logs_what_happened_to_each_stranded_ticket(settings, caplog):
     assert "ticket 3 was left committing by a crash; reopened" in caplog.text
 
 
-def test_build_via_codespace_without_a_claude_token_restores_status(client, operator, fakes):
+def test_build_via_codespace_is_refused_and_changes_nothing(client, operator, fakes):
     _approved(client, operator, fakes)
     r = client.post("/api/tickets/1/build", json={"auth": "subscription", "via": "codespace"})
-    assert r.status_code == 502 and r.json()["detail"]["error"] == "launch_failed"
-    assert "no Claude token" in r.json()["detail"]["message"]
+    assert r.status_code == 422
     row = client.app.state.tickets.get(1)
     assert row["status"] == "approved" and row["route"] is None
     assert client.app.state.codespaces.jobs() == []

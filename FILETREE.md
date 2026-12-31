@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:1d32dde0-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:2e8afe90-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
@@ -219,7 +219,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:e942a174-->
-- `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
+- `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:64172355-->
 - `transcript.py` — The phone side of a conversation socket: first page, live entries, older pages and step details, with an optional access check; the Operator route <!--hash:3fd1b514-->
 - `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:7e24bbb1-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
@@ -231,7 +231,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/build/
 
 - `__init__.py` — Empty package marker for the build module; holds no code. <!--hash:e69de29b-->
-- `launch.py` — Decides how an approved plan ticket becomes a cloud Claude Code session, and names its design and plan paths. <!--hash:28cdecef-->
+- `launch.py` — Decides how an approved plan ticket becomes a cloud Claude Code session, and names its design and plan paths. <!--hash:840d9715-->
 - `routine.py` — Client that fires a claude.ai Routine over HTTP to start a cloud build session, with stored routine credentials. <!--hash:c805ef2e-->
 
 ## backend/app/codespaces/
@@ -580,7 +580,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_box_agent_api.py` — Tests saving an agent on a box, including unknown profiles and operator restrictions. <!--hash:86094d5b-->
 - `test_boxes_api.py` — Tests grouping, ungrouping and reading box inner graphs through the boxes API. <!--hash:860a1d16-->
 - `test_budget_answer.py` — Tests the dashboard answer to a budget ping, the open ping on a run, and the stop route. <!--hash:2ae8a0eb-->
-- `test_build_api.py` — Tests building an approved plan ticket: branch creation, commits, approval preview and wake-ups. <!--hash:340aff9d-->
+- `test_build_api.py` — Tests building an approved plan ticket: branch creation, commits, approval preview and wake-ups. <!--hash:51a0a98c-->
 - `test_canvas_gestures.py` — Tests parsing voice gesture commands and routing them to one desktop canvas tab. <!--hash:af087512-->
 - `test_code_gate_api.py` — Tests that code is approved only by the owner's save, and that operator edits are not auto-approved. <!--hash:f389e36f-->
 - `test_deployer_servers.py` — Tests the Deployer servers API: adding, preparing, host-key pinning and connecting, with fake host binaries. <!--hash:4705212c-->
@@ -646,7 +646,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/cloud_build/
 
-- `test_codespace_route.py` — Tests the codespace route for cloud builds, using fake services and a fake Claude session. <!--hash:e02e1d54-->
+- `test_codespace_route.py` — Tests that a Codespace build started by TeamAI 0.4.0 or older is still followed and its Codespace deleted. <!--hash:66434caf-->
 - `test_launch.py` — Tests cloud build launch: the text sent when firing a build routine, using fake GitHub and routine clients. <!--hash:712ccc55-->
 - `test_routine.py` — Tests the cloud build routine client's configuration and request handling against a fake transport. <!--hash:5972b255-->
 
@@ -1147,7 +1147,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:10df7908-->
 - `main.tsx` — Frontend entry point that mounts the React application into the page root <!--hash:ea13b2d3-->
 - `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:4754e2a8-->
-- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:bc2b9c5a-->
+- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:e4c9763d-->
 
 ## frontend/src/api/
 
@@ -1196,7 +1196,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TelegramDialog.tsx` — Settings panel for connecting the Telegram bot, showing its status and saving its token <!--hash:2cc50d55-->
 - `TerminalPane.tsx` — Floating terminal pane that attaches to the Operator's session and shows its scrollback <!--hash:ae5e6918-->
 - `TestResults.tsx` — Displays the checks, reached nodes and written values of a node test record with folded long values <!--hash:90225b17-->
-- `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:f2d37b2f-->
+- `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:e708b01b-->
 - `Toasts.tsx` — Stack of transient status messages shown in a corner until dismissed by a click <!--hash:c05060bd-->
 - `TopBar.tsx` — Top bar of the canvas with the workflow picker, run timer, file, ticket, Operator and settings controls <!--hash:acb31bd1-->
 - `WorkflowPicker.tsx` — Top-bar menu that lists all workflows with live ones first and opens, renames or deletes them <!--hash:6262dfc8-->
@@ -1378,7 +1378,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TelegramDialog.test.tsx` — Tests the Telegram settings panel: configuration status, pairing and forgetting the bot. <!--hash:93ef624f-->
 - `TerminalPane.test.tsx` — Tests the terminal pane that shows the Operator's terminal, its resizing and the no-user note. <!--hash:67f2817a-->
 - `TestResults.test.tsx` — Tests the library test results view: expected versus actual outputs and reached hosts. <!--hash:4efd4271-->
-- `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9d8f0761-->
+- `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9872aa49-->
 - `ToolEdges.test.tsx` — Tests the timeline tab and how tool-connection edges are validated on the canvas. <!--hash:448e441d-->
 - `TopBar.test.tsx` — Tests the top bar buttons and the windows they open, with settings and related dialogs stubbed. <!--hash:37ddd456-->
 - `WebhooksTab.test.tsx` — Tests the webhooks settings tab: webhook entries, rotation, destinations and opening runs. <!--hash:41014808-->
