@@ -28,8 +28,8 @@ from app.engine.codegate import CodeGate
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
-from app.codespaces.claude_token import ClaudeTokenStore
 from app.codespaces import lifecycle as codespace_lifecycle
+from app.codespaces.old_token import drop_old_token
 from app.codespaces.service import CodespaceService
 from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
@@ -287,7 +287,7 @@ async def lifespan(app: FastAPI):
                                  else Transcriber(settings))
         app.state.github = GitHubService(settings)
         app.state.routine = RoutineService(settings)
-        app.state.claude_token = ClaudeTokenStore(settings)
+        drop_old_token(settings)
         app.state.codespaces = CodespaceService(settings, app.state.github)
         CodespaceNode.service = app.state.codespaces
         VideoRender.secrets = app.state.secrets

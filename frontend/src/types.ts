@@ -859,7 +859,6 @@ export interface PreviewStatus {
 }
 
 export interface CodespacesConfig {
-  claude_token: boolean
   separate_github_token: boolean
 }
 

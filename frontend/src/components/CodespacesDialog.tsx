@@ -2,10 +2,9 @@ import { useEffect, useState } from 'react'
 import { api, apiMessage } from '../api/client'
 import type { CodespacesConfig } from '../types'
 
-/** The tokens a Codespace job runs under; both are write-only. */
+/** The optional GitHub token for Codespaces; write-only. */
 export function CodespacesPanel({ onClose }: { onClose: () => void }) {
   const [config, setConfig] = useState<CodespacesConfig | null>(null)
-  const [claudeToken, setClaudeToken] = useState('')
   const [githubToken, setGithubToken] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -15,10 +14,7 @@ export function CodespacesPanel({ onClose }: { onClose: () => void }) {
   }, [])
 
   const save = async () => {
-    const body: { claude_token?: string; github_token?: string } = {}
-    if (claudeToken) body.claude_token = claudeToken
-    if (githubToken) body.github_token = githubToken
-    setClaudeToken('')
+    const body = { github_token: githubToken }
     setGithubToken('')
     setBusy(true)
     setError(null)
@@ -31,11 +27,11 @@ export function CodespacesPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const forget = async (which: 'claude_token' | 'github_token') => {
+  const forget = async () => {
     setBusy(true)
     setError(null)
     try {
-      await api.forgetCodespacesToken(which)
+      await api.forgetCodespacesToken('github_token')
       setConfig(await api.codespacesConfig())
     } catch (err) {
       setError(apiMessage(err))
@@ -47,36 +43,22 @@ export function CodespacesPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="settings-panel">
       {config && (
-        <>
-          <div>
-            Claude token: {config.claude_token ? 'set' : 'not set'}
-            {config.claude_token && (
-              <button type="button" disabled={busy} onClick={() => void forget('claude_token')} aria-label="Forget Claude token">
-                Forget
-              </button>
-            )}
-          </div>
-          <div>
-            Codespaces token: {config.separate_github_token ? 'set' : 'not set (the GitHub token is used)'}
-            {config.separate_github_token && (
-              <button type="button" disabled={busy} onClick={() => void forget('github_token')} aria-label="Forget Codespaces token">
-                Forget
-              </button>
-            )}
-          </div>
-        </>
+        <div>
+          Codespaces token: {config.separate_github_token ? 'set' : 'not set (the GitHub token is used)'}
+          {config.separate_github_token && (
+            <button type="button" disabled={busy} onClick={() => void forget()} aria-label="Forget Codespaces token">
+              Forget
+            </button>
+          )}
+        </div>
       )}
-      <div>Make the Claude token with claude setup-token, just for this route, so you can revoke it alone.</div>
-      <label className="tg-field">
-        Claude token
-        <input type="password" className="sf-input" autoComplete="off" value={claudeToken} onChange={(e) => setClaudeToken(e.target.value)} />
-      </label>
+      <div>For the Codespace node and Preview. Leave it empty to use the token from the GitHub tab.</div>
       <label className="tg-field">
         Codespaces token (optional)
         <input type="password" className="sf-input" autoComplete="off" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} />
       </label>
       <div className="hid-actions">
-        <button type="button" disabled={busy || (!claudeToken && !githubToken)} onClick={() => void save()}>
+        <button type="button" disabled={busy || !githubToken} onClick={() => void save()}>
           Save
         </button>
       </div>

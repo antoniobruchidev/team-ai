@@ -6,6 +6,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- TeamAI no longer keeps a Claude token. One saved in `Settings` > `Codespaces` is deleted at the first start, and a notice tells you so. A backup from an upgrade may still hold it: if you use that token nowhere else, revoke it in your Claude account.
+
 ### Removed
 
 - `Start build` no longer runs in a GitHub Codespace. It uses the claude.ai/code Routine or GitHub Actions. A Codespace build that is still running is followed and cleaned up as before.
