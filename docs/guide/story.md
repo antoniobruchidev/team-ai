@@ -57,7 +57,7 @@ Talking to the Operator from the phone took a series of fixes, some of them foun
 
 - **Self-approval:** on 2026-10-28 `main` was protected: no direct pushes, and a pull request needs an approval. A one-owner repo cannot approve its own pull requests, so the Claude sessions that build tickets had to open their pull requests as Claude's GitHub app, not as the owner. At first the session only offered a "Create PR" link, which would have made the owner the author; a fix made the session run `gh pr create` itself, authenticated as the app.
 - **`gh pr create` blocked in cloud sessions:** cloud sessions on claude.ai/code reach GitHub through a proxy that blocks GraphQL, and `gh pr create` uses GraphQL. The cloud build route therefore opens its pull request through the REST API (`gh api repos/<owner>/<repo>/pulls`), and the Routine prompt says so.
-- **Still open:** the Codespace build route copied its tool rules from the Actions workflow, so they still allow `gh pr create` while the prompt asks for `gh api`.
+- **The third build route, removed:** for a while `Start build` could also run in a GitHub Codespace. Its tool rules, copied from the Actions workflow, still allowed `gh pr create` while the prompt asked for `gh api`. The route needed a Claude token saved in TeamAI, so it was removed after 0.4.0.
 
 ### A typo in a workflow's name
 

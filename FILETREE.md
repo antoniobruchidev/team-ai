@@ -11,7 +11,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:55f381bc-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:b0599f82-->
 
 ## .claude/
 
@@ -996,7 +996,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/guide/
 
 - `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:231b1a07-->
-- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, the Preview and build routes, costs, setup and cleanup. <!--hash:082aae4b-->
+- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:1a739f5f-->
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
@@ -1014,16 +1014,16 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
 - `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:7c2d92c1-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
-- `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:02a70bf3-->
+- `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:9fa61387-->
 - `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:8bca83c6-->
-- `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:a54a1a73-->
+- `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:fe88e567-->
 - `telegram.md` — Setup and use guide for the owner's Telegram bot, covering pairing, operator messages and escalation pages. <!--hash:879f3eba-->
-- `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:565e2ca4-->
+- `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:d2c882da-->
 - `webhooks.md` — Guide to making webhooks that start workflow runs, including the signed POST format and response rules. <!--hash:3e9c0046-->
 
 ## docs/superpowers/
 
-- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:dcd021d9-->
+- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:e90941e3-->
 
 ## docs/superpowers/plans/
 
@@ -1145,9 +1145,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/
 
-- `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:10df7908-->
+- `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:fa13a01e-->
 - `main.tsx` — Frontend entry point that mounts the React application into the page root <!--hash:ea13b2d3-->
-- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:4754e2a8-->
+- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:e377951e-->
 - `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:ebe9c282-->
 
 ## frontend/src/api/
@@ -1199,6 +1199,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TestResults.tsx` — Displays the checks, reached nodes and written values of a node test record with folded long values <!--hash:90225b17-->
 - `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:e708b01b-->
 - `Toasts.tsx` — Stack of transient status messages shown in a corner until dismissed by a click <!--hash:c05060bd-->
+- `TokenNotice.tsx` — One-time notice above the canvas that a Claude token saved by an older version was deleted, closed with OK. <!--hash:b97c7971-->
 - `TopBar.tsx` — Top bar of the canvas with the workflow picker, run timer, file, ticket, Operator and settings controls <!--hash:acb31bd1-->
 - `WorkflowPicker.tsx` — Top-bar menu that lists all workflows with live ones first and opens, renames or deletes them <!--hash:6262dfc8-->
 - `WriteApprovalDialog.tsx` — Dialog where the owner approves or denies a node's pending write, showing its config and reason field <!--hash:b38466b5-->
@@ -1380,6 +1381,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TerminalPane.test.tsx` — Tests the terminal pane that shows the Operator's terminal, its resizing and the no-user note. <!--hash:67f2817a-->
 - `TestResults.test.tsx` — Tests the library test results view: expected versus actual outputs and reached hosts. <!--hash:4efd4271-->
 - `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9872aa49-->
+- `TokenNotice.test.tsx` — Tests the one-time notice about the deleted Claude token: when it shows, and that OK closes it. <!--hash:d91723bc-->
 - `ToolEdges.test.tsx` — Tests the timeline tab and how tool-connection edges are validated on the canvas. <!--hash:448e441d-->
 - `TopBar.test.tsx` — Tests the top bar buttons and the windows they open, with settings and related dialogs stubbed. <!--hash:37ddd456-->
 - `WebhooksTab.test.tsx` — Tests the webhooks settings tab: webhook entries, rotation, destinations and opening runs. <!--hash:41014808-->

@@ -16,6 +16,7 @@ import LoginNeeded from './components/LoginNeeded'
 import RunPanel from './components/RunPanel'
 import Toasts from './components/Toasts'
 import TerminalPane from './components/TerminalPane'
+import TokenNotice from './components/TokenNotice'
 import TopBar from './components/TopBar'
 import PhoneView from './components/phone/PhoneView'
 import ShellWindows from './components/shell/ShellWindow'
@@ -125,7 +126,10 @@ export default function App() {
       <div className="workspace">
         <Library />
         <div className="canvas-wrap">
-          <LimitBanner />
+          <div className="canvas-notices">
+            {!needsLogin && !error && <TokenNotice />}
+            <LimitBanner />
+          </div>
           <ReactFlowProvider>
             {needsLogin ? (
             <LoginNeeded />

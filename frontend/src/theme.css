@@ -1293,8 +1293,13 @@ img.dw-clip { object-fit: contain; }
 .rp-table .rp-warn td { padding-left: 18px; color: var(--run); }
 
 /* --- run budget: banner, ping bar, history --- */
-.limit-banner {
+.canvas-notices {
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: max-content; max-width: calc(100% - 16px); pointer-events: none;
+}
+.limit-banner {
+  pointer-events: auto; max-width: 720px;
   display: flex; align-items: center; gap: 10px; padding: 6px 12px;
   background: var(--panel2); border: 1px solid var(--run); border-radius: 6px;
   color: var(--txt); font-size: 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);

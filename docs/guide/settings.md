@@ -1,6 +1,6 @@
 # Settings
 
-The `Settings` button at the right of the canvas top bar opens one window with six tabs: `Models`, `Services`, `Telegram`, `GitHub`, `Routine` and `Codespaces`. `Services` is described on the [Paid services](services.md) page. The last four hold what used to be separate top-bar buttons; their fields and behaviour are unchanged (see [Telegram](telegram.md), [Tickets](tickets.md) and [Codespaces](codespaces.md)). The window remembers the last tab you used, in this browser. On a phone it fills the screen and the tabs scroll sideways.
+The `Settings` button at the right of the canvas top bar opens one window with six tabs: `Models`, `Services`, `Telegram`, `GitHub`, `Routine` and `Codespaces`. `Services` is described on the [Paid services](services.md) page. The last four hold what used to be separate top-bar buttons; their fields and behaviour are the same, except that the Codespaces tab no longer asks for a Claude token (see [Telegram](telegram.md), [Tickets](tickets.md) and [Codespaces](codespaces.md)). The window remembers the last tab you used, in this browser. On a phone it fills the screen and the tabs scroll sideways.
 
 ## The Models tab
 
