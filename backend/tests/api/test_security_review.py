@@ -552,3 +552,37 @@ def test_h2_old_proposals_of_no_type_keep_the_approvals_of_plain_code(settings):
         _from_0_5_0(c, "effect:read\nresult=1", wire)
     with TestClient(create_app(settings)) as c:
         assert _gate(c).is_approved("effect:read\nresult=1") and _gate(c).is_approved(wire)
+
+
+def test_m4_a_copy_raises_no_access(client, operator, allowed_remote, tmp_path):
+    """This workflow may read the folder, another may write in it. A copy of that one's node changes nothing here."""
+    client.post("/api/workflows", json={"name": "Desk"})
+    desk = client.get("/api/workflows/desk").json()["workflow"]
+    writes = {**_storage(tmp_path), "id": "n"}
+    client.put("/api/workflows/desk", json={**desk, "nodes": [GOAL, OPERATOR, writes], "edges": []})
+    wf, reads = _new(client), {**_storage(tmp_path, access="read"), "id": "r"}
+    assert _put(client, wf, reads) == []
+    assert _put(operator, _latest(client, operator, wf), reads, writes) == []
+    assert allowed_remote.put("/api/workflows/flow", json=_doc(client, reads, writes, _py("result=1") | {"id": "p"})).status_code == 200
+    given = lambda: {f[2] for f in client.portal.call(client.app.state.run_store.folders_get, "flow")}
+    assert given() == {"read"}
+    _put(client, _latest(client, operator, wf), reads)
+    _put(client, _latest(client, operator, wf), {**reads, "config": writes["config"]})  # the owner's own change
+    assert "read-write" in given()
+
+
+def test_m4_an_old_proposal_approved_at_the_desk_gives_its_folder(client, operator, allowed_remote, tmp_path):
+    wf = _new(client)
+    _put(operator, wf, _mounting(tmp_path))
+    id, store = _propose(operator), client.app.state.run_store
+
+    async def from_0_5_0():
+        row = await store.proposal_get(id)
+        body = {k: v for k, v in row["body"].items() if k != "folders"}
+        await store.db.execute("UPDATE proposals SET body = ? WHERE id = ?", (json.dumps(body), id))
+        await store.db.commit()
+    client.portal.call(from_0_5_0)
+    assert allowed_remote.post(f"/api/proposals/{id}/approve").status_code == 403
+    assert client.post(f"/api/proposals/{id}/approve").status_code == 200
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True))
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 200

@@ -187,13 +187,15 @@ class CodeGate:
 
     async def remember_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> None:
         """After the owner's save: the folders the owner gave this workflow. Approvals are by text, so a node that an
-        Operator copied from another workflow is approved too: a folder that `stored` already named and the owner had
-        not given is not taken for the owner's. One whose code an Operator changed waits, but is no new folder, as long
+        Operator copied from another workflow is approved too: a folder, or an access to it, that `stored` already
+        named and the owner had not given is not taken for the owner's. One whose code an Operator changed waits, but is no new folder, as long
         as the workflow still names it."""
         before = await self._store.folders_get(wf.slug)
         theirs, was = {f[0] for f in before}, _named(stored, registry) if stored else set()
-        given = {f.key for f in self.given_folders(wf, registry) if f.written in theirs or f.written not in was}
-        named = _named(wf, registry)
+        paths = {path for path, _ in was}
+        given = {f.key for f in self.given_folders(wf, registry) if f.written not in paths
+                 or f.written in theirs and (f.written, f.access) not in was}
+        named = {path for path, _ in _named(wf, registry)}
         if (now := given | {f for f in before if f[0] in named}) != before:
             await self._store.folders_set(wf.slug, now)
 
@@ -369,10 +371,10 @@ def _has(f: _Folder, had: set[_Folder]) -> bool:
     return any(h.written == f.written and h.access in (f.access, "read-write") for h in had)
 
 
-def _named(wf: Workflow, registry: Registry) -> set[str]:
-    """Every folder that this document names, as written, approved or not."""
+def _named(wf: Workflow, registry: Registry) -> set[tuple[str, str]]:
+    """(as written, access) of every folder that this document names, approved or not."""
     with nothing_looked_up():
-        return {f.written for r in _rows(wf, registry, whole=True) for t in r.texts for f in t.folders}
+        return {(f.written, f.access) for r in _rows(wf, registry, whole=True) for t in r.texts for f in t.folders}
 
 
 def _chosen(f: _Folder, stored: dict[str, dict[str, bool]]) -> bool:

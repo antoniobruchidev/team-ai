@@ -1774,6 +1774,18 @@ class ProposalService:
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
         return [await self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
 
+    def _folders_of(self, row: dict) -> list:
+        """The folders a code proposal names; for one of an older version, those of its node if that is still the same."""
+        if (named := row["body"].get("folders")) is not None:
+            return named
+        try:
+            with one_lookup():
+                wf, node = self._code_node(self.workflow_store.load(row["workflow_slug"]), row["body"]["node_id"])
+                same = node is not None and texts_for_node(wf, node, self.registry) == row["code"]
+                return folders_of(wf, node, self.registry) if same else []
+        except Exception:  # noqa: BLE001 - the workflow or the node is not what it was: its next folder is asked for again
+            return []
+
     async def new_folders(self, id: int) -> list[str]:
         """The folders of the computer that approving this waiting proposal gives its workflow, or gives with another
         access, where they really are. Only code names one. Not from Telegram, nor from a locked device."""
@@ -1934,7 +1946,7 @@ class ProposalService:
             return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
-            await self.code_gate.add_folders(row["workflow_slug"], row["body"].get("folders") or [])
+            await self.code_gate.add_folders(row["workflow_slug"], self._folders_of(row))
             return None
         if row["kind"] == "sites":
             await self._apply_sites(SitesProposal.model_validate(row["body"]))
