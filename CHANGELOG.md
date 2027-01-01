@@ -6,6 +6,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
 ### Security
 
 - TeamAI no longer keeps a Claude token. One saved in `Settings` > `Codespaces` is deleted at the first start, and a notice tells you so. A backup from an upgrade may still hold it: if you use that token nowhere else, revoke it in your Claude account.
@@ -301,7 +303,10 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.4...v0.4.0
+[0.3.4]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.0...v0.3.1
