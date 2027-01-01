@@ -118,8 +118,8 @@ function unlockHeader(): Record<string, string> | undefined {
   return unlock ? { 'X-Shell-Unlock': unlock } : undefined
 }
 
-/** A save that another device may make only with the shell unlocked, when it gives access to a new folder. The unlock
- * goes with it only once it was refused: on every save it would keep the unlock alive. */
+/** A save or an approval that another device may make only with the shell unlocked, when it gives access to a new folder. The unlock
+ * goes with it only once it was refused: every time it would keep the unlock alive. */
 async function givingFolders<T>(save: (headers?: Record<string, string>) => Promise<T>): Promise<T> {
   try {
     return await save()
@@ -346,7 +346,7 @@ export const api = {
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
   /** `versions`: a master proposal's numbers as the approving view shows them; other numbers are not applied. */
   approveProposal: (id: number, versions?: MasterVersions) =>
-    request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined),
+    givingFolders((h) => request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined, h)),
   rejectProposal: (id: number, reason: string) =>
     request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
   libraryVersion: (name: string, version: number) =>

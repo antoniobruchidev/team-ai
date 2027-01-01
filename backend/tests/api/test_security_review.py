@@ -375,3 +375,146 @@ def test_l10_a_reminder_stored_by_an_older_version_comes_within_the_hour(setting
     with TestClient(create_app(settings)) as c:
         row = c.portal.call(c.app.state.run_store.esc_get, id)
         assert row["interval_s"] == row["cap_s"] == 3600 and row["next_send"] < 9e9
+
+
+def test_m4_a_linked_folder_of_another_workflow_is_a_new_one_too(client, operator, allowed_remote, tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    wf = _new(client)
+    node = {"id": "n", "type": "app_service", "config": {"program": "/usr/bin/true", "mounts": [str(tmp_path / "link")]}}
+    _put(operator, wf, node)
+    assert client.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 200
+    assert allowed_remote.put("/api/workflows/flow", json=_doc(client, {**node, "title": "Mine"})).status_code == 200
+    other = {"name": "Other", "slug": "other", "nodes": [GOAL, OPERATOR, node], "edges": []}
+    assert allowed_remote.post("/api/workflows/import", json=other).status_code == 403
+
+
+# M4, the other way in: approving the Operator's proposal
+def _propose(operator, node="n"):
+    nodes = operator.get("/api/workflows/flow").json()["workflow"]["nodes"]
+    app = next(n for n in nodes if n["id"] == node)["type"] == "app_service"
+    case = {**CASE, "effect": "write" if app else "read"}
+    r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": case, "node_id": node})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _mounting(path, **config):
+    return {"id": "n", "type": "app_service", "config": {"program": "/usr/bin/true", "mounts": [str(path)], **config}}
+
+
+@pytest.mark.parametrize("shell", [True, False])
+@pytest.mark.parametrize("kind", ["app", "storage"])
+def test_m4_a_locked_phone_approves_no_new_folder(client, operator, settings, allowed_remote, tmp_path, shell, kind):
+    settings.shell_handoff = shell
+    wf = _new(client)
+    node = _mounting(tmp_path) if kind == "app" else {**_storage(tmp_path, access="read"), "id": "n"}
+    assert _put(operator, wf, node) == ["n"]
+    id = _propose(operator)
+    r = allowed_remote.post(f"/api/proposals/{id}/approve")
+    assert r.status_code == 403 and str(tmp_path) in r.json()["detail"]
+    assert ("the shell password" in r.json()["detail"]) is shell  # what the phone app looks for
+    assert client.get(f"/api/proposals/{id}").json()["status"] == "pending"
+    assert client.get("/api/workflows/flow/waiting").json()["nodes"] == ["n"]
+    if shell:
+        client.app.state.shell_lock.set_password("a long password")
+        unlock = allowed_remote.post("/api/shell/unlock", json={"password": "a long password"}).json()["unlock"]
+        r = allowed_remote.post(f"/api/proposals/{id}/approve", headers={"X-Shell-Unlock": unlock})
+    else:
+        r = client.post(f"/api/proposals/{id}/approve")
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+
+
+def test_m4_a_locked_phone_still_approves_and_rejects_everything_else(client, operator, allowed_remote, tmp_path):
+    wf = _new(client)
+    assert _put(client, wf, _mounting(tmp_path)) == []  # the folder is given at the desk
+    assert _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True), _py("result=1") | {"id": "p"}) == ["n", "p"]
+    for node in ("n", "p"):
+        assert allowed_remote.post(f"/api/proposals/{_propose(operator, node)}/approve").status_code == 200
+    (tmp_path / "in").mkdir()
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path / "in"))
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/reject").status_code == 200
+
+
+def test_m4_a_folder_that_became_a_link_is_a_new_one(client, operator, allowed_remote, tmp_path):
+    """A run can put a link where a folder was: what the workflow had is the folder, not where the link leads."""
+    given, secret = tmp_path / "given", tmp_path / "secret"
+    given.mkdir(), secret.mkdir()
+    wf = _new(client)
+    assert _put(client, wf, _mounting(given)) == []
+    given.rmdir()
+    given.symlink_to(secret)
+    r = allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve")
+    assert r.status_code == 403 and str(secret) in r.json()["detail"]
+
+
+def test_m4_telegram_approves_no_new_folder(client, operator, tmp_path):
+    wf = _new(client)
+    _put(operator, wf, _mounting(tmp_path), _py("result=1") | {"id": "p"})
+    folder, plain = _propose(operator), _propose(operator, "p")
+    state = client.app.state
+
+    def tap(id, verdict="a"):
+        [page] = client.portal.call(state.run_store.esc_open_ref, "proposal", id)
+        return client.portal.call(state.escalations.on_callback, f"prop:{verdict}:{id}:{page['id']}")
+    assert "in TeamAI" in tap(folder)
+    assert client.get(f"/api/proposals/{folder}").json()["status"] == "pending"
+    assert tap(plain).startswith("Approving")
+    assert tap(folder, "r") == "Rejected"
+
+
+def test_m4_a_proposal_from_before_the_update_counts_as_giving_one(client, allowed_remote):
+    _new(client)
+    store = client.app.state.run_store
+    add = lambda text: client.portal.call(store.proposal_add, "flow", "code", {"case": CASE, "node_id": "n", "node_type": "x"}, [text])
+    for text in ('{"mounts": ["/srv"]}', "storage:folder\npath:/srv", "library:x@1\nkind:folder\npath:/srv"):
+        assert allowed_remote.post(f"/api/proposals/{add(text)}/approve").status_code == 403, text
+    assert allowed_remote.post(f"/api/proposals/{add('effect:read' + chr(10) + 'x=1')}/approve").status_code == 200
+
+
+def test_h2_approvals_in_a_master_node_and_in_a_proposal_of_no_type(settings):
+    from app.engine.codegate import CodeGate
+    expression, app_text = "{'a': 1}[value] == 1", '{"program": "/bin/sh"}'
+    inner = {"graph": {"nodes": [{"id": "c", "type": "condition", "config": {"expression": expression}}]}}
+    with TestClient(create_app(settings)) as c:
+        id = c.portal.call(c.app.state.run_store.proposal_add, "gone", "code", {"node_id": "n"}, [app_text])
+        _from_0_5_0(c, expression, app_text)
+    with TestClient(create_app(settings)) as c:  # the first start forgot the untyped one; the master is asked for here
+        assert not _gate(c).is_approved(app_text)
+        assert c.portal.call(c.app.state.run_store.proposal_get, id)["code"] == ["# expression\n" + app_text]
+        _from_0_5_0(c, expression)
+        gate = CodeGate()
+
+        async def go():
+            await gate.load(c.app.state.run_store)
+            await gate.forget_unmarked([], [inner], c.app.state.registry)
+        c.portal.call(go)
+        assert gate.is_approved("# expression\n" + expression) and not gate.is_approved(expression)
+
+
+def test_m4_what_a_workflow_was_given_ends_with_it(client, operator, allowed_remote, tmp_path):
+    wf = _new(client)
+    assert _put(client, wf, _mounting(tmp_path)) == []
+    client.delete("/api/workflows/flow")
+    wf = _new(client)
+    _put(operator, wf, _mounting(tmp_path, network=True))
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 403
+
+
+def test_m4_the_owner_took_the_folder_away(client, operator, allowed_remote, tmp_path):
+    wf = _new(client)
+    assert _put(client, wf, _mounting(tmp_path)) == []
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True))
+    _put(client, _latest(client, operator, wf), _mounting(tmp_path, network=True))  # the canvas saves it with the edit
+    assert client.app.state.proposals and client.portal.call(client.app.state.run_store.folders_get, "flow")
+    _put(client, _latest(client, operator, wf))
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True))
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 403
+
+
+def test_m4_a_rename_keeps_what_the_workflow_was_given(client, tmp_path):
+    assert _put(client, _new(client), _mounting(tmp_path)) == []
+    folders = client.app.state.run_store.folders_get
+    before = client.portal.call(folders, "flow")
+    assert client.post("/api/workflows/flow/rename", json={"name": "Renamed"}).status_code == 200
+    assert before and client.portal.call(folders, "renamed") == before and not client.portal.call(folders, "flow")

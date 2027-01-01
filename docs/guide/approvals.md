@@ -30,7 +30,7 @@ A node proposal (`propose_node`) adds a library node or a new version. Approving
 
 ## Where proposals arrive
 
-- **Telegram:** a page with `Approve` / `Reject` under it, re-sent until you answer. It reads `wants to <what>. Effect: <read|write>. Reach: … Secrets: … Packages: … Why: …`, each field cut so the facts before the why always reach the phone: the title at 80 characters, the reach at 300 (a longer reach is refused when proposed), the why at 300, and the whole message below Telegram's 4096 limit. A text reply to a decision page, or a message sent while only decision pages are open, gets "Approve or reject with the buttons; text does not decide."
+- **Telegram:** a page with `Approve` / `Reject` under it, re-sent until you answer. It reads `wants to <what>. Effect: <read|write>. Reach: … Secrets: … Packages: … Why: …`, each field cut so the facts before the why always reach the phone: the title at 80 characters, the reach at 300 (a longer reach is refused when proposed), the why at 300, and the whole message below Telegram's 4096 limit. A text reply to a decision page, or a message sent while only decision pages are open, gets "Approve or reject with the buttons; text does not decide." A proposal that gives the workflow access to a new folder of the computer is not approved there: see [Security](security.md).
 - **Canvas:** the `Proposals` badge in the top bar opens the full case with the code (a diff for a new version) and `Approve` / `Reject` with an optional reason. A rejection's reason goes to the Operator.
 
 Only these buttons decide: the Operator's `answer` and a relayed message never approve anything. In `monitor` mode the proposal tools do not exist.

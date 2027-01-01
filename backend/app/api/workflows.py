@@ -120,6 +120,9 @@ async def _approve_owner_code(
     gate, registry = request.app.state.code_gate, request.app.state.registry
     if p.kind == "owner":
         await gate.approve_workflow(wf, registry, "owner", stored=stored)
+        if stored is None:  # a new workflow: nothing of a deleted one with its name
+            await request.app.state.run_store.folders_set(wf.slug, ())
+        await gate.remember_folders(wf, registry)
     await gate.record_unapproved(wf, registry)
 
 

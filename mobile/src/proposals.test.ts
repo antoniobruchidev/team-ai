@@ -1,6 +1,6 @@
 import { ApiError } from './api';
 import { CUT_LINE, MAX_TEXT } from './markdown';
-import { actions, detail, facts, testDetail, refusalText, rows, sameData, type Proposal, type Review } from './proposals';
+import { actions, detail, facts, testDetail, refusalText, rows, sameData, unlockedWhenAsked, type Proposal, type Review } from './proposals';
 
 const prop = (id: number, over: Partial<Proposal> = {}): Proposal => ({
   id,
@@ -465,5 +465,34 @@ describe('fix round 2', () => {
     const g = prop(1, { kind: 'group', body: { nodes: [big], title: 'T' } });
     expect(actions(rowOf(g), g).approve).toBe(false);
     expect(CUT_LINE).toContain('cut here');
+  });
+});
+
+describe('unlockedWhenAsked', () => {
+  // The server's words: LOCKED_FOLDER in backend/app/api/proposals.py.
+  const locked = () => new ApiError(403, null, 'From another device that needs the shell password: unlock the shell here first.');
+  const shell = (...answers: boolean[]) => ({ ensure: jest.fn(async () => answers.shift() ?? false), lapsed: jest.fn() });
+
+  it('asks for the password only when the server wants it', async () => {
+    const s = shell(true);
+    const send = jest.fn(async (unlock: boolean) => (unlock ? 'done' : Promise.reject(locked())));
+    await expect(unlockedWhenAsked(send, s)).resolves.toBe('done');
+    expect(send.mock.calls).toEqual([[false], [true]]);
+    const plain = shell();
+    await expect(unlockedWhenAsked(async () => 'done', plain)).resolves.toBe('done');
+    expect(plain.ensure).not.toHaveBeenCalled();
+  });
+
+  it('asks again when the unlock it held had ended, once', async () => {
+    const s = shell(true, true);
+    const send = jest.fn(async () => Promise.reject(locked()));
+    await expect(unlockedWhenAsked(send, s)).rejects.toThrow('shell password');
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(s.lapsed).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing more when the sheet is closed, and passes other refusals on', async () => {
+    await expect(unlockedWhenAsked(async () => Promise.reject(locked()), shell(false))).resolves.toBeNull();
+    await expect(unlockedWhenAsked(async () => Promise.reject(new ApiError(409, null, 'decided')), shell(true))).rejects.toThrow('decided');
   });
 });

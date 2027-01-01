@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Iterable, Literal
 
 import aiosqlite
 from pydantic import BaseModel
@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS approved_code (
     hash TEXT PRIMARY KEY, approved_at REAL NOT NULL, via TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS code_seen (hash TEXT PRIMARY KEY, seen_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS workflow_folders (
+    workflow_slug TEXT NOT NULL, written TEXT NOT NULL, real TEXT NOT NULL, access TEXT NOT NULL,
+    PRIMARY KEY (workflow_slug, written, real, access)
+);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
@@ -1190,6 +1194,18 @@ class RunStore:
         await self.db.executemany("DELETE FROM approved_code WHERE hash = ?", [(h,) for h in hashes])
         await self.db.commit()
 
+    @_serialized
+    async def folders_get(self, slug: str) -> set[tuple[str, str, str]]:
+        """(as written, real path, access) of the folders of the computer that the owner gave this workflow."""
+        async with self.db.execute("SELECT written, real, access FROM workflow_folders WHERE workflow_slug = ?", (slug,)) as cur:
+            return {tuple(row) async for row in cur}
+
+    @_serialized
+    async def folders_set(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> None:
+        await self.db.execute("DELETE FROM workflow_folders WHERE workflow_slug = ?", (slug,))
+        await self.db.executemany("INSERT INTO workflow_folders VALUES (?, ?, ?, ?)", [(slug, *f) for f in sorted(folders)])
+        await self.db.commit()
+
     async def code_documents(self) -> AsyncIterator[dict]:
         """What held code: each kept run's workflow and each proposal, one at a time. For the start, when nothing else
         uses the database."""
@@ -1252,7 +1268,8 @@ class RunStore:
     async def rename_workflow(self, old: str, new: str) -> None:
         """Moves every row of `old` to `new` in one transaction; run snapshots stay as recorded."""
         try:
-            for table in _SLUG_TABLES:
+            await self.db.execute("DELETE FROM workflow_folders WHERE workflow_slug = ?", (new,))
+            for table in ("workflow_folders", *_SLUG_TABLES):
                 await self.db.execute(f"UPDATE {table} SET workflow_slug = ? WHERE workflow_slug = ?", (new, old))
             await self.db.execute(
                 "UPDATE telegram_state SET value = ? WHERE key = 'last_selected' AND value = ?", (new, old)

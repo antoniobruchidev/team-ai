@@ -102,7 +102,7 @@ esac"""
 VENV_PYTHON = r"""
 case "$*" in
   "-m pip install "*) [ ! -e "$FAKE/pip-fails" ] ;;
-  "-c import app.main"|"-c import app.installer")
+  "-c import app.main as m; m.app"|"-c import app.installer")
     if [ -e "${0%/bin/python}/killed-by" ]; then kill -s "$(cat "${0%/bin/python}/killed-by")" $$; fi
     [ ! -e "$FAKE/imports-fail" ] && [ ! -e "${0%/bin/python}/broken" ] ;;
   "-m app.installer recover") echo "recover in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS"

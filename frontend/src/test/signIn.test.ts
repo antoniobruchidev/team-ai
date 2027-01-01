@@ -71,15 +71,18 @@ test('what a closing page sends is signed in and outlives it', () => {
   expect(sent(1)).toEqual({ 'X-TeamAI-Key': 'page-key', 'X-Shell-Unlock': 'the-unlock' })
 })
 
-test('a save shows the shell unlock only once it was refused', async () => {
+test.each([
+  ['a save', () => api.importWorkflow({})],
+  ['an approval', () => api.approveProposal(1)],
+])('%s shows the shell unlock only once it was refused', async (_, send) => {
   useShell.setState({ unlock: 'the-unlock' })
-  await api.importWorkflow({})
+  await send()
   expect(fetched).toHaveBeenCalledTimes(1)
   expect(sent()).not.toHaveProperty('X-Shell-Unlock')
   fetched.mockReset()
   fetched.mockResolvedValueOnce(new Response('{"detail": "needs the shell password"}', { status: 403 }))
   fetched.mockResolvedValueOnce(new Response('{}', { status: 200 }))
-  await api.importWorkflow({})
+  await send()
   expect(sent(1)).toMatchObject({ 'X-Shell-Unlock': 'the-unlock' })
 })
 

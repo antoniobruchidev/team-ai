@@ -372,8 +372,8 @@ The installer leaves that TeamAI and its keys alone. $left"
 
 # --- the Python environment ---
 
-# imports MODULE ENVIRONMENT FOLDER: whether that Python can load the program in FOLDER. Loading
-# app.main makes a data folder, so it gets a home and data folder that are thrown away. A crash means
+# imports MODULE ENVIRONMENT FOLDER: whether that Python can load the program in FOLDER. Of app.main
+# also the app itself, which makes a data folder, so it gets a home and data folder that are thrown away. A crash means
 # an environment that does not work; any other signal means that the person stopped it.
 imports() {
   local scratch status=0
@@ -405,7 +405,7 @@ make_environment() {
   "$env.new/bin/python" -m pip install --isolated --no-input --disable-pip-version-check --quiet \
     --require-hashes -r "$folder/backend/requirements.lock" 9<&- ||
     die_resumable "The Python libraries could not be installed. Check the internet connection."
-  imports app.main "$env.new" "$folder" ||
+  imports "app.main as m; m.app" "$env.new" "$folder" ||
     die_resumable "The new Python environment does not run TeamAI: $IMPORT_ERRORS"
   if [ -e "$env" ]; then must "The old Python environment could not be moved away." rename "$env" "$env.old"; fi
   must "The new Python environment could not be put in its place." rename "$env.new" "$env"
@@ -448,7 +448,7 @@ compare_versions() {
   fi
   [ -n "$installed" ] || die "/opt/teamai/app exists, but it is not a TeamAI this installer knows. Nothing was changed."
   if [ "$installed" = "$VERSION" ]; then
-    if imports app.main "$OPT/app/backend/.venv" "$OPT/app"; then PLAN=ready; else PLAN=rebuild; fi
+    if imports "app.main as m; m.app" "$OPT/app/backend/.venv" "$OPT/app"; then PLAN=ready; else PLAN=rebuild; fi
   elif at_least "$installed" "$VERSION"; then
     die "TeamAI $installed is installed, which is newer than the $VERSION this command installs. Nothing was changed."
   elif ask_yes "TeamAI $installed is installed. Upgrade it to $VERSION?"; then

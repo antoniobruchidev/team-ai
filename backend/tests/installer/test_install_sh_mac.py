@@ -72,7 +72,7 @@ OWN_PYTHON = r"""case "$*" in
 esac"""
 VENV_PYTHON = r"""case "$*" in
   "-m pip install "*) ;;
-  "-c import app.main"|"-c import app.installer") [ ! -e "${0%/bin/python}/broken" ] || exit "$(cat "${0%/bin/python}/broken")" ;;
+  "-c import app.main as m; m.app"|"-c import app.installer") [ ! -e "${0%/bin/python}/broken" ] || exit "$(cat "${0%/bin/python}/broken")" ;;
   "-m app.installer recover") rm "$TEAMAI_TEST_ROOT/opt/teamai/upgrade.json" ;;
   "-m app.installer install") echo "install in $PWD with $PATH" >>"$CALLS"
     perl -e 'use Fcntl ":flock"; open(my $h, "<", $ENV{HOME}) or exit 3; exit(flock($h, LOCK_EX|LOCK_NB) ? 0 : 1)' || echo held >"$FAKE/lock-at-the-end" ;;

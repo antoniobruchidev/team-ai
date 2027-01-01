@@ -28,8 +28,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 - **An HTML page can tell another computer something** (L7). No CSP stops WebRTC or `<link rel=preconnect>`. Owner's
   yes (2027-01-01), for a version after 0.5.1: no scripts and no `<link>` in the frame until the owner presses a button.
-- **A locked phone can still approve a proposal that gives a new folder**, and so can Telegram's Approve. Saving one asks
-  for the shell password since 0.5.1. Whether approving should too is the owner's decision.
 - **An approval of 0.5.0 that could mean two things** is found only in what is still kept: workflows, runs, proposals.
 
 ## Sandbox

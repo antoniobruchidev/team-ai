@@ -84,6 +84,7 @@ Need the shell password:
 - speaking to it (a voice message sent to it);
 - answering a menu on its screen (the buttons below).
 - the text of a handed shell command, and running it.
+- approving a proposal that gives a workflow access to a new folder of the computer. An app older than this asks for no password and shows why it was refused: approve it in the browser then.
 
 Do not need it:
 

@@ -88,7 +88,7 @@ class EscalationService:
         # (kind, ref, approved) -> whether the decision took effect; set by whoever owns
         # proposals and write approvals.
         # (kind, ref, approved, page): `page` is the escalation the tapped buttons were on, or None.
-        self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool]] | None = None
+        self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool | str]] | None = None
         # (kind, ref, slug, text): True means someone else holds this page back and will `release` it.
         self.take: Callable[[str, int, str, str], Awaitable[bool]] | None = None
 
@@ -280,6 +280,10 @@ class EscalationService:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _slug_of(self, kind: str, ref: int) -> str | None:
+        rows = await self.run_store.esc_open_ref(kind, ref)
+        return rows[0]["workflow_slug"] if rows else None
+
     async def _is_master(self, id: int) -> bool:
         row = await self.run_store.proposal_get(id)
         return row is not None and row["kind"] == "master"
@@ -303,7 +307,13 @@ class EscalationService:
                 return OUT_OF_DATE
             if verdict in ("a", "r") and ref.isdigit():
                 tapped = int(page) if has_page else None
-                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a", tapped):
+                done = await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a", tapped)
+                if isinstance(done, str):  # not decided here, and why: it stays on the page too, a tap's answer is brief
+                    slug = await self._slug_of(_KIND_BY_PREFIX[kind], int(ref))
+                    if slug is not None:
+                        await self.say(slug, f"proposal {ref}: {done}")
+                    return done
+                if not done:
                     return "Already decided"
                 if kind == "bud":
                     return "Keeping it running" if verdict == "a" else "Stopping the run"

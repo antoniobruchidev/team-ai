@@ -99,6 +99,10 @@ log = logging.getLogger(__name__)
 SPA_CSP = "frame-src 'self' blob: data:"
 
 
+NOT_FROM_TELEGRAM = ("This gives access to a new folder of the computer. Approve it in TeamAI, on the computer or with the "
+                     "shell unlocked.")
+
+
 class QuietGesturePolls(logging.Filter):
     """Drops uvicorn's access line for a desktop tab's gesture poll (every open canvas sends one a
     second) and for the Operator's casting check. Acks, disconnects and every other request are still logged."""
@@ -228,10 +232,12 @@ async def lifespan(app: FastAPI):
             except (OSError, ValueError):
                 continue
         if await run_store.tg_state_get("code_texts_marked") is None:
-            await gate.forget_unmarked(saved, app.state.registry)
+            await gate.forget_unmarked(
+                saved, [v.spec.model_dump(mode="json") for v in app.state.library.versions()], app.state.registry)
             await run_store.tg_state_set("code_texts_marked", "1")
         for wf in saved:
             await gate.know_bodies(wf, app.state.registry)
+            await gate.remember_folders(wf, app.state.registry)
         for wf in saved:  # what is left unapproved on disk is seen
             await gate.record_unapproved(wf, app.state.registry)
         app.state.code_gate = gate
@@ -386,8 +392,8 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - old test records left over must not stop the app
             log.exception("recovering or pruning node tests failed")
 
-        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool:
-            """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
+        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool | str:
+            """A tap on a page's Approve/Reject; True when it decided, or why it may not. A repeated or stale tap
             does nothing, and nothing raises into the Telegram poller."""
             try:
                 if kind == "write":
@@ -400,6 +406,8 @@ async def lifespan(app: FastAPI):
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 elif kind == "proposal":
+                    if approved and await proposal_service.new_folders(ref):
+                        return NOT_FROM_TELEGRAM
                     if await proposal_service.start_decision(ref, approved, "telegram", page):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
