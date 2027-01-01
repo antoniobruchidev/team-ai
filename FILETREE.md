@@ -996,7 +996,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/guide/
 
 - `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:231b1a07-->
-- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:ea4522a9-->
+- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:8e7c977e-->
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
@@ -1113,7 +1113,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
 - `2026-12-22-curl-installer-design.md` — Design spec for a one-command installer that sets up TeamAI, the Operator's subscription, Tailscale, voice, the terminal password and phone pairing. <!--hash:4e1284a6-->
 - `2026-12-31-claude-cloud-session-node-design.md` — Draft design, on hold until Anthropic answers, for a project list and a node that starts a claude.ai/code session. <!--hash:56f2a636-->
-- `2026-12-31-remove-codespace-build-design.md` — Design spec for removing the Codespace build route and the saved Claude token. <!--hash:97691f53-->
+- `2026-12-31-remove-codespace-build-design.md` — Design spec for removing the Codespace build route and the saved Claude token. <!--hash:84d5bdcc-->
 
 ## docs/superpowers/spikes/
 
