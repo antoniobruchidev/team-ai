@@ -51,7 +51,13 @@ class TokenStore:
             token = self._owner_file.read_text().strip()
             if token:
                 return token
-        return self.rotate_owner()
+        token = self.rotate_owner()
+        self._mark_sessions()  # a new token: nothing to replace at the first start
+        return token
+
+    def _mark_sessions(self) -> None:
+        if not (self.dir / SESSIONS_FILE).exists():
+            _write_secret(self.dir / SESSIONS_FILE, "[]")
 
     def rotate_owner(self) -> str:
         token = secrets.token_hex(32)
@@ -62,13 +68,12 @@ class TokenStore:
         """Once, at the first start after 0.5.0: until then the owner's cookie held the token, and a browser sends a
         cookie to every port of a host. The file of browser sessions, which 0.5.0 did not have, says it was done.
         Whoever makes an owner token before the first start makes that file too."""
-        sessions = self.dir / SESSIONS_FILE
-        if sessions.exists():
+        if (self.dir / SESSIONS_FILE).exists():
             return False
         old = self._owner_file.is_file()
         if old:
             self.rotate_owner()
-        _write_secret(sessions, "[]")
+        self._mark_sessions()
         return old
 
     def remote_token(self) -> str:
@@ -206,7 +211,6 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     settings = settings or get_settings()
     if args.cmd == "url":
         store = TokenStore(settings.tokens_dir)
-        store.replace_old_owner_token()  # a link made before the first start must still work after it
         token = store.remote_token() if args.remote else store.owner_token()
         base = (args.base or f"http://localhost:{args.port or settings.port}").rstrip("/")
         if not args.remote:

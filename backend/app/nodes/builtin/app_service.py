@@ -25,7 +25,7 @@ from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, 
 from app.operator.agents.server_proc import free_port
 from app.nolinks import Folder, PathChanged, StoragePath, as_written, real_path
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, shares_loopback
-from app.sandbox.paths import SOCKET, _inside, refused_reason, socket_in
+from app.sandbox.paths import SOCKET, _inside, refused_reason, socket_in, speaks
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
 from app.serving.proxy import Exposure
 
@@ -48,10 +48,14 @@ def with_storage_paths(text: str, paths: dict[str, str]) -> str:
 
 
 def _socket_in(mount: str) -> str | None:
-    """A socket in a folder to mount; none in a file, and what cannot be opened is refused when it is mounted."""
+    """Why a socket keeps this folder or file from being mounted, or None. What cannot be opened is refused when it is
+    mounted."""
     try:
+        if speaks(os.lstat(mount)):
+            return "it is a socket or a pipe, through which the app could reach the program behind it"
         with StoragePath(mount).open() as folder:
-            return socket_in(folder)
+            found = socket_in(folder)
+            return SOCKET.format(found) if found else None
     except OSError:
         return None
 
@@ -242,8 +246,8 @@ class AppService(NodeType):
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
         for m in real:
-            if found := await asyncio.to_thread(_socket_in, m):
-                raise NodeError(f"mount {m}: {SOCKET.format(found)}")
+            if why := await asyncio.to_thread(_socket_in, m):
+                raise NodeError(f"mount {m}: {why}")
         if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
             raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
         bases: dict[tuple, int] = {}  # each folder's size when the app first got it: a restart does not begin anew

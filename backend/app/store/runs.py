@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, AsyncIterator, Literal
 
 import aiosqlite
 from pydantic import BaseModel
@@ -1186,6 +1186,32 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
+    async def code_unapprove(self, hashes: list[str]) -> None:
+        await self.db.executemany("DELETE FROM approved_code WHERE hash = ?", [(h,) for h in hashes])
+        await self.db.commit()
+
+    async def code_documents(self) -> AsyncIterator[dict]:
+        """What held code: each kept run's workflow and each proposal, one at a time. For the start, when nothing else
+        uses the database."""
+        for sql in ("SELECT DISTINCT workflow_snapshot FROM runs", "SELECT body FROM proposals"):
+            async with self.db.execute(sql) as cur:
+                async for row in cur:
+                    with contextlib.suppress(ValueError):
+                        yield json.loads(row[0])
+
+    @_serialized
+    async def code_proposals(self) -> list[dict]:
+        """Every proposal to approve a node's code: {"id", "node_type", "code"}."""
+        async with self.db.execute("SELECT id, body, code FROM proposals WHERE kind = 'code' AND code IS NOT NULL") as cur:
+            return [{"id": r["id"], "node_type": json.loads(r["body"]).get("node_type"), "code": json.loads(r["code"])}
+                    async for r in cur]
+
+    @_serialized
+    async def code_proposal_set(self, id: int, code: list[str]) -> None:
+        await self.db.execute("UPDATE proposals SET code = ? WHERE id = ?", (json.dumps(code), id))
+        await self.db.commit()
+
+    @_serialized
     async def code_seen_all(self) -> set[str]:
         async with self.db.execute("SELECT hash FROM code_seen") as cur:
             return {row["hash"] async for row in cur}
@@ -1260,6 +1286,15 @@ class RunStore:
         )
         await self.db.commit()
         return cur.lastrowid
+
+    @_serialized
+    async def esc_shorten(self, longest_s: float, now: float) -> None:
+        """No open reminder waits longer than this for its next turn."""
+        await self.db.execute(
+            "UPDATE escalations SET interval_s = MIN(interval_s, ?), cap_s = MIN(cap_s, ?), next_send = MIN(next_send, ?)"
+            " WHERE acked_at IS NULL AND (interval_s > ? OR cap_s > ? OR next_send > ?)",
+            (longest_s, longest_s, now + longest_s, longest_s, longest_s, now + longest_s))
+        await self.db.commit()
 
     @_serialized
     async def esc_get(self, id: int) -> dict | None:

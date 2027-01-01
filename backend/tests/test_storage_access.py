@@ -46,7 +46,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "api/identity.py": {"_resolve": (".resolve", "a token, not a file")},
     "api/login.py": {"login": (".resolve", "a token, not a file"), "login_pair": (".resolve", "a token, not a file")},
     "browser_sessions.py": {name: (calls, OWN) for name, calls in {
-        "BrowserSessions._stamp": ".stat", "BrowserSessions._load": ".read_text", "BrowserSessions._end": ".exists"}.items()},
+        "BrowserSessions._stamp": ".stat", "BrowserSessions._load": ".read_text"}.items()},
     "api/storage.py": {
         "_readable": ("real_path", ONCE),
         "_open": (".open", FOLDER),
@@ -121,7 +121,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     },
     "nodes/builtin/app_service.py": {
         "_real": ("real_path", ONCE),
-        "_socket_in": (".open", FOLDER),
+        "_socket_in": (".open os.lstat", "only whether it is a socket; the sandbox opens it again with no link followed"),
         "AppService.run.launch": (".for_mount .open", FOLDER),
     },
     "nodes/builtin/docker_service.py": {

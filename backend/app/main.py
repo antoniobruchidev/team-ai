@@ -52,7 +52,7 @@ from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.nolinks import PathChanged
-from app.operator.escalation import EscalationService
+from app.operator.escalation import LONGEST_S, EscalationService
 from app.operator.handed import HandedFiles
 from app.operator.launcher import Launcher
 from app.providers.keys import KeySource
@@ -155,6 +155,8 @@ SHELL_NO_PASSWORD_WARNING = ("No shell password is set: remote devices are refus
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = app.state.settings
+    if app.state.tokens.replace_old_owner_token():
+        log.warning("the owner token was replaced, once: every browser has to sign in again")
     box = await sandbox_mod.start_sandbox(settings)  # through the module: tests patch it
     sandbox_mod.set_sandbox(box)
     app.state.sandbox = box
@@ -225,6 +227,9 @@ async def lifespan(app: FastAPI):
                 saved.append(app.state.workflow_store.load(row["slug"]))
             except (OSError, ValueError):
                 continue
+        if await run_store.tg_state_get("code_texts_marked") is None:
+            await gate.forget_unmarked(saved, app.state.registry)
+            await run_store.tg_state_set("code_texts_marked", "1")
         for wf in saved:
             await gate.know_bodies(wf, app.state.registry)
         for wf in saved:  # what is left unapproved on disk is seen
@@ -306,6 +311,7 @@ async def lifespan(app: FastAPI):
                 log.warning("ticket %s was left launching by a crash; marked launch_unknown", id)
             else:
                 log.warning("ticket %s was left %s by a crash; reopened", id, stranded.get(id))
+        await run_store.esc_shorten(LONGEST_S, time.time())  # those an older version stored
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         app.state.incidents = Incidents(run_store, app.state.superop, escalations)
@@ -558,8 +564,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service_catalog = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
-    if app.state.tokens.replace_old_owner_token():
-        log.warning("the owner token was replaced, once: every browser has to sign in again")
     app.state.tv_casts = TvCasts()  # the open TV feeds and each cast workflow's camera
     app.state.tv_tokens = TvTokens()  # a TV's read-only credential: only the TV routes look at it
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
@@ -669,4 +673,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def __getattr__(name: str):
+    """`app.main:app` for uvicorn, made when it is asked for: importing this module touches no folder of the owner."""
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()["app"] = made = create_app()
+    return made

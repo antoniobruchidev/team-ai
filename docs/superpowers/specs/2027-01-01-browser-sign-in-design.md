@@ -37,8 +37,8 @@ files and thumbnails, handed files and package downloads. It is hidden in the lo
 
 ## Sessions on the server
 
-- `<tokens_dir>/browser-sessions.json`, 0600, written atomically: SHA-256 of each half, local or remote, the device, when it was made.
-- A session lasts 30 days, as the cookie does now. At most 50 are kept; the oldest goes first.
+- `<tokens_dir>/browser-sign-ins.json`, 0600, written atomically: SHA-256 of each half, local or remote, the device, when it was made.
+- A session lasts 30 days, as the cookie does now. At most 50 local and 50 remote ones are kept; the oldest goes first, and the phone token alone never signs out the computer.
 - Forget or Deny of a device ends its sessions. `Rotate phone token` ends the remote ones except the caller's.
 - A session made with the phone token stays "remote". Device approval, the shell lock and the Origin check stay as they are.
 
@@ -47,6 +47,7 @@ files and thumbnails, handed files and package downloads. It is hidden in the lo
 - New: `Sign out all browsers` in Settings → Devices, and `python -m app.tokens rotate-owner`. Both make a new owner
   token and end every browser session. From another device it needs the shell unlock, as Rotate does.
 - **Once, at the first start of 0.5.1, TeamAI replaces the owner token by itself**, because old cookies may have given it away.
+  The start does it, never a command or an import: 0.5.0 may still be running. That the file of sessions exists says it was done.
 - The old `harness_owner` cookie is ignored, and TeamAI deletes it from every browser that still sends it.
 - The phone token is not replaced by itself: that would sign out the phone app. The changelog tells anyone who used
   TeamAI in a phone's *browser* to press `Rotate phone token`.

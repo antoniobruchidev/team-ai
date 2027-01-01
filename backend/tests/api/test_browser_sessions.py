@@ -1,9 +1,13 @@
 """A browser's sign-in has two halves, and another port of the host can get one of them only."""
 import importlib
 import json
+import os
 import pkgutil
 import re
 import stat
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from fastapi import APIRouter
@@ -93,6 +97,12 @@ def test_no_route_serves_a_browser_that_shows_only_its_cookie(client, browser):
             if _get(client, url, cookie=browser["cookie"], media=browser["media"], method=method.upper()) != 401:
                 passed.add((method, path))
             assert _get(client, url, media=browser["media"], method=method.upper()) == 401, (method, path)
+    hidden = {(m, r.path) for r in _api_routers() if not getattr(r, "include_in_schema", True)
+              for m in r.methods if r.path not in OPEN and not OWN_CHECK.search(r.path)}
+    for method, path in hidden:  # not in the list above
+        url = re.sub(r"\{[^}]+\}", "1", path)
+        for where in (url, f"/api{url}"):
+            assert _get(client, where, cookie=browser["cookie"], method=method) in (401, 404, 405), (method, path)
     assert passed == {("get", "/api/workflows/{slug}/storage/{node_id}/files/{path}"),
                       ("get", "/api/workflows/{slug}/storage/{node_id}/thumbs/{path}"),
                       ("get", "/api/workflows/{slug}/files/{file_id}"),
@@ -188,6 +198,18 @@ def test_rotate_signs_out_the_other_phones_and_no_local_browser(client, browser)
     assert _get(client, cookie=browser["cookie"], key=browser["key"]) == 200
 
 
+def test_a_sign_in_from_another_device_tells_the_owner_at_once(client):
+    told = []
+    client.app.state.devices.on_waiting = told.append
+    r = client.get("/login", params={"token": client.app.state.tokens.remote_token()}, headers=REMOTE_HEADERS)
+    device = r.cookies["harness_device"]
+    assert [d["id"] for d in told] == [device] and client.app.state.devices.get(device)["status"] == "pending"
+    sessions = client.app.state.browser_sessions
+    assert sessions.find(r.cookies["teamai_session"], signed_in_by(r)["key"])
+    client.app.state.devices.forget(device)  # no request was made in between: the sign-in is the device's already
+    assert sessions.find(r.cookies["teamai_session"], signed_in_by(r)["key"]) is None
+
+
 def test_a_cookie_over_https_is_secure(client):
     device = client.post("/api/devices/pair-code", json={"base": "https://box.example"}).json()["code"]
     r = client.get("/login", params={"token": client.app.state.tokens.remote_token(), "pair": device},
@@ -219,6 +241,33 @@ def test_a_session_ends_after_thirty_days(tmp_path):
     assert s.sign_in("local", new.cookie).cookie != new.cookie
 
 
+def test_the_phone_token_alone_never_signs_out_the_computer(tmp_path):
+    now = [1000.0]
+    s = BrowserSessions(tmp_path, clock=lambda: now[0])
+    desk, phone = s.sign_in("local"), s.sign_in("remote")
+    for _ in range(MOST):
+        now[0] += 1
+        s.sign_in("remote")
+    assert s.find(desk.cookie, desk.key) and s.find(phone.cookie, phone.key) is None
+
+
+def test_what_is_open_closes_when_another_program_ends_the_session(tmp_path):
+    s, other = BrowserSessions(tmp_path), BrowserSessions(tmp_path)
+    new = s.sign_in("local")
+    event = s.watch(s.find(new.cookie, new.key).id)
+    other.end_all()
+    assert s.find("another", "request") is None and event.is_set()
+
+
+def test_a_device_noted_late_does_not_bring_ended_sessions_back(tmp_path):
+    s, other = BrowserSessions(tmp_path), BrowserSessions(tmp_path)
+    new = s.sign_in("remote")
+    session = s.find(new.cookie, new.key).id
+    other.end_all()
+    s.bind(session, "a-device")
+    assert BrowserSessions(tmp_path).find(new.cookie, new.key) is None
+
+
 def test_the_oldest_sessions_and_keys_go_first(tmp_path):
     now = [1000.0]
     s = BrowserSessions(tmp_path, clock=lambda: now[0])
@@ -235,7 +284,7 @@ def test_the_oldest_sessions_and_keys_go_first(tmp_path):
 
 @pytest.mark.parametrize("text", ["", "{", "{}", '[1, {"id": "x"}]', '[{"id": "x", "via": "local", "made": true, "keys": [], "device": null}]'])
 def test_a_broken_file_signs_everybody_out_and_works_again(tmp_path, text):
-    (tmp_path / "browser-sessions.json").write_text(text)
+    (tmp_path / "browser-sign-ins.json").write_text(text)
     s = BrowserSessions(tmp_path)
     assert s.find("x", "x") is None
     new = s.sign_in("local")
@@ -255,13 +304,52 @@ def test_the_first_start_after_0_5_0_replaces_the_owner_token_once(settings):
         assert c.app.state.tokens.owner_token() == new
 
 
-def test_a_link_made_before_the_first_start_still_works(settings, capsys):
-    settings.tokens_dir.mkdir()
-    (settings.tokens_dir / "owner_token").write_text("from-0.5.0")
+def test_a_link_made_before_the_very_first_start_works(settings, capsys):
     main(["url"], settings)
     link = capsys.readouterr().out.strip()
     with TestClient(create_app(settings)) as c:
-        assert "from-0.5.0" not in link and c.get("/login?" + link.split("?")[1]).status_code == 200
+        assert c.get("/login?" + link.split("?")[1]).status_code == 200
+
+
+def test_the_command_line_leaves_the_replacement_to_the_first_start(settings, capsys):
+    """0.5.0 may still run: its browsers keep the token in their cookie until 0.5.1 starts."""
+    settings.tokens_dir.mkdir()
+    (settings.tokens_dir / "owner_token").write_text("from-0.5.0")
+
+    def old_backend(*_):
+        raise OSError
+
+    main(["url"], settings)
+    assert "token=from-0.5.0" in capsys.readouterr().out
+    create_app(settings)  # made, not started
+    assert (settings.tokens_dir / "owner_token").read_text() == "from-0.5.0"
+    main(["rotate-owner"], settings, ask=old_backend)
+    rotated = TokenStore(settings.tokens_dir).owner_token()
+    with TestClient(create_app(settings)) as c:
+        assert c.app.state.tokens.owner_token() not in ("from-0.5.0", rotated)
+
+
+def test_importing_the_app_touches_nothing_of_the_owner(tmp_path):
+    """The tests import app.main: on the owner's computer that once replaced the token of their live TeamAI."""
+    folder = tmp_path / ".config" / "harness"
+    folder.mkdir(parents=True)
+    folder.chmod(0o755)
+    (folder / "owner_token").write_text("live")
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")} | {"HOME": str(tmp_path)}
+    code = "import app.main, app.tokens, app.config; print(app.config.Settings.model_fields['tokens_dir'].default)"
+    out = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(app.api.__file__).parents[2], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.stdout.strip() == str(folder), out.stderr
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before
+    assert (folder / "owner_token").read_text() == "live" and stat.S_IMODE(folder.stat().st_mode) == 0o755
+
+
+def test_the_name_that_uvicorn_asks_for_is_one_app(settings):
+    import app.main as module
+    with pytest.raises(AttributeError):
+        module.no_such_name
+    assert module.app is module.app and module.app.state.settings.tokens_dir != Path.home() / ".config/harness"
 
 
 def test_rotate_owner_from_the_command_line(settings, capsys):
@@ -276,7 +364,7 @@ def test_rotate_owner_from_the_command_line(settings, capsys):
         main(["rotate-owner"], settings, ask=not_running)
         assert TokenStore(settings.tokens_dir).owner_token() != token
         assert c.get("/api/devices", headers={"X-TeamAI-Key": old["key"]}).status_code == 401
-        assert json.loads((settings.tokens_dir / "browser-sessions.json").read_text()) == []
+        assert json.loads((settings.tokens_dir / "browser-sign-ins.json").read_text()) == []
     asked = []
     main(["rotate-owner"], settings, ask=lambda url, token, body: asked.append(url) or {})
     assert asked == [f"http://127.0.0.1:{settings.port}/api/devices/sign-out-browsers"]

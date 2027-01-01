@@ -70,9 +70,11 @@ async def login(request: Request, token: str = "", pair: str = "", workflow: str
     if principal is None or principal.kind != "owner":
         raise HTTPException(status_code=403, detail="bad token")
     secure, device = over_https(request), None
-    if pair and device_gated(request) and request.app.state.pair_codes.redeem(pair):
-        device, _ = see_device(request, quiet=True)
-        request.app.state.devices.allow(device, PAIRED_NAME)
+    if device_gated(request):  # the sign-in belongs to this device from the start, and the owner hears of a new one
+        paired = bool(pair) and request.app.state.pair_codes.redeem(pair)
+        device, _ = see_device(request, quiet=paired)
+        if paired:
+            request.app.state.devices.allow(device, PAIRED_NAME)
     signed_in = request.app.state.browser_sessions.sign_in(principal.via, request.cookies.get(SESSION_COOKIE), device)
     response = _sign_in_page(signed_in.key, signed_in.media,
                              f"/?workflow={workflow}" if workflow and workflow == slugify(workflow) else "/")

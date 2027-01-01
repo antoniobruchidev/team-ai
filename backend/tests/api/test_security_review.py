@@ -288,3 +288,90 @@ def test_h3_an_approval_from_before_the_update_still_counts(client, operator, se
         await gate.know_bodies(client.app.state.workflow_store.load("flow"), client.app.state.registry)
     client.portal.call(forget)
     assert body in gate._approved
+
+
+# Approvals that 0.5.0 gave to a text which could stand for code of two kinds
+SECOND = "network:on\nresult=1"  # as code; 0.5.0 wrote its text as that of `result=1` with the network on
+
+
+def _from_0_5_0(client, *texts):
+    """Forgets every approval, gives these, and lets the next start do what the first start of 0.5.1 does."""
+    from app.engine.codegate import code_hash
+    store = client.app.state.run_store
+
+    async def go():
+        await store.db.execute("DELETE FROM approved_code")
+        await store.db.execute("DELETE FROM code_seen")
+        await store.code_approve([code_hash(t) for t in texts], "owner")
+        await store.tg_state_set("code_texts_marked", None)
+    client.portal.call(go)
+
+
+def _gate(client):
+    return client.app.state.code_gate
+
+
+OLD_PY = "effect:read\nnetwork:on\nresult=1"
+
+
+def test_h2_an_approval_of_0_5_0_that_could_mean_two_things_is_forgotten(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        _put(c, _new(c), _py(SECOND))
+        _from_0_5_0(c, OLD_PY, "effect:read\nresult=2")
+    for _ in range(2):  # once is enough: the second start changes nothing
+        with TestClient(create_app(settings)) as c:
+            gate = _gate(c)
+            assert not gate.is_approved(OLD_PY)
+            assert gate.is_approved("effect:read\n# code\n" + SECOND)  # the owner's own code still runs
+            assert gate.is_approved("effect:read\nresult=2")
+
+
+def test_h2_such_an_approval_is_found_in_a_run_and_a_proposal_too(settings):
+    app_text = '{"program": "/bin/sh"}'
+    with TestClient(create_app(settings)) as c:
+        store = c.app.state.run_store
+
+        async def add():
+            snapshot = {"nodes": [{"id": "b", "type": "box", "config": {"nodes": [_py(SECOND)]}}]}
+            await store.db.execute("INSERT INTO runs (id, workflow_slug, status, started_at, workflow_snapshot)"
+                                   " VALUES ('r', 'gone', 'completed', 1, ?)", (json.dumps(snapshot),))
+            decided = await store.proposal_add("gone", "code", {"node_id": "n", "node_type": "condition"}, [app_text])
+            waiting = await store.proposal_add("gone", "code", {"node_id": "n", "node_type": "guard"}, ["storage", "x > 1"])
+            return decided, waiting
+        decided, waiting = c.portal.call(add)
+        _from_0_5_0(c, OLD_PY, app_text)
+    with TestClient(create_app(settings)) as c:
+        assert not _gate(c).is_approved(OLD_PY) and not _gate(c).is_approved(app_text)
+        row = c.portal.call(c.app.state.run_store.proposal_get, waiting)
+        assert row["code"] == ["# expression\nstorage", "x > 1"]
+        assert c.portal.call(c.app.state.run_store.proposal_get, decided)["code"] == ["# expression\n" + app_text]
+
+
+def test_h2_an_expression_the_owner_had_approved_still_runs(settings):
+    node = {"id": "n", "type": "condition", "config": {"expression": "{'a': 1}[value] == 1"}}
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        _put(c, _new(c), node)
+        _from_0_5_0(c, node["config"]["expression"])
+    with TestClient(create_app(settings)) as c:
+        assert _gate(c).unapproved(c.app.state.workflow_store.load("flow"), c.app.state.registry) == {}
+
+
+def test_m4_a_folder_of_another_workflow_is_a_new_one(client, allowed_remote, tmp_path):
+    """Approved for one workflow's Operator, it is not given to the next by a phone that is locked."""
+    _new(client)
+    app_node = {"id": "a", "type": "app_service", "config": {"program": "/usr/bin/true", "mounts": [str(tmp_path)]}}
+    assert client.put("/api/workflows/flow", json=_doc(client, app_node)).json()["issues"] == []
+    assert allowed_remote.put("/api/workflows/flow", json=_doc(client, {**app_node, "title": "Mine"})).status_code == 200
+    other = {"name": "Other", "slug": "other", "nodes": [GOAL, OPERATOR, app_node], "edges": []}
+    assert allowed_remote.post("/api/workflows/import", json=other).status_code == 403
+
+
+def test_l10_a_reminder_stored_by_an_older_version_comes_within_the_hour(settings):
+    with TestClient(create_app(settings)) as c:
+        store = c.app.state.run_store
+        id = c.portal.call(store.esc_add, "flow", None, "Look", 9e9, 9e9, 9e9)
+    with TestClient(create_app(settings)) as c:
+        row = c.portal.call(c.app.state.run_store.esc_get, id)
+        assert row["interval_s"] == row["cap_s"] == 3600 and row["next_send"] < 9e9

@@ -1,10 +1,15 @@
 """M2 of the 2027-01-01 security review: a folder given read-only, with no network, must not reach the owner's sockets."""
+import os
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app.engine.wiring import StorageWire, wire_mount
+from app.nodes.base import NodeError
+from app.nodes.builtin import app_service
 from app.sandbox import Mount
 from app.nolinks import StoragePath
 from app.sandbox.paths import refused_reason, socket_in
@@ -25,6 +30,43 @@ def test_m2_a_folder_with_a_socket_is_found(tmp_path, monkeypatch):
         assert socket_in(folder) is None
         s.bind("s")
         assert socket_in(folder) == "a/b/s"
+
+
+@pytest.fixture(params=["socket", "pipe"])
+def with_one(request, tmp_path, monkeypatch):
+    """A folder that holds a socket, or a named pipe."""
+    folder = tmp_path / "given"
+    (folder / "deep").mkdir(parents=True)
+    monkeypatch.chdir(folder / "deep")
+    if request.param == "pipe":
+        os.mkfifo("s")
+        yield folder
+        return
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind("s")
+        yield folder
+
+
+def test_m2_a_run_is_not_given_a_storage_with_a_socket(with_one, settings):
+    wire = StorageWire("s", "files", "folder", str(with_one), "read", 1)
+    with pytest.raises(NodeError, match="deep/s"):
+        wire_mount(wire, settings, "flow")
+    (with_one / "deep/s").unlink()
+    assert str(wire_mount(wire, settings, "flow").host.for_mount()) == str(with_one)
+
+
+@pytest.mark.parametrize("what", [".", "deep", "deep/s"])
+async def test_m2_an_app_is_not_given_a_folder_with_a_socket_nor_the_socket(with_one, settings, monkeypatch, what):
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr(app_service, "mount_problem", lambda *_: None)  # tmp_path itself may be refused
+    started = []
+    ctx = SimpleNamespace(services=SimpleNamespace(start=lambda *a, **k: started.append(a)),
+                          storage_mounts=lambda *_: [], approved=lambda texts: True)
+    config = app_service.AppConfig(program=sys.executable, mounts=[str((with_one / what).resolve())])
+    monkeypatch.setattr(app_service.AppService, "problems", lambda *_: [])
+    with pytest.raises(NodeError, match="socket or a pipe"):
+        await app_service.AppService().run(ctx, {}, config)
+    assert not started
 
 
 @pytest.mark.real_sandbox

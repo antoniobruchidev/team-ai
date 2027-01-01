@@ -6,7 +6,7 @@ belongs to one host and port. The media key stands in for the page key in the ad
 download, which can send no header (app/api/identity.py says on which routes).
 
 One cookie can have several page keys: the same browser signed in on two ports of this host (7440 and 7441) has one
-cookie for both. Only hashes are kept, in `<tokens_dir>/browser-sessions.json`. That file also says that the owner token
+cookie for both. Only hashes are kept, in `<tokens_dir>/browser-sign-ins.json`. That file also says that the owner token
 was made by a version whose cookie does not hold it: see TokenStore.replace_old_owner_token.
 """
 from __future__ import annotations
@@ -28,10 +28,10 @@ from app.store.private_file import write_private_json
 
 log = logging.getLogger(__name__)
 
-FILE = "browser-sessions.json"
+FILE = "browser-sign-ins.json"
 MAX_AGE_S = 30 * 24 * 3600
-MOST = 50
-MOST_KEYS = 10  # of one session: one for each port and sign-in
+MOST = 50  # of the local ones, and of the remote ones: the phone token alone must not sign out the computer
+MOST_KEYS = 50  # of one session: one for each port and sign-in
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,8 @@ class BrowserSessions:
         return st.st_ino, st.st_mtime_ns, st.st_size
 
     def _load(self) -> None:
-        """Again when another program changed it: `python -m app.tokens rotate-owner` with TeamAI running."""
+        """Again when another program changed it: `python -m app.tokens rotate-owner` with TeamAI running. What is open
+        for a session that is gone is closed then."""
         stamp = self._stamp()
         if stamp == self._read_at and self._read_at is not None:
             return
@@ -82,7 +83,9 @@ class BrowserSessions:
             pass
         except (OSError, ValueError):
             log.exception("%s cannot be read: every browser has to sign in again", self.path)
+        before = set(self._rows)
         self._rows = {r["id"]: r for r in rows if _usable(r)} if isinstance(rows, list) else {}
+        self._fire(before - set(self._rows))
 
     def _save(self) -> None:
         write_private_json(self.path, list(self._rows.values()))
@@ -104,7 +107,8 @@ class BrowserSessions:
             row = {**row, "made": self._clock(), "keys": [*row["keys"], pair][-MOST_KEYS:],
                    "device": public_id(device) if device else row["device"]}
             rows = {**self._rows, row["id"]: row}
-            kept = sorted((r for r in rows.values() if self._fresh(r)), key=lambda r: r["made"])[-MOST:]
+            fresh = sorted((r for r in rows.values() if self._fresh(r)), key=lambda r: r["made"])
+            kept = [r for v in ("local", "remote") for r in [r for r in fresh if r["via"] == v][-MOST:]]
             gone = set(rows) - {r["id"] for r in kept}
             self._rows = {r["id"]: r for r in kept}
             self._save()
@@ -129,6 +133,7 @@ class BrowserSessions:
         """The device this session is used from, so that it ends with it."""
         public = public_id(device)
         with self._lock:
+            self._load()
             row = self._rows.get(session)
             if row is not None and row["device"] != public:
                 self._rows[session] = {**row, "device": public}
@@ -138,7 +143,7 @@ class BrowserSessions:
         with self._lock:
             self._load()
             gone = [i for i, row in self._rows.items() if which(row)]
-            if not gone and self.path.exists():
+            if not gone:  # and no file is made: one says that the owner token is a new one
                 return
             for i in gone:
                 del self._rows[i]

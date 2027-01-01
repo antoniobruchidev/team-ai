@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Iterable, Iterator
 
-from app.engine.codetext import body_text
+from app.engine.codetext import body_text, expression_text, is_marked, unmarked
 from app.engine.graph import Node, Workflow
 from app.nodes.registry import Registry
 from app.nolinks import PathChanged, as_written, nothing_looked_up, one_lookup, real_path
@@ -93,6 +93,31 @@ class CodeGate:
                   if not self.is_approved(b)}
         await self.approve(bodies, "body")
 
+    async def forget_unmarked(self, saved: Iterable[Workflow], registry: Registry) -> None:
+        """Once, at the first start after 0.5.0, which wrote some texts without the line that says what they are
+        (codetext.py). There one approval could stand for code of two kinds, so it goes, wherever such a text is still
+        kept: a saved workflow, a run or a proposal. In the saved workflows the marked text takes its place, which can
+        do no more than what was approved. A proposal that waits is for the marked text from now on."""
+        pairs = {p for doc in saved for p in _unmarked_texts(doc.model_dump(mode="json"), registry)}
+        kept = {new for old, new in pairs if self.is_approved(old)}
+        async for doc in self._store.code_documents():
+            pairs.update(_unmarked_texts(doc, registry))
+        gone = {old for old, _ in pairs}
+        python = {old: new for old, new in pairs if not is_marked(new)}
+        for p in await self._store.code_proposals():
+            if p["node_type"] in ("condition", "loop", "guard"):
+                code = [t if is_marked(t) else expression_text(t) for t in p["code"]]
+            else:
+                code = [python.get(t, t) for t in p["code"]]
+            if code != p["code"]:
+                gone.update(set(p["code"]) - set(code))
+                await self._store.code_proposal_set(p["id"], code)
+        hashes = {code_hash(t) for t in (*gone, *_bodies(gone))} & self._approved
+        if hashes:
+            await self._store.code_unapprove(sorted(hashes))
+            self._approved.difference_update(hashes)
+        await self.approve(kept, "marked")
+
     def unapproved_paths(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
         """Unapproved texts by the id that runs them: an inner node's path id (`b1.calc`). A node with a folder that
         keeps changing waits too: what it would run with cannot be told."""
@@ -125,14 +150,18 @@ class CodeGate:
         await self.approve([t.text for t in approved], via)
 
     def new_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> list[str]:
-        """The folders of the owner's disk, as written, that an owner's save of this document would newly give, or give
-        with another access. Approves nothing."""
+        """The folders of the owner's disk, as written, that this document would give after an owner's save, and that
+        `stored`, the same workflow before it, did not give or gave with another access. One that another workflow has
+        counts as new: it is another Operator that would get it. Approves nothing."""
         with nothing_looked_up():
             old = _rows(stored, registry, whole=True) if stored else []
         had = {(f.written, f.access) for r in old for t in r.texts
                if t.wire is None and (self.is_approved(t.text) or self._owners(t.text)) for f in t.folders}
         owners, approved = self._introduced(wf, registry, stored, False)
-        return sorted({f.written for t in (*owners, *approved) if t.wire is None and not self.is_approved(t.text)
+        with nothing_looked_up():
+            given = [t for r in _rows(wf, registry, whole=True) for t in r.texts
+                     if self.is_approved(t.text) or self._owners(t.text)]
+        return sorted({f.written for t in (*owners, *approved, *given) if t.wire is None
                        for f in t.folders if (f.written, f.access) not in had})
 
     def _introduced(
@@ -219,6 +248,28 @@ class CodeGate:
 
 def _bodies(texts: Iterable[str]) -> set[str]:
     return {b for t in texts if (b := body_text(t)) is not None}
+
+
+def _unmarked_texts(part: Any, registry: Registry) -> Iterator[tuple[str, str]]:
+    """(as 0.5.0 wrote it, as it is written now) for every text that differs, of every node anywhere in this JSON: also
+    in a box, in a proposal or in the list of a library node's files."""
+    if isinstance(part, list):
+        for p in part:
+            yield from _unmarked_texts(p, registry)
+    if not isinstance(part, dict):
+        return
+    if isinstance(part.get("type"), str) and isinstance(part.get("config"), dict):
+        try:
+            node_type = registry.get(part["type"])
+            config = registry.parse_config(part["type"], part["config"])
+            new = node_type.code_texts(config)
+            with unmarked():
+                old = node_type.code_texts(config)
+            yield from ((o, n) for o, n in zip(old, new, strict=True) if o != n)
+        except Exception:  # noqa: BLE001 - not a node, or one that does not run
+            pass
+    for p in part.values():
+        yield from _unmarked_texts(p, registry)
 
 
 def canvas_id(wf: Workflow, path: str) -> str:

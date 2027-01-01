@@ -37,15 +37,21 @@ def open_mount(path: Path | str) -> int:
 
 
 def socket_in(folder: Folder, most: int = 20_000) -> str | None:
-    """A unix socket in this open folder, at any depth, as a path in it, or None. A run that is given the folder could
-    speak through it with the program behind it, also read-only and with no network. Looks at `most` files at most."""
+    """A unix socket or a named pipe in this open folder, at any depth, as a path in it, or None. A run that is given
+    the folder could speak through it with the program behind it, also read-only and with no network. Looks at `most`
+    files at most."""
     for path, st in itertools.islice(folder.walk(others=True), most):
-        if stat.S_ISSOCK(st.st_mode):
+        if speaks(st):
             return path
     return None
 
 
-SOCKET = "it holds a socket, {}, through which a run could reach the program behind it; use a folder without it"
+def speaks(st: os.stat_result) -> bool:
+    """Whether a program may be listening behind this file."""
+    return stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode)
+
+
+SOCKET = "it holds a socket or a pipe, {}, through which a run could reach the program behind it; use a folder without it"
 
 
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
