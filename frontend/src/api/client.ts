@@ -404,10 +404,12 @@ export const api = {
     request<RoutineStatus>('PUT', '/api/build/routine', { routine_id: routineId, token }),
   forgetRoutine: () => request<void>('DELETE', '/api/build/routine'),
   codespacesConfig: () => request<CodespacesConfig>('GET', '/api/codespaces/config'),
-  saveCodespacesConfig: (body: { claude_token?: string; github_token?: string }) =>
+  saveCodespacesConfig: (body: { github_token: string }) =>
     request<CodespacesConfig>('PUT', '/api/codespaces/config', body),
-  forgetCodespacesToken: (which: 'claude_token' | 'github_token') =>
+  forgetCodespacesToken: (which: 'github_token') =>
     request<void>('DELETE', `/api/codespaces/config/${which}`),
+  tokenNotice: () => request<{ due: boolean }>('GET', '/api/codespaces/token-notice'),
+  closeTokenNotice: () => request<void>('DELETE', '/api/codespaces/token-notice'),
   applyToRun: (runId: string) =>
     request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
   emit: (runId: string, port: string, value: unknown, iteration?: number) =>

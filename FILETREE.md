@@ -7,11 +7,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:1d32dde0-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:bc33f4fb-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:55f381bc-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:b0599f82-->
 
 ## .claude/
 
@@ -165,7 +165,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:3e5e417c-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:6d132b4b-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
-- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:195fa5b3-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:d55cb97d-->
 - `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:a3217fc3-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
@@ -190,7 +190,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `boxes.py` — Group and ungroup endpoints that edit a saved workflow's nodes into or out of a box. <!--hash:5e020539-->
 - `build.py` — Owner-only routes to read, set and forget the build routine's identifier and token. <!--hash:cb2354e1-->
 - `canvas_gestures.py` — Voice gesture command broker that hands start or stop commands to one desktop canvas tab. <!--hash:cceb71af-->
-- `codespaces.py` — Owner-only Codespaces config routes for the Claude token and optional GitHub token status. <!--hash:02511dde-->
+- `codespaces.py` — Owner-only Codespaces routes: the optional GitHub token, and the notice about the deleted Claude token. <!--hash:eaadcf77-->
 - `deployer.py` — Deployer API for servers and the owner's deploy, update, push, remove and stop actions. <!--hash:d37bfa11-->
 - `destinations.py` — Owner-only API that lists and manages named deploy destinations, checking their names and URLs. <!--hash:e7d8cb6a-->
 - `devices.py` — Settings Devices API to allow, deny, rename and forget network devices and mint pairing codes. <!--hash:2c8c2bd1-->
@@ -219,7 +219,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `telegram.py` — Owner-only routes to read, set and remove the Telegram bot token configuration. <!--hash:d693da85-->
 - `tests.py` — Routes that submit workflow tests, list tests waiting for the owner, and approve or reject them. <!--hash:cc098bd3-->
 - `thumbs.py` — Builds and caches small JPEG previews of stored files from images, video frames or drawn icons. <!--hash:e942a174-->
-- `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:8e4e5a79-->
+- `tickets.py` — Routes for plan tickets: create, review, approve, send, build and dismiss, through to Claude Code sessions. <!--hash:64172355-->
 - `transcript.py` — The phone side of a conversation socket: first page, live entries, older pages and step details, with an optional access check; the Operator route <!--hash:3fd1b514-->
 - `tv.py` — TV cast API: issue and revoke the short-lived TV tokens, the TV's own token renewal, the TV-token read routes, the Operator's TV camera and casting routes, and the `/ws/tv` live feed of one workflow. <!--hash:7e24bbb1-->
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
@@ -231,14 +231,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## backend/app/build/
 
 - `__init__.py` — Empty package marker for the build module; holds no code. <!--hash:e69de29b-->
-- `launch.py` — Decides how an approved plan ticket becomes a cloud Claude Code session, and names its design and plan paths. <!--hash:28cdecef-->
+- `launch.py` — Decides how an approved plan ticket becomes a cloud Claude Code session, and names its design and plan paths. <!--hash:840d9715-->
 - `routine.py` — Client that fires a claude.ai Routine over HTTP to start a cloud build session, with stored routine credentials. <!--hash:c805ef2e-->
 
 ## backend/app/codespaces/
 
 - `__init__.py` — Empty package marker for the codespaces module; holds no code. <!--hash:e69de29b-->
-- `claude_token.py` — Stores the Claude token a Codespace job runs under, write-only and readable only by the owner on disk. <!--hash:f6addad5-->
 - `lifecycle.py` — Decides which TeamAI Codespaces may stay alive and runs the periodic loop that deletes the rest. <!--hash:6e9eebcd-->
+- `old_token.py` — Deletes the Claude token that TeamAI 0.4.0 or older saved, and keeps the mark for the one-time notice. <!--hash:83195fb8-->
 - `preview.py` — Previews a plan ticket's pull request on a Codespace: tests its branch, then serves TeamAI there for review. <!--hash:889c08cc-->
 - `service.py` — Creates, runs commands in, keeps awake and deletes the GitHub Codespaces TeamAI uses. <!--hash:ca248df7-->
 
@@ -580,7 +580,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_box_agent_api.py` — Tests saving an agent on a box, including unknown profiles and operator restrictions. <!--hash:86094d5b-->
 - `test_boxes_api.py` — Tests grouping, ungrouping and reading box inner graphs through the boxes API. <!--hash:860a1d16-->
 - `test_budget_answer.py` — Tests the dashboard answer to a budget ping, the open ping on a run, and the stop route. <!--hash:2ae8a0eb-->
-- `test_build_api.py` — Tests building an approved plan ticket: branch creation, commits, approval preview and wake-ups. <!--hash:340aff9d-->
+- `test_build_api.py` — Tests building an approved plan ticket: branch creation, commits, approval preview and wake-ups. <!--hash:51a0a98c-->
 - `test_canvas_gestures.py` — Tests parsing voice gesture commands and routing them to one desktop canvas tab. <!--hash:af087512-->
 - `test_code_gate_api.py` — Tests that code is approved only by the owner's save, and that operator edits are not auto-approved. <!--hash:f389e36f-->
 - `test_deployer_servers.py` — Tests the Deployer servers API: adding, preparing, host-key pinning and connecting, with fake host binaries. <!--hash:4705212c-->
@@ -646,15 +646,16 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/cloud_build/
 
-- `test_codespace_route.py` — Tests the codespace route for cloud builds, using fake services and a fake Claude session. <!--hash:e02e1d54-->
+- `test_codespace_route.py` — Tests that a Codespace build started by TeamAI 0.4.0 or older is still followed and its Codespace deleted. <!--hash:66434caf-->
 - `test_launch.py` — Tests cloud build launch: the text sent when firing a build routine, using fake GitHub and routine clients. <!--hash:712ccc55-->
 - `test_routine.py` — Tests the cloud build routine client's configuration and request handling against a fake transport. <!--hash:5972b255-->
 
 ## backend/tests/codespaces/
 
 - `__init__.py` — Empty package marker for the codespaces test suite. <!--hash:e69de29b-->
-- `test_api.py` — Tests the codespaces settings API: owner-only storage of GitHub settings, validation and no echo of values. <!--hash:ea801c06-->
+- `test_api.py` — Tests the codespaces settings API: owner-only storage of GitHub settings, validation and no echo of values. <!--hash:d29e0470-->
 - `test_devcontainer.py` — Tests the devcontainer file's shape and that the Vite dev server allows the codespace host. <!--hash:c1308683-->
+- `test_old_token.py` — Tests that a Claude token saved by an older version is deleted at start and that its notice shows until closed. <!--hash:efe8f820-->
 - `test_preview.py` — Tests codespace preview behaviour using a fake service. <!--hash:ceda626f-->
 - `test_service.py` — Tests the codespace service's GitHub and SSH interactions with recording fakes and a controlled clock. <!--hash:400a7589-->
 - `test_wiring.py` — Tests how the codespace service is wired to tickets and its reaper that cleans up idle codespaces. <!--hash:1d610291-->
@@ -995,7 +996,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## docs/guide/
 
 - `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:231b1a07-->
-- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, the Preview and build routes, costs, setup and cleanup. <!--hash:082aae4b-->
+- `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:ea4522a9-->
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
@@ -1013,16 +1014,16 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
 - `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:7c2d92c1-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
-- `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:02a70bf3-->
+- `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:9fa61387-->
 - `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:8bca83c6-->
-- `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:a54a1a73-->
+- `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:fe88e567-->
 - `telegram.md` — Setup and use guide for the owner's Telegram bot, covering pairing, operator messages and escalation pages. <!--hash:879f3eba-->
-- `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:565e2ca4-->
+- `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:d2c882da-->
 - `webhooks.md` — Guide to making webhooks that start workflow runs, including the signed POST format and response rules. <!--hash:3e9c0046-->
 
 ## docs/superpowers/
 
-- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:dcd021d9-->
+- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:e90941e3-->
 
 ## docs/superpowers/plans/
 
@@ -1073,6 +1074,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-19-phone-transcript.md` — Implementation plan for the phone conversation view: entries and store, readers for Claude Code, OpenCode and Codex, the feeds, and the phone panes. <!--hash:0daf0532-->
 - `2026-12-22-curl-installer-vm-results.md` — Results of trying the curl installer on clean virtual machines: what was run, found and left open. <!--hash:b1db1593-->
 - `2026-12-22-curl-installer.md` — Implementation plan for the one-command installer: first stage, walkthrough, upgrade, uninstall, release files and clean-machine tests. <!--hash:ee052f90-->
+- `2026-12-31-remove-codespace-build.md` — Implementation plan for removing the Codespace build route and the saved Claude token, with a one-time notice. <!--hash:80a52e70-->
 
 ## docs/superpowers/specs/
 
@@ -1082,7 +1084,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-10-28-harness-canvas-display-and-tickets-design.md` — Design spec for the built-in Display node and the operator ticket system for harness changes. <!--hash:87ffa966-->
 - `2026-10-28-harness-canvas-phone-voice-design.md` — Design spec for talking to a workflow's Operator from the phone by voice with spoken replies. <!--hash:e16fd89d-->
 - `2026-10-28-harness-canvas-ticket-review-design.md` — Design spec for owner review of operator tickets and sending them to Claude sessions through GitHub. <!--hash:1e618074-->
-- `2026-10-29-codespace-node-design.md` — Design spec for a node and build route that run work in GitHub Codespaces, including branch previews. <!--hash:3920a4af-->
+- `2026-10-29-codespace-node-design.md` — Design spec for a node and build route that run work in GitHub Codespaces, including branch previews. <!--hash:eb9aa308-->
 - `2026-10-29-operator-cloud-build-design.md` — Design spec for the Operator writing a feature design and plan with the owner, then a cloud session building it. <!--hash:a1b58a1c-->
 - `2026-10-30-operator-repos-design.md` — Design spec for a local folder of git repos the Operator creates and the owner clones through a sudo rule. <!--hash:7b115964-->
 - `2026-10-30-workflow-rename-design.md` — Design spec for renaming a workflow in place while moving every record keyed on its old slug. <!--hash:10fce2fe-->
@@ -1110,6 +1112,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-16-phone-answers-design.md` — Design spec for answering waiting Human input, Picker and Display nodes on a full-screen phone card, with a waiting mark in the workflow list and per-workflow Expo push notifications. <!--hash:cf9c8e33-->
 - `2026-12-19-phone-transcript-design.md` — Design spec for showing an Operator's or Super's conversation as wrapped text on the phone, with tool calls in a row on one line and the live terminal a tap away. <!--hash:881136cb-->
 - `2026-12-22-curl-installer-design.md` — Design spec for a one-command installer that sets up TeamAI, the Operator's subscription, Tailscale, voice, the terminal password and phone pairing. <!--hash:4e1284a6-->
+- `2026-12-31-claude-cloud-session-node-design.md` — Draft design, on hold until Anthropic answers, for a project list and a node that starts a claude.ai/code session. <!--hash:56f2a636-->
+- `2026-12-31-remove-codespace-build-design.md` — Design spec for removing the Codespace build route and the saved Claude token. <!--hash:97691f53-->
 
 ## docs/superpowers/spikes/
 
@@ -1141,14 +1145,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/
 
-- `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:10df7908-->
+- `App.tsx` — Root React component that wires the canvas, panels, dialogs and phone view together. <!--hash:fa13a01e-->
 - `main.tsx` — Frontend entry point that mounts the React application into the page root <!--hash:ea13b2d3-->
-- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:4754e2a8-->
-- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:bc2b9c5a-->
+- `theme.css` — Global stylesheet defining the color theme variables and base body styles for the frontend. <!--hash:e377951e-->
+- `types.ts` — Shared TypeScript types mirroring the backend API shapes for nodes, ports, runs and workflows. <!--hash:ebe9c282-->
 
 ## frontend/src/api/
 
-- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:7925dff0-->
+- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:d03e76eb-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
 - `mediaResolver.test.ts` — Tests the client's TV hooks: the media resolver, read-only mode refusing every owner-API call unsent, and the TV data override. <!--hash:bedb5759-->
 - `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:da9d8d50-->
@@ -1162,7 +1166,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CanvasGestures.tsx` — Connects the webcam gesture controller to the active canvas, polling commands and applying gesture actions. <!--hash:ca8481ab-->
 - `CanvasMenu.tsx` — Right-click and long-press menu of workflow commands such as rename, export, delete and grouping. <!--hash:42cb0c51-->
 - `CodeEditor.tsx` — Monaco-based code editor component used for editing node code with insert and read-only support. <!--hash:e466e847-->
-- `CodespacesDialog.tsx` — Settings panel for the write-only tokens that Codespace jobs run under. <!--hash:21c940fd-->
+- `CodespacesDialog.tsx` — Settings panel for the optional, write-only GitHub token for Codespaces. <!--hash:33f7cbaa-->
 - `DeployApproval.tsx` — Approval view for deploy, update, settings push and remove proposals, with their one-line titles. <!--hash:d776aa2a-->
 - `DeviceWaiting.tsx` — Waiting screen shown in place of the app until the owner allows or denies this device. <!--hash:66097bcb-->
 - `DisplayWindow.tsx` — Floating windows that render Display node values as markdown, HTML, images or clips. <!--hash:88a0ac07-->
@@ -1193,8 +1197,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TelegramDialog.tsx` — Settings panel for connecting the Telegram bot, showing its status and saving its token <!--hash:2cc50d55-->
 - `TerminalPane.tsx` — Floating terminal pane that attaches to the Operator's session and shows its scrollback <!--hash:ae5e6918-->
 - `TestResults.tsx` — Displays the checks, reached nodes and written values of a node test record with folded long values <!--hash:90225b17-->
-- `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:f2d37b2f-->
+- `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:e708b01b-->
 - `Toasts.tsx` — Stack of transient status messages shown in a corner until dismissed by a click <!--hash:c05060bd-->
+- `TokenNotice.tsx` — One-time notice above the canvas that a Claude token saved by an older version was deleted, closed with OK. <!--hash:b97c7971-->
 - `TopBar.tsx` — Top bar of the canvas with the workflow picker, run timer, file, ticket, Operator and settings controls <!--hash:acb31bd1-->
 - `WorkflowPicker.tsx` — Top-bar menu that lists all workflows with live ones first and opens, renames or deletes them <!--hash:6262dfc8-->
 - `WriteApprovalDialog.tsx` — Dialog where the owner approves or denies a node's pending write, showing its config and reason field <!--hash:b38466b5-->
@@ -1325,11 +1330,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CanvasGestures.test.tsx` — Tests the camera hand-gesture controller: tracker loading, prompts, pinch detection and fake camera streams. <!--hash:6521f71a-->
 - `CanvasMenu.test.tsx` — Tests the canvas workflow menu actions: new, open, export, rename, delete, duplicate and group. <!--hash:db9dc7db-->
 - `Choices.test.tsx` — Tests the phone menu choices and the voice recording controls with a fake recorder. <!--hash:f43131e4-->
-- `CodespacesDialog.test.tsx` — Tests the Codespaces settings panel: token status, password fields and clearing on save. <!--hash:838da622-->
+- `CodespacesDialog.test.tsx` — Tests the Codespaces settings panel: token status, password fields and clearing on save. <!--hash:fdb0f834-->
 - `CostTab.test.tsx` — Tests the run panel cost tab: per-service spend, step costs and spend warnings. <!--hash:8e75995e-->
 - `DeployDialog.test.tsx` — Tests the deploy dialog: package preview, key entry and the deploy request it sends. <!--hash:2968d299-->
 - `DeployedTab.test.tsx` — Tests the deployed workflows settings tab and its deployer and deploy API calls, all mocked. <!--hash:a3e45795-->
-- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:fc150257-->
+- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:1bd2fdce-->
 - `DisplayButton.test.tsx` — Tests the phone Display button: hidden without a Display node, direct open or a picker for several. <!--hash:6ccf4e2b-->
 - `DisplayWindow.test.tsx` — Tests Display windows that show a Display node's last markdown output and update as runs finish. <!--hash:698715df-->
 - `Files.test.tsx` — Tests the handed-files list in the top bar and the files the Operator hands over. <!--hash:bb679354-->
@@ -1375,7 +1380,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TelegramDialog.test.tsx` — Tests the Telegram settings panel: configuration status, pairing and forgetting the bot. <!--hash:93ef624f-->
 - `TerminalPane.test.tsx` — Tests the terminal pane that shows the Operator's terminal, its resizing and the no-user note. <!--hash:67f2817a-->
 - `TestResults.test.tsx` — Tests the library test results view: expected versus actual outputs and reached hosts. <!--hash:4efd4271-->
-- `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9d8f0761-->
+- `Tickets.test.tsx` — Tests the tickets window: ticket rows, status filters, sending and approving tickets. <!--hash:9872aa49-->
+- `TokenNotice.test.tsx` — Tests the one-time notice about the deleted Claude token: when it shows, and that OK closes it. <!--hash:d91723bc-->
 - `ToolEdges.test.tsx` — Tests the timeline tab and how tool-connection edges are validated on the canvas. <!--hash:448e441d-->
 - `TopBar.test.tsx` — Tests the top bar buttons and the windows they open, with settings and related dialogs stubbed. <!--hash:37ddd456-->
 - `WebhooksTab.test.tsx` — Tests the webhooks settings tab: webhook entries, rotation, destinations and opening runs. <!--hash:41014808-->

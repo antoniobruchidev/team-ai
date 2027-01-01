@@ -47,7 +47,7 @@ class ApproveBody(BaseModel):
 
 class BuildBody(BaseModel):
     auth: Literal["subscription", "api"]
-    via: Literal["auto", "actions", "codespace"] = "auto"
+    via: Literal["auto", "actions"] = "auto"
 
 
 class DismissBody(BaseModel):
@@ -276,8 +276,7 @@ async def build_ticket(id: int, body: BuildBody, request: Request, _: Principal 
         if await github.branch_sha(ticket["branch"]) != ticket["plan_commit"]:
             await tickets.abort_launch(id, previous)
             raise HTTPException(409, "the branch moved since the plan was approved")
-        route, url = await launch(ticket, github, request.app.state.routine, body.auth, via=body.via,
-                                  codespaces=request.app.state.codespaces, claude=request.app.state.claude_token)
+        route, url = await launch(ticket, github, request.app.state.routine, body.auth, via=body.via)
     except HTTPException:
         raise
     except LaunchUnknown as exc:

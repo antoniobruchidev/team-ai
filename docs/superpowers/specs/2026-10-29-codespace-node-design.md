@@ -2,6 +2,12 @@
 
 Status: draft for the owner's review, 2026-10-29.
 
+> **Partly replaced on 2026-12-31.** The owner decided against the Codespace build route
+> and the saved Claude token; see
+> [the removal design](2026-12-31-remove-codespace-build-design.md). The node and
+> `Preview` stay. The text below is history: where it calls the token "owner's decision",
+> under a heading that says "my calls", the owner has now decided against it.
+
 ## Intent
 
 Today every TeamAI node runs on the owner's machine. Two things are missing:

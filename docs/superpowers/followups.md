@@ -80,9 +80,8 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Codespaces
 
-Residuals from the Codespace node, Preview and the build route (see `docs/guide/codespaces.md`).
+Residuals from the Codespace node and Preview (see `docs/guide/codespaces.md`).
 
-- **The build tool fence allows `gh pr create`**, copied from the Actions workflow, while the Routine prompt tells the agent to open the pull request with `gh api`. A Codespace build may need the prompt adjusted.
 - **A Codespace's own token can push to any branch but `main`.** Previews strip it from their processes; that is not a boundary. The `main` ruleset is.
 - **A missing or corrupt `codespaces.json` loads as empty**, which could make TeamAI forget live Codespaces. The 30-minute idle timeout with retention 0 still deletes them.
 - **The node's same-job pre-check races** when two starts of one job run at once.

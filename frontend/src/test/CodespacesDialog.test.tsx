@@ -13,57 +13,47 @@ import { api } from '../api/client'
 import { CodespacesPanel } from '../components/CodespacesDialog'
 
 beforeEach(() => {
-  vi.mocked(api.codespacesConfig).mockReset().mockResolvedValue({ claude_token: false, separate_github_token: false })
+  vi.mocked(api.codespacesConfig).mockReset().mockResolvedValue({ separate_github_token: false })
   vi.mocked(api.saveCodespacesConfig).mockReset()
   vi.mocked(api.forgetCodespacesToken).mockReset().mockResolvedValue(undefined)
 })
 afterEach(cleanup)
 
+const HELP = 'For the Codespace node and Preview. Leave it empty to use the token from the GitHub tab.'
+
 describe('CodespacesDialog', () => {
-  it('shows the help line and whether the Claude token is set', async () => {
+  it('asks only for the GitHub token and says what it is for', async () => {
     render(<CodespacesPanel onClose={() => {}} />)
-    expect(await screen.findByText(/Claude token: not set/)).toBeTruthy()
-    expect(screen.getByText('Make the Claude token with claude setup-token, just for this route, so you can revoke it alone.')).toBeTruthy()
+    expect(await screen.findByText(/Codespaces token: not set/)).toBeTruthy()
+    expect(screen.getByText(HELP)).toBeTruthy()
+    expect(screen.queryByText(/Claude/)).toBeNull()
+    expect(screen.queryByLabelText('Claude token')).toBeNull()
   })
 
   it('shows set when configured', async () => {
-    vi.mocked(api.codespacesConfig).mockResolvedValue({ claude_token: true, separate_github_token: false })
+    vi.mocked(api.codespacesConfig).mockResolvedValue({ separate_github_token: true })
     render(<CodespacesPanel onClose={() => {}} />)
-    expect(await screen.findByText(/Claude token: set/)).toBeTruthy()
+    expect(await screen.findByText(/Codespaces token: set/)).toBeTruthy()
   })
 
-  it('uses password fields and clears them before the save resolves', async () => {
-    let resolve!: (v: { claude_token: boolean; separate_github_token: boolean }) => void
+  it('uses a password field and clears it before the save resolves', async () => {
+    let resolve!: (v: { separate_github_token: boolean }) => void
     vi.mocked(api.saveCodespacesConfig).mockReturnValue(new Promise((r) => (resolve = r)))
     render(<CodespacesPanel onClose={() => {}} />)
-    const claude = (await screen.findByLabelText('Claude token')) as HTMLInputElement
-    const gh = screen.getByLabelText('Codespaces token (optional)') as HTMLInputElement
-    expect(claude.type).toBe('password')
+    const gh = (await screen.findByLabelText('Codespaces token (optional)')) as HTMLInputElement
     expect(gh.type).toBe('password')
-    fireEvent.change(claude, { target: { value: 'sk-secret' } })
     fireEvent.change(gh, { target: { value: 'ghp-secret' } })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     })
-    expect(api.saveCodespacesConfig).toHaveBeenCalledWith({ claude_token: 'sk-secret', github_token: 'ghp-secret' })
-    expect(claude.value).toBe('')
+    expect(api.saveCodespacesConfig).toHaveBeenCalledWith({ github_token: 'ghp-secret' })
     expect(gh.value).toBe('')
-    await act(async () => resolve({ claude_token: true, separate_github_token: true }))
-    expect(screen.getByText(/Claude token: set/)).toBeTruthy()
-    expect(screen.queryByDisplayValue('sk-secret')).toBeNull()
+    await act(async () => resolve({ separate_github_token: true }))
+    expect(screen.getByText(/Codespaces token: set/)).toBeTruthy()
+    expect(screen.queryByDisplayValue('ghp-secret')).toBeNull()
   })
 
-  it('sends only the field that was filled', async () => {
-    vi.mocked(api.saveCodespacesConfig).mockResolvedValue({ claude_token: true, separate_github_token: false })
-    render(<CodespacesPanel onClose={() => {}} />)
-    fireEvent.change(await screen.findByLabelText('Claude token'), { target: { value: 'sk-1' } })
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    })
-    expect(api.saveCodespacesConfig).toHaveBeenCalledWith({ claude_token: 'sk-1' })
-  })
-
-  it('disables Save while both fields are empty', async () => {
+  it('disables Save while the field is empty', async () => {
     render(<CodespacesPanel onClose={() => {}} />)
     const save = (await screen.findByRole('button', { name: 'Save' })) as HTMLButtonElement
     expect(save.disabled).toBe(true)
@@ -72,18 +62,14 @@ describe('CodespacesDialog', () => {
   })
 
   it('Forget calls the right route', async () => {
-    vi.mocked(api.codespacesConfig).mockResolvedValue({ claude_token: true, separate_github_token: true })
+    vi.mocked(api.codespacesConfig).mockResolvedValue({ separate_github_token: true })
     render(<CodespacesPanel onClose={() => {}} />)
-    const forgetClaude = await screen.findByRole('button', { name: 'Forget Claude token' })
-    vi.mocked(api.codespacesConfig).mockResolvedValue({ claude_token: false, separate_github_token: true })
+    const forget = await screen.findByRole('button', { name: 'Forget Codespaces token' })
+    vi.mocked(api.codespacesConfig).mockResolvedValue({ separate_github_token: false })
     await act(async () => {
-      fireEvent.click(forgetClaude)
-    })
-    expect(api.forgetCodespacesToken).toHaveBeenCalledWith('claude_token')
-    expect(screen.getByText(/Claude token: not set/)).toBeTruthy()
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Forget Codespaces token' }))
+      fireEvent.click(forget)
     })
     expect(api.forgetCodespacesToken).toHaveBeenCalledWith('github_token')
+    expect(screen.getByText(/Codespaces token: not set/)).toBeTruthy()
   })
 })

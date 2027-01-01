@@ -547,16 +547,15 @@ describe('Tickets', () => {
       })
     })
 
-    it('offers Run on Automatic or Codespace in the build dialog and posts codespace', async () => {
+    it('has no Run on choice and posts auto', async () => {
       await openTicket(plan('approved', { stage: 'plan' }))
       await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
       const dlg = await screen.findByRole('dialog', { name: 'Start build' })
-      expect(within(dlg).getByRole('radio', { name: 'Automatic' })).toBeChecked()
-      await userEvent.click(within(dlg).getByRole('radio', { name: 'Codespace' }))
-      expect(within(dlg).getByText('Route: Codespace (draws on your subscription allowance and GitHub Codespaces hours)')).toBeInTheDocument()
+      expect(within(dlg).queryByText('Run on')).toBeNull()
+      expect(within(dlg).queryByRole('radio', { name: 'Codespace' })).toBeNull()
       vi.mocked(api.buildTicket).mockResolvedValue(plan('launching', { stage: 'plan' }))
       await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
-      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'codespace')
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'auto')
     })
 
     it('shows the session and pull request links while building', async () => {
