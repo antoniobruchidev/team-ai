@@ -1188,7 +1188,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `Library.tsx` — Node palette that lists library and built-in nodes grouped by family for dragging onto the canvas. <!--hash:edd70016-->
 - `LibraryView.tsx` — Library window listing node versions, showing each version's code or its diff against the version a proposal replaced <!--hash:272dc2d5-->
 - `LimitBanner.tsx` — Non-dismissable canvas banner warning that a workflow has paid nodes but no budget or spending ceiling <!--hash:89568456-->
-- `LoginNeeded.tsx` — Placeholder page shown when the owner is not signed in, pointing to the login script <!--hash:0f0057bd-->
+- `LoginNeeded.tsx` — Placeholder page shown when the owner is not signed in, pointing to the login script <!--hash:6de944c8-->
 - `Markdown.tsx` — Component that renders a text string as sanitized markdown HTML <!--hash:7a8a29ca-->
 - `ModelDetails.tsx` — Panel under the model field showing a model's prices, provider key state and editable price inputs <!--hash:d33fd59e-->
 - `NetworkLines.tsx` — Builds and renders the network-access lines shown in approval surfaces for nodes that ask for the network <!--hash:d8f4a2d2-->
@@ -1273,7 +1273,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DeployKeys.tsx` — Shared key input fields and helpers for deploy dialogs, including problem messages and sizes <!--hash:f2f016f0-->
 - `DeployedPackages.tsx` — Rows for deployed packages showing their state, health, running operation and actions <!--hash:2871ae0f-->
 - `DeployedTab.tsx` — Settings tab listing deploy servers and their deployed packages, with add and forget actions <!--hash:91800bc5-->
-- `DevicesTab.tsx` — Settings tab for approving, naming or denying devices that ask to use TeamAI <!--hash:218adc6b-->
+- `DevicesTab.tsx` — Settings tab for approving, naming or denying devices that ask to use TeamAI <!--hash:91155654-->
 - `LocalServicesSection.tsx` — Settings section for local services, parsing and formatting their name=value settings text <!--hash:0a70a23a-->
 - `ModelsTab.tsx` — Settings tab for model providers and models, with their keys, prices and editing controls <!--hash:4af5e824-->
 - `PackagesTab.tsx` — Settings tab for package builds and their instances, with build and remove actions <!--hash:b62ce2e9-->
@@ -1343,7 +1343,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CostTab.test.tsx` — Tests the run panel cost tab: per-service spend, step costs and spend warnings. <!--hash:8e75995e-->
 - `DeployDialog.test.tsx` — Tests the deploy dialog: package preview, key entry and the deploy request it sends. <!--hash:2968d299-->
 - `DeployedTab.test.tsx` — Tests the deployed workflows settings tab and its deployer and deploy API calls, all mocked. <!--hash:a3e45795-->
-- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:eb016676-->
+- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:9f44184f-->
 - `DisplayButton.test.tsx` — Tests the phone Display button: hidden without a Display node, direct open or a picker for several. <!--hash:6ccf4e2b-->
 - `DisplayWindow.test.tsx` — Tests Display windows that show a Display node's last markdown output and update as runs finish. <!--hash:698715df-->
 - `Files.test.tsx` — Tests the handed-files list in the top bar and the files the Operator hands over. <!--hash:bb679354-->
@@ -1360,7 +1360,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `LibraryView.test.tsx` — Tests the library view: version rows, secrets status, package lists and code display. <!--hash:346f3fba-->
 - `LimitBanner.test.tsx` — Tests the banner warning that a paid workflow has no spending limit set. <!--hash:1f398756-->
 - `LocalServicesSection.test.tsx` — Tests the local services settings section: adding, editing and deleting local services and keys. <!--hash:fc1a5501-->
-- `LoginNeeded.test.tsx` — Tests the sign-in prompt panel shown when the owner is not signed in. <!--hash:852a18f3-->
+- `LoginNeeded.test.tsx` — Tests the sign-in prompt panel shown when the owner is not signed in. <!--hash:252abc8a-->
 - `Markdown.test.tsx` — Tests markdown rendering: raw HTML and scripts are dropped and only safe links are kept. <!--hash:a5e8228c-->
 - `ModelDetails.test.tsx` — Tests the model details panel: price fields, settings-window link and saving a model. <!--hash:3dfe9919-->
 - `ModelsTab.test.tsx` — Tests the models settings tab: providers, models, keys, moves and reload actions. <!--hash:0bacdf0f-->

@@ -67,6 +67,13 @@ function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>, done?: 
   )
 }
 
+/** What a press says is at the top of the tab, and the button may be far below it: without this nothing seems to happen. */
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' })
+const askHere = (el: HTMLElement | null) => {
+  intoView(el)
+  el?.querySelector('input')?.focus({ preventScroll: true })
+}
+
 /** Settings → Devices: who may reach TeamAI over the network. */
 export function DevicesTab() {
   const [devices, setDevices] = useState<Device[] | null>(null)
@@ -136,15 +143,18 @@ export function DevicesTab() {
 
   return (
     <div className="settings-devices">
-      {err && <div className="settings-err" role="alert">{err}</div>}
+      {err && <div ref={intoView} className="settings-err" role="alert">{err}</div>}
       {notice && <div className="settings-hint" role="status">{notice}</div>}
       {retry && (
-        <ShellUnlock
-          onUnlocked={() => {
-            setRetry(null)
-            retry()
-          }}
-        />
+        <div ref={askHere}>
+          <div className="settings-hint">From another device this needs the shell password.</div>
+          <ShellUnlock
+            onUnlocked={() => {
+              setRetry(null)
+              retry()
+            }}
+          />
+        </div>
       )}
       <ConnectPhone />
       {devices && devices.length === 0 && <div className="settings-none">No devices yet.</div>}

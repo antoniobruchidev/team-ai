@@ -121,6 +121,27 @@ describe('DevicesTab', () => {
     expect(sent()).toHaveLength(1)
   })
 
+  it('Sign out all browsers from a locked device brings the password field into view, then signs out', async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    const shown: Element[] = []
+    Element.prototype.scrollIntoView = function () { shown.push(this) }
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })
+      if (url !== '/api/devices/sign-out-browsers') return json([])
+      const unlocked = (init?.headers as Record<string, string> | undefined)?.['X-Shell-Unlock'] === 'tok-1'
+      return unlocked ? new Response(null, { status: 204 }) : json({ detail: { error: 'shell_locked' } }, 403)
+    })
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out all browsers' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    const field = await screen.findByLabelText('Shell password')
+    expect(document.activeElement).toBe(field)
+    expect(shown.some((el) => el.contains(field))).toBe(true)
+    await userEvent.type(field, 'correct horse')
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  })
+
   it('Allow refused with shell_locked asks for the shell password, then retries with the unlock', async () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })
