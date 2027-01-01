@@ -108,8 +108,9 @@ class CodeGate:
         known = {t.text for wf in saved for r in _rows(wf, registry, whole=True) for t in r.texts}
         python = {old: new for old, new in pairs if not is_marked(new)}
         for p in await self._store.code_proposals():
-            # Before 2026-12-04 no type was kept: a text that no saved node has is taken for an expression.
-            if p["node_type"] in ("condition", "loop", "guard") or p["node_type"] is None and not known.issuperset(p["code"]):
+            if p["node_type"] is None:  # before 2026-12-04: an app's text that no saved node has may be an expression
+                code = [expression_text(t) if t.startswith("{") and t not in known else python.get(t, t) for t in p["code"]]
+            elif p["node_type"] in ("condition", "loop", "guard"):
                 code = [t if is_marked(t) else expression_text(t) for t in p["code"]]
             else:
                 code = [python.get(t, t) for t in p["code"]]
@@ -153,15 +154,19 @@ class CodeGate:
         await self.approve([_OWNERS + w.text for w in owners], "owner-link")
         await self.approve([t.text for t in approved], via)
 
-    def new_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> list[str]:
+    async def new_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> list[str]:
         """The folders of the owner's disk, as written, that this document would give after an owner's save, and that
-        `stored`, the same workflow before it, did not give or gave with another access. One that another workflow has
-        counts as new: it is another Operator that would get it. Approves nothing."""
-        had = {(f.written, f.access) for f in self.given_folders(stored, registry, as_written=True)} if stored else set()
+        the same workflow before it did not have or had with less access. One that another workflow has counts as new:
+        it is another Operator that would get it. Approves nothing."""
         given = [*self.given_folders(wf, registry, wires=False, as_written=True)]
         owners, approved = self._introduced(wf, registry, stored, False)
-        given += [f for t in (*owners, *approved) if t.wire is None for f in t.folders]
-        return sorted({f.written for f in given if (f.written, f.access) not in had})
+        had = self.given_folders(stored, registry, as_written=True) if stored else set()
+        new = {f.written for f in given if not _has(f, had)}
+        # Code that only this save approves: the folder must be one the owner gave, not a copy of another workflow's
+        # approved node that the Operator put in this one.
+        theirs = {_Folder(*f) for f in await self._store.folders_get(wf.slug)} if stored else set()
+        return sorted(new | {f.written for t in (*owners, *approved) if t.wire is None
+                             for f in t.folders if not _has(f, theirs)})
 
     def given_folders(self, wf: Workflow, registry: Registry, *, wires: bool = True, as_written: bool = False) -> set[_Folder]:
         """The folders that the approved texts of this document give now. `wires`: also through a wire only.
@@ -180,19 +185,26 @@ class CodeGate:
                     found.update(t.folders)
         return found
 
-    async def remember_folders(self, wf: Workflow, registry: Registry) -> None:
-        """After a save or an approval by the owner: the folders this workflow was given. One whose code an Operator
-        changed waits, but is no new folder, as long as the workflow still names it."""
-        given = {(f.written, f.real, f.access) for f in self.given_folders(wf, registry)}
-        with nothing_looked_up():
-            named = {f.written for r in _rows(wf, registry, whole=True) for t in r.texts for f in t.folders}
+    async def remember_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> None:
+        """After the owner's save: the folders the owner gave this workflow. Approvals are by text, so a node that an
+        Operator copied from another workflow is approved too: a folder that `stored` already named and the owner had
+        not given is not taken for the owner's. One whose code an Operator changed waits, but is no new folder, as long
+        as the workflow still names it."""
         before = await self._store.folders_get(wf.slug)
+        theirs, was = {f[0] for f in before}, _named(stored, registry) if stored else set()
+        given = {f.key for f in self.given_folders(wf, registry) if f.written in theirs or f.written not in was}
+        named = _named(wf, registry)
         if (now := given | {f for f in before if f[0] in named}) != before:
             await self._store.folders_set(wf.slug, now)
 
-    async def had_folders(self, wf: Workflow, registry: Registry) -> set[tuple[str, str, str]]:
-        return await self._store.folders_get(wf.slug) | {
-            (f.written, f.real, f.access) for f in self.given_folders(wf, registry)}
+    async def add_folders(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> None:
+        """Those of a proposal that the owner approved."""
+        await self._store.folders_set(slug, await self._store.folders_get(slug) | {tuple(f) for f in folders})
+
+    async def not_had(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> list[str]:
+        """Where those of these folders really are that the owner did not give this workflow, or gave with less access."""
+        had = await self._store.folders_get(slug)
+        return sorted({f[1] for f in map(tuple, folders) if f not in had and (*f[:2], "read-write") not in had})
 
     def _introduced(
         self, wf: Workflow, registry: Registry, stored: Workflow | None, seen_too: bool
@@ -318,6 +330,10 @@ class _Folder:
     real: str
     access: str
 
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.written, self.real, self.access
+
 
 @dataclass(frozen=True)
 class _Wire:
@@ -346,6 +362,17 @@ class _Row:
     node: str
     texts: tuple[_Text, ...] = ()
     changing: str = ""  # why its folders could not be looked up; it has no texts then
+
+
+def _has(f: _Folder, had: set[_Folder]) -> bool:
+    """Whether this folder, as it is written, is among those with at least this access."""
+    return any(h.written == f.written and h.access in (f.access, "read-write") for h in had)
+
+
+def _named(wf: Workflow, registry: Registry) -> set[str]:
+    """Every folder that this document names, as written, approved or not."""
+    with nothing_looked_up():
+        return {f.written for r in _rows(wf, registry, whole=True) for t in r.texts for f in t.folders}
 
 
 def _chosen(f: _Folder, stored: dict[str, dict[str, bool]]) -> bool:

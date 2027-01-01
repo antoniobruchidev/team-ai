@@ -166,7 +166,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:e22caffd-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:991c399a-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
-- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:bb1e8885-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:22dc4cd1-->
 - `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:a3217fc3-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
@@ -226,7 +226,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `voice.py` — Routes that transcribe a clip (POST /api/voice/transcribe), send voice or reviewed text (operator/text) to a running Operator, and send key presses. <!--hash:2dae7a47-->
 - `waits.py` — Route that lists the nodes of a workflow's live runs waiting for the owner, for the phone. <!--hash:04cfa5af-->
 - `webhooks.py` — Owner routes that create, enable and list webhooks, each bound to a workflow and given a secret. <!--hash:d6f61bbc-->
-- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:673cc226-->
+- `workflows.py` — Routes that create, rename, validate and read workflows, including checks on storage held by containers. <!--hash:212f4f8f-->
 - `ws.py` — WebSocket that streams a run's events to a client, answers pings, and limits operators to their own runs. <!--hash:928f9966-->
 
 ## backend/app/build/
@@ -266,7 +266,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the engine module; holds no code. <!--hash:e69de29b-->
 - `boxes.py` — Unpacks group and master boxes into inner nodes before a run, skipping steps whose required inputs are unwired. <!--hash:cc7849f3-->
-- `codegate.py` — Gates Operator-written code so it runs only once its exact text is approved by hash. <!--hash:0839ae90-->
+- `codegate.py` — Gates Operator-written code so it runs only once its exact text is approved by hash. <!--hash:a7723b9b-->
 - `codetext.py` — The text of a node's code that is approved and hashed, marked when two kinds of code could read the same. <!--hash:8b988fa1-->
 - `events.py` — Defines the run event types and the RunEvent record that is stored and streamed for each run. <!--hash:c2324db6-->
 - `graph.py` — Workflow graph models for nodes, edges, positions and box agents, with validation and slug helpers. <!--hash:78a245cd-->
@@ -314,7 +314,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `inside_changes.py` — Lists the changes a master proposal makes inside a box, one line each, so the owner sees every change. <!--hash:e80cfe49-->
 - `node.py` — Builds library node types from approved versions, running them in the sandbox with their secrets and services. <!--hash:24197abc-->
 - `node_tests.py` — Node test definitions and checks: what the Operator runs a node on, the outputs it expects, and how they are matched. <!--hash:adbb3f0b-->
-- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:cf5a6d9f-->
+- `proposals.py` — Operator proposals for new node code or library nodes, held until the owner approves or refuses them. <!--hash:ff96c841-->
 - `registry_index.py` — Index of library node families and variants, with the names and sorting used to show them. <!--hash:3ac801f6-->
 - `spec.py` — Models for library node and master specs: ports, config schema, secrets, services and draft naming. <!--hash:ff5da5ce-->
 - `store.py` — On-disk store of library node versions, numbered and never rewritten, with deleted numbers never reused. <!--hash:60b28633-->
@@ -612,7 +612,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_runs_api.py` — Tests the runs API: starting, stopping, human input, step mode, run-from-here and event ordering. <!--hash:4e873c9d-->
 - `test_sandbox_status.py` — Tests the sandbox status route, including why the network is unavailable and who may read it. <!--hash:93c742d6-->
 - `test_secrets_api.py` — Tests the secrets API: secrets are never returned, operators cannot list or set them, and bad names are refused. <!--hash:3444f3ba-->
-- `test_security_review.py` — Tests one by one the findings of the 2027-01-01 security review that the API can show. <!--hash:302a7cda-->
+- `test_security_review.py` — Tests one by one the findings of the 2027-01-01 security review that the API can show. <!--hash:ffbd5bf0-->
 - `test_serving_api.py` — Tests serving runs: one per workflow at a time, listing their services, and stopping a service. <!--hash:699ba396-->
 - `test_settings_models.py` — Tests the model settings API: model listing, price fields, key state and owner-only writes. <!--hash:3ebebce2-->
 - `test_settings_providers.py` — Tests the provider settings API: listing, creating and updating providers and their services, with drift checks. <!--hash:0e95d99e-->

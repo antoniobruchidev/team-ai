@@ -234,10 +234,11 @@ async def lifespan(app: FastAPI):
         if await run_store.tg_state_get("code_texts_marked") is None:
             await gate.forget_unmarked(
                 saved, [v.spec.model_dump(mode="json") for v in app.state.library.versions()], app.state.registry)
+            for wf in saved:  # what the workflows have now was given; later only the owner's saves and approvals count
+                await gate.remember_folders(wf, app.state.registry)
             await run_store.tg_state_set("code_texts_marked", "1")
         for wf in saved:
             await gate.know_bodies(wf, app.state.registry)
-            await gate.remember_folders(wf, app.state.registry)
         for wf in saved:  # what is left unapproved on disk is seen
             await gate.record_unapproved(wf, app.state.registry)
         app.state.code_gate = gate

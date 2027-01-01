@@ -518,3 +518,37 @@ def test_m4_a_rename_keeps_what_the_workflow_was_given(client, tmp_path):
     before = client.portal.call(folders, "flow")
     assert client.post("/api/workflows/flow/rename", json={"name": "Renamed"}).status_code == 200
     assert before and client.portal.call(folders, "renamed") == before and not client.portal.call(folders, "flow")
+
+
+def test_m4_a_copy_of_another_workflows_node_gives_no_folder(client, operator, allowed_remote, tmp_path):
+    """Approvals are by text, so the copy runs. The Operator may not build on it with a locked phone's approval."""
+    client.post("/api/workflows", json={"name": "Desk"})
+    desk = client.get("/api/workflows/desk").json()["workflow"]
+    client.put("/api/workflows/desk", json={**desk, "nodes": [GOAL, OPERATOR, _mounting(tmp_path)], "edges": []})
+    wf = _new(client)
+    assert _put(operator, wf, _mounting(tmp_path)) == []
+    assert _put(client, _latest(client, operator, wf), _mounting(tmp_path), _py("result=1") | {"id": "p"}) == []  # the canvas saves it
+    mine = {**_mounting(tmp_path, network=True), "id": "q"}
+    assert allowed_remote.put("/api/workflows/flow", json=_doc(client, _mounting(tmp_path), mine)).status_code == 403
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True))
+    id = _propose(operator)
+    assert allowed_remote.post(f"/api/proposals/{id}/approve").status_code == 403
+    assert client.post(f"/api/proposals/{id}/approve").status_code == 200  # at the desk: given from now on
+    _put(operator, _latest(client, operator, wf), _mounting(tmp_path, network=True, args=["x"]))
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 200
+
+
+def test_m4_less_access_is_no_new_folder(client, operator, allowed_remote, tmp_path):
+    wf = _new(client)
+    _put(client, wf, {**_storage(tmp_path), "id": "n"})
+    _put(operator, _latest(client, operator, wf), {**_storage(tmp_path, access="read"), "id": "n"})
+    assert allowed_remote.post(f"/api/proposals/{_propose(operator)}/approve").status_code == 200
+
+
+def test_h2_old_proposals_of_no_type_keep_the_approvals_of_plain_code(settings):
+    wire = "library:x@1\nkind:folder\npath:/gone"
+    with TestClient(create_app(settings)) as c:
+        c.portal.call(c.app.state.run_store.proposal_add, "gone", "code", {"node_id": "n"}, ["effect:read\nresult=1", wire])
+        _from_0_5_0(c, "effect:read\nresult=1", wire)
+    with TestClient(create_app(settings)) as c:
+        assert _gate(c).is_approved("effect:read\nresult=1") and _gate(c).is_approved(wire)

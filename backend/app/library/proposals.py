@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -1784,13 +1783,7 @@ class ProposalService:
         named = row["body"].get("folders")
         if named is None:  # of an older version, which did not say: whatever could name one counts
             return [A_FOLDER] if any("\nkind:folder\n" in t or t.startswith(("storage:folder\n", "{")) for t in row["code"]) else []
-        if not named:
-            return []
-        try:
-            had = await self.code_gate.had_folders(self.workflow_store.load(row["workflow_slug"]), self.registry)
-        except (FileNotFoundError, ValueError):
-            had = set()
-        return sorted({real for written, real, access in named if (written, real, access) not in had})
+        return await self.code_gate.not_had(row["workflow_slug"], named)
 
     async def start_decision(self, id: int, approved: bool, via: str, page: int | None = None) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
@@ -1941,8 +1934,7 @@ class ProposalService:
             return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
-            with contextlib.suppress(FileNotFoundError, ValueError):  # the workflow is gone: nothing to remember
-                await self.code_gate.remember_folders(self.workflow_store.load(row["workflow_slug"]), self.registry)
+            await self.code_gate.add_folders(row["workflow_slug"], row["body"].get("folders") or [])
             return None
         if row["kind"] == "sites":
             await self._apply_sites(SitesProposal.model_validate(row["body"]))
