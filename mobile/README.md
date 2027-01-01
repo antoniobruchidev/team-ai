@@ -2,7 +2,7 @@
 
 An Expo (React Native) app for Android and iPhone that talks to your own TeamAI over its existing API. One code base serves both phones. For what it does and how to use it, see `docs/guide/mobile-app.md`.
 
-**Status.** The code is written and its pure logic is covered by unit tests. No agent has run a build, and nobody has run the app on a phone yet, so nothing here says that a screen or a flow works on a device.
+**Status.** The pure logic is covered by unit tests, and the app has been used on one iPhone and one Android phone. A test that passes here does not show that a screen works on a device.
 
 ## Prerequisites
 

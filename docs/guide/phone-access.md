@@ -49,7 +49,7 @@ Press `Rotate phone token` in Settings → Devices (it asks first). The new toke
 
 ## The phone app
 
-TeamAI also has a phone app for Android and iPhone, in `mobile/`. It signs in with the same `Connect phone` link and does more than the phone web page: see [The phone app](mobile-app.md). It has not been run on a phone yet.
+TeamAI also has a phone app for Android and iPhone, in `mobile/`. It signs in with the same `Connect phone` link and does more than the phone web page: see [The phone app](mobile-app.md). It has been used on one iPhone and one Android phone so far.
 
 ## Phone-friendly features
 

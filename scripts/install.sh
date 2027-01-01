@@ -13,7 +13,7 @@
 # Questions use the terminal, because the pipe takes standard input.
 set -euo pipefail
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 SOURCE="https://github.com/antoniobruchidev/team-ai"
 # Exactly what this script installs, whatever later happens to the tag or the release on GitHub. They are filled in by
 # scripts/build-release.sh, in the copy that the site serves; in the repository they are empty.
