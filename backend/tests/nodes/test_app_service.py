@@ -132,7 +132,7 @@ def test_a_plain_folder_may_be_mounted(tmp_path, monkeypatch):
     ("HOME/.ssh", "hidden folder"),
     ("LINK", "hidden folder"),
     ("/tmp", "hide the sandbox's own /tmp"),
-    ("/tmp/.X11-unix", "/private is a system folder" if MAC else "programs you run keep their sockets"),
+    ("/tmp/.X11-unix", "programs you run keep their sockets"),
     ("/proc/1", "system folder"),
     ("/dev", "hide the sandbox's own /dev"),
     ("/usr/lib", "system folder"),
