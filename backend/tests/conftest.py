@@ -1,3 +1,5 @@
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -5,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.sandbox
+from app.browser_sessions import SignedIn
 from app.config import Settings
 from app.main import create_app
 from fastapi_caches import free_closed_apps
@@ -135,23 +138,45 @@ def operator(client):
     return OperatorClient(client, "flow")
 
 
+def signed_in_by(r) -> dict:
+    """What the sign-in page stores in the browser: {"key", "media", "to"}."""
+    assert r.status_code == 200, r.text
+    return json.loads(re.search(r"^const signIn = (.+)$", r.text, re.M)[1])
+
+
+def browser_sign_in(client, token=None, **params) -> dict:
+    """Signs the test client in as a browser does: its cookie jar gets the cookie, its headers the page key, and no
+    token stays."""
+    token = token or client.app.state.tokens.owner_token()
+    page = signed_in_by(client.get("/login", params={"token": token, **params}))
+    client.headers.pop("Authorization", None)
+    client.headers["X-TeamAI-Key"] = page["key"]
+    return page
+
+
 REMOTE_HEADERS = {"X-Forwarded-For": "192.0.2.10", "User-Agent": "PhoneBrowser/1.0"}
 
 
 class RemoteClient:
-    """The same app reached from another device through `tailscale serve`: forwarded headers, the
-    remote token in the owner cookie, and the device cookie the app gave it."""
+    """A browser on another device, through `tailscale serve`: forwarded headers, a sign-in made with `token` (the
+    remote one; one that is no token signs nobody in), and the device cookie the app gave it."""
 
     def __init__(self, client, device=None, token=None, headers=None):
         self._client = client
         self.token = token or client.app.state.tokens.remote_token()
         self.device = device
+        self.signed_in = SignedIn("no", "no", "no")
+        self.sign_in()
         self.extra = {**REMOTE_HEADERS, **(headers or {})}
 
+    def sign_in(self):
+        if who := self._client.app.state.tokens.resolve(self.token):
+            self.signed_in = self._client.app.state.browser_sessions.sign_in(who.via)
+
     def _headers(self, extra=None):
-        cookies = {"harness_owner": self.token, **({"harness_device": self.device} if self.device else {})}
-        # An empty Authorization replaces the test client's owner Bearer: the cookie is the credential.
-        return {"Authorization": "", **self.extra, "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
+        cookies = {"teamai_session": self.signed_in.cookie, **({"harness_device": self.device} if self.device else {})}
+        # An empty Authorization replaces the test client's owner Bearer: the browser's sign-in counts.
+        return {"Authorization": "", "X-TeamAI-Key": self.signed_in.key, **self.extra, "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
                 **(extra or {})}
 
     def request(self, method, url, **kw):
@@ -163,8 +188,9 @@ class RemoteClient:
             self._client.cookies.clear()
         if device := r.cookies.get("harness_device"):
             self.device = device
-        if owner := r.cookies.get("harness_owner"):
-            self.token = owner
+        if cookie := r.cookies.get("teamai_session"):
+            page = signed_in_by(r)
+            self.signed_in = SignedIn(cookie, page["key"], page["media"])
         return r
 
     def get(self, url, **kw):
@@ -181,7 +207,8 @@ class RemoteClient:
 
     def websocket_connect(self, url, **kw):
         self._client.cookies.clear()
-        return self._client.websocket_connect(url, headers=self._headers(kw.pop("headers", None)), **kw)
+        return self._client.websocket_connect(url, headers=self._headers(kw.pop("headers", None)),
+                                              subprotocols=["teamai", f"teamai-key.{self.signed_in.key}"], **kw)
 
 
 @pytest.fixture

@@ -1,6 +1,7 @@
 import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
 import { type Handoff, type ShellStatus, useShell } from '../store/shell'
+import { signedFetch, signedUrl } from './signIn'
 import type {
   AgentProfile,
   Webhook,
@@ -102,7 +103,7 @@ function refuseReadOnly(method: string, path: string): void {
 async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
   refuseReadOnly(method, path)
   const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
-  const res = await fetch(path, {
+  const res = await signedFetch(path, {
     method,
     headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -115,6 +116,18 @@ async function request<T>(method: string, path: string, body?: unknown, extra?: 
 function unlockHeader(): Record<string, string> | undefined {
   const unlock = useShell.getState().unlock
   return unlock ? { 'X-Shell-Unlock': unlock } : undefined
+}
+
+/** A save or an approval that another device may make only with the shell unlocked, when it gives access to a new folder. The unlock
+ * goes with it only once it was refused: every time it would keep the unlock alive. */
+async function givingFolders<T>(save: (headers?: Record<string, string>) => Promise<T>): Promise<T> {
+  try {
+    return await save()
+  } catch (err) {
+    const unlock = unlockHeader()
+    if (!unlock || !(err instanceof ApiError) || err.status !== 403) throw err
+    return save(unlock)
+  }
 }
 
 /** A clip's file name for the backend, which picks the format from the extension. */
@@ -238,7 +251,7 @@ export const api = {
   /** The nodes whose code waits for the owner's approval. */
   workflowWaiting: (slug: string) => request<{ nodes: string[] }>('GET', `/api/workflows/${enc(slug)}/waiting`),
   createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
-  importWorkflow: (doc: unknown) => request<Workflow>('POST', '/api/workflows/import', doc),
+  importWorkflow: (doc: unknown) => givingFolders((h) => request<Workflow>('POST', '/api/workflows/import', doc, h)),
   /** The container data that goes with the workflow: one row per Storage wired into a Docker service. */
   workflowVolumes: (slug: string) =>
     request<{ node_id: string; title: string; bytes: number | null }[]>('GET', `/api/workflows/${enc(slug)}/volumes`),
@@ -251,7 +264,8 @@ export const api = {
   deleteWorkflow: (slug: string) => request<void>('DELETE', `/api/workflows/${enc(slug)}`),
   renameWorkflow: (slug: string, name: string) =>
     request<{ workflow: Workflow; warnings: string[] }>('POST', `/api/workflows/${enc(slug)}/rename`, { name }),
-  saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),
+  saveWorkflow: (wf: Workflow) => 
+    givingFolders((h) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf, h)),
   groupNodes: (slug: string, nodes: string[], title: string) =>
     request<{ workflow: Workflow; box: string }>('POST', `/api/workflows/${enc(slug)}/group`, { nodes, title }),
   ungroupNode: (slug: string, node: string) =>
@@ -285,7 +299,7 @@ export const api = {
   buildPackage: (slug: string) => request<PackageBuild>('POST', `/api/packages/${enc(slug)}`),
   packages: () => request<PackageBuild[]>('GET', '/api/packages'),
   /** The archive is owner-only; the session cookie rides a plain link, so this is its address. */
-  packageArchiveUrl: (slug: string, version: number) => `/api/packages/${enc(slug)}/${version}/archive`,
+  packageArchiveUrl: (slug: string, version: number) => signedUrl(`/api/packages/${enc(slug)}/${version}/archive`),
   packageInstances: () => request<PackageInstance[]>('GET', '/api/packages/instances'),
   addPackageInstance: (name: string, slug: string, version: number) =>
     request<PackageInstance & { secret: string }>('POST', '/api/packages/instances', { name, slug, version }),
@@ -332,7 +346,7 @@ export const api = {
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
   /** `versions`: a master proposal's numbers as the approving view shows them; other numbers are not applied. */
   approveProposal: (id: number, versions?: MasterVersions) =>
-    request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined),
+    givingFolders((h) => request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined, h)),
   rejectProposal: (id: number, reason: string) =>
     request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
   libraryVersion: (name: string, version: number) =>
@@ -358,7 +372,7 @@ export const api = {
     const form = new FormData()
     form.append('audio', blob, clipName(blob))
     refuseReadOnly('POST', `/api/workflows/${enc(slug)}/operator/voice`)
-    const res = await fetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
+    const res = await signedFetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
     return parse<VoiceReply>(res)
   },
   /** Presses a menu key in the operator's terminal: '1'-'9' or 'esc'. */
@@ -426,7 +440,7 @@ export async function uploadStorage(slug: string, nodeId: string, file: File): P
   const form = new FormData()
   form.append('file', file, file.name)
   refuseReadOnly('POST', storageBase(slug, nodeId))
-  await parse<unknown>(await fetch(storageBase(slug, nodeId), { method: 'POST', body: form }))
+  await parse<unknown>(await signedFetch(storageBase(slug, nodeId), { method: 'POST', body: form }))
 }
 
 export const deleteStorageFile = (slug: string, nodeId: string, path: string) =>
@@ -439,22 +453,22 @@ export const setMediaResolver = (r: MediaResolver | null) => {
   mediaResolver = r
 }
 
-/** Where a stored file is served; the session cookie authenticates `<img>`, `<audio>` and links alike. */
+/** Where a stored file is served, signed in for `<img>`, `<audio>` and links alike. */
 export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
   mediaResolver?.('file', slug, nodeId, path) ??
-  `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`
+  signedUrl(`${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`)
 
 /** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
   mediaResolver?.('thumb', slug, nodeId, path) ??
-  `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
+  signedUrl(`${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`)
 
 /** The reserved slug the super-operator's files and commands are stored under. */
 export const SUPER_SLUG = 'super'
 
 /** Where a file the Operator handed over is served. */
 export const handedFileUrl = (slug: string, id: string) =>
-  mediaResolver?.('handed', slug, id) ?? `/api/workflows/${enc(slug)}/files/${enc(id)}`
+  mediaResolver?.('handed', slug, id) ?? signedUrl(`/api/workflows/${enc(slug)}/files/${enc(id)}`)
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')
@@ -578,6 +592,8 @@ export const devicesApi = {
   /** The new remote token, returned once. */
   rotate: () =>
     request<{ remote_token: string }>('POST', '/api/devices/rotate', undefined, unlockHeader()).then((r) => r.remote_token),
+  /** A new owner token; no browser stays signed in, this one neither. */
+  signOutBrowsers: () => request<void>('POST', '/api/devices/sign-out-browsers', undefined, unlockHeader()),
   /** `typed`: the owner typed `base`, which then wins over the backend's HARNESS_PUBLIC_URL. `loopback`
    *  says the link only works on this machine; `public_url` is the backend's setting, to prefill with. */
   pairCode: (base?: string, typed = false) =>
@@ -596,6 +612,10 @@ export const shellApi = {
   /** Ends this tab's unlock on the server; the device's other tabs keep theirs. */
   lock: (unlock: string | null) =>
     request<void>('POST', '/api/shell/lock', undefined, unlock ? { 'X-Shell-Unlock': unlock } : undefined),
+  /** The same when the page is going away: the request outlives it. */
+  lockLeaving: (unlock: string): void => {
+    void signedFetch('/api/shell/lock', { method: 'POST', keepalive: true, headers: { 'X-Shell-Unlock': unlock } }).catch(() => undefined)
+  },
   list: (slug: string) => request<Handoff[]>('GET', `/api/workflows/${enc(slug)}/shell`, undefined, unlockHeader()),
   get: (slug: string, id: string) =>
     request<Handoff>('GET', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),
@@ -651,7 +671,7 @@ const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/
 export const gesturesApi = {
   poll: async (slug: string, tab: string, session: GestureSession, signal?: AbortSignal) => {
     refuseReadOnly('POST', `${gestureBase(slug, tab)}/poll`)
-    const res = await fetch(`${gestureBase(slug, tab)}/poll`, {
+    const res = await signedFetch(`${gestureBase(slug, tab)}/poll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session }),
@@ -661,11 +681,10 @@ export const gesturesApi = {
   },
   ack: (slug: string, tab: string, id: string, status: GestureStatus) =>
     request<void>('POST', `${gestureBase(slug, tab)}/ack`, { id, status }),
-  /** Drops the tab's lease now. Fire and forget; a beacon when the page is going away. */
-  disconnect: (slug: string, tab: string, leaving = false) => {
+  /** Drops the tab's lease now. Fire and forget, also when the page is going away: a beacon could not sign in. */
+  disconnect: (slug: string, tab: string) => {
     const url = `${gestureBase(slug, tab)}/disconnect`
     if (readOnly) return
-    if (leaving && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
-    void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
+    void signedFetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
   },
 }

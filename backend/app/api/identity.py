@@ -1,19 +1,29 @@
 import asyncio
 import logging
+import re
 from typing import Literal
 
 from fastapi import Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel
 
+from app.browser_sessions import Session
+
 log = logging.getLogger(__name__)
 
 Identity = Literal["owner", "operator"]
-OWNER_COOKIE = "harness_owner"
+SESSION_COOKIE = "teamai_session"  # one half of a browser's sign-in; the page key is the other (app/browser_sessions.py)
+OLD_COOKIE = "harness_owner"  # held the owner token until 0.5.0: no longer read, and deleted wherever it still is
+KEY_HEADER = "x-teamai-key"
+WS_PROTOCOL = "teamai"  # what a socket that gives the page key as a subprotocol is answered with
+WS_KEY_PREFIX = "teamai-key."
+# A picture, a video or a download link sends no header: these routes, and no others, take the media key instead.
+MEDIA_PATHS = re.compile(r"/api/(workflows/[^/]+/(storage/[^/]+/(files|thumbs)/.+|files/[^/]+)|packages/[^/]+/[^/]+/archive)")
 SIGN_IN_MAX_AGE = 30 * 24 * 3600  # survives a browser close; device approval guards remote use
 DEVICE_COOKIE = "harness_device"
 DEVICE_COOKIE_MAX_AGE = 400 * 24 * 3600
 WS_DEVICE_REFUSED = 4409  # pending or denied, at the handshake or when denied while open
 WS_DEVICE_FORGOTTEN = 4410  # forgotten while open
+WS_SIGNED_OUT = 4401  # nobody signed in, or signed out while open
 
 
 class Principal(BaseModel):
@@ -25,29 +35,39 @@ class Principal(BaseModel):
 
 
 def token_from(conn: Request | WebSocket) -> str | None:
-    """Bearer header, then the owner cookie, then (WebSocket only) the `token` query param."""
+    """A real token: the Bearer header, then (WebSocket only) the `token` query param. Never a browser's sign-in."""
     auth = conn.headers.get("authorization", "")
     scheme, _, value = auth.partition(" ")
     if scheme.lower() == "bearer" and value.strip():
         return value.strip()
-    if cookie := conn.cookies.get(OWNER_COOKIE):
-        return cookie
     if isinstance(conn, WebSocket):
         return conn.query_params.get("token") or None
     return None
 
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+SESSION_KEY = "teamai.session"  # in the scope: the id of the browser session a request is signed in with
 
 
-def _cookie_only(conn: Request | WebSocket) -> bool:
-    """True when the cookie is the credential (no Bearer header, no WebSocket token param)."""
-    auth = conn.headers.get("authorization", "")
-    if auth.lower().startswith("bearer ") and auth[7:].strip():
-        return False
-    if isinstance(conn, WebSocket) and conn.query_params.get("token"):
-        return False
-    return bool(conn.cookies.get(OWNER_COOKIE))
+def session_of(conn: Request | WebSocket) -> str | None:
+    return conn.scope.get(SESSION_KEY)
+
+
+def _browser_session(conn: Request | WebSocket) -> Session | None:
+    """The sign-in of a browser: its cookie, which every port of this host gets, and with it the page key, which only
+    TeamAI's own page has."""
+    cookie = conn.cookies.get(SESSION_COOKIE)
+    if not cookie:
+        return None
+    sessions = conn.app.state.browser_sessions
+    if isinstance(conn, WebSocket):
+        offered = [p for p in conn.scope.get("subprotocols") or [] if p.startswith(WS_KEY_PREFIX)]
+        return sessions.find(cookie, offered[0].removeprefix(WS_KEY_PREFIX)) if offered else None
+    if key := conn.headers.get(KEY_HEADER):
+        return sessions.find(cookie, key)
+    if conn.method in ("GET", "HEAD") and MEDIA_PATHS.fullmatch(conn.scope["path"]):
+        return sessions.find(cookie, conn.query_params.get("media"), "media")
+    return None
 
 
 def origin_allowed(conn: Request | WebSocket) -> bool:
@@ -81,23 +101,41 @@ def from_this_machine(conn: Request | WebSocket) -> bool:
 
 
 def _resolve(conn: Request | WebSocket) -> Principal | None:
-    token = token_from(conn)
-    if not token:
+    if token := token_from(conn):
+        found = conn.app.state.tokens.resolve(token)
+        if found is not None and found.kind == "operator" and not from_this_machine(conn):
+            return None
+        return found
+    session = _browser_session(conn)
+    if session is None:
         return None
-    if _cookie_only(conn) and not origin_allowed(conn):
+    if not origin_allowed(conn):
         if isinstance(conn, Request):
             raise HTTPException(status_code=403, detail="origin not allowed")
         return None
-    found = conn.app.state.tokens.resolve(token)
-    if found is not None and found.kind == "operator" and not from_this_machine(conn):
-        return None
-    return found
+    conn.scope[SESSION_KEY] = session.id
+    return Principal(kind="owner", via=session.via)
 
 
-def device_cookie_header(device: str) -> str:
+def _denied_device(conn: Request | WebSocket) -> bool:
+    """A browser whose sign-in ended because the owner denied its device: it is told that, not to sign in again."""
+    if not conn.cookies.get(SESSION_COOKIE) or not device_gated(conn):
+        return False
+    row = conn.app.state.devices.get(conn.cookies.get(DEVICE_COOKIE, ""))
+    return row is not None and row["status"] == "denied"
+
+
+def over_https(conn: Request | WebSocket) -> bool:
+    """A cookie given over https is never sent over http. A proxy (tailscale serve) says what the browser used."""
+    forwarded = conn.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return (forwarded or conn.url.scheme) in ("https", "wss")
+
+
+def device_cookie_header(device: str, secure: bool = False) -> str:
     """The Set-Cookie value that gives a browser its device id."""
     r = Response()
-    r.set_cookie(DEVICE_COOKIE, device, max_age=DEVICE_COOKIE_MAX_AGE, httponly=True, samesite="lax", path="/")
+    r.set_cookie(DEVICE_COOKIE, device, max_age=DEVICE_COOKIE_MAX_AGE, httponly=True, samesite="lax", path="/",
+                 secure=secure)
     return r.headers["set-cookie"]
 
 
@@ -123,6 +161,8 @@ def _gate(conn: Request | WebSocket, found: Principal) -> tuple[Principal, str |
     if found.kind != "owner" or not device_gated(conn):
         return found, None, None
     device, status = see_device(conn)
+    if session := session_of(conn):
+        conn.app.state.browser_sessions.bind(session, device)
     new = device if device != conn.cookies.get(DEVICE_COOKIE) else None
     if status != "allowed":
         return found, status, new
@@ -135,10 +175,12 @@ AGENT_PREFIX = "/api/agent/"
 async def principal(request: Request) -> Principal:
     found = _resolve(request)
     if found is None:
+        if _denied_device(request):
+            raise HTTPException(status_code=403, detail={"error": "device_denied"})
         raise HTTPException(status_code=401, detail="not signed in")
     found, refused, new = _gate(request, found)
     if refused is not None:
-        headers = {"set-cookie": device_cookie_header(new)} if new else None
+        headers = {"set-cookie": device_cookie_header(new, over_https(request))} if new else None
         raise HTTPException(status_code=403, detail={"error": f"device_{refused}"}, headers=headers)
     # Deny by default: a box agent's token reaches the agent API and nothing else. The path is
     # the one the router matches on (scope path, no normalising), so `..` cannot step out of it.
@@ -154,22 +196,31 @@ async def principal_ws(ws: WebSocket) -> Principal | None:
     is denied (4409) or forgotten (4410) while it is open."""
     found = _resolve(ws)
     if found is None or found.box is not None:
-        await ws.close(code=4401)
+        await ws.close(code=WS_DEVICE_REFUSED if found is None and _denied_device(ws) else 4401)
         return None
     found, refused, _ = _gate(ws, found)
     if refused is not None:
         await ws.close(code=WS_DEVICE_REFUSED)
         return None
-    if found.device is not None:
+    session = session_of(ws)
+    if found.device is not None or session is not None:
         cutoff = ws.scope.get(CUTOFF_KEY)
         if cutoff is None:  # every socket goes through DeviceCutoff; without it, refuse rather than leak
             log.error("socket %s has no device cutoff: refused", ws.url.path)
             await ws.close(code=WS_DEVICE_REFUSED)
             return None
-        devices = ws.app.state.devices
-        device = found.device
-        cutoff.watch(devices.watch(device),
-                     lambda: WS_DEVICE_FORGOTTEN if devices.get(device) is None else WS_DEVICE_REFUSED)
+        devices, device = ws.app.state.devices, found.device
+
+        def why() -> int:  # a device that is denied or forgotten ends its sessions too: whichever comes first says so
+            row = devices.get(device) if device is not None else None
+            if device is None or row is not None and row["status"] == "allowed":
+                return WS_SIGNED_OUT
+            return WS_DEVICE_FORGOTTEN if row is None else WS_DEVICE_REFUSED
+
+        if device is not None:
+            cutoff.watch(devices.watch(device), why)
+        if session is not None:
+            cutoff.watch(ws.app.state.browser_sessions.watch(session), why)
     return found
 
 
@@ -194,14 +245,15 @@ class _Cutoff:
         self._cut = asyncio.Event()
         self._closed = False  # a close has gone to the client
         self._code = WS_DEVICE_REFUSED
-        self._task: asyncio.Task | None = None
+        self._tasks: list[asyncio.Task] = []
 
     def watch(self, event: asyncio.Event, code) -> None:
-        if self._task is None:
-            self._task = asyncio.create_task(self._wait(event, code))
+        self._tasks.append(asyncio.create_task(self._wait(event, code)))
 
     async def _wait(self, event: asyncio.Event, code) -> None:
         await event.wait()
+        if self._cut.is_set():
+            return
         self._code = code()
         self._cut.set()
         if not self._closed:
@@ -212,7 +264,7 @@ class _Cutoff:
                 pass
 
     async def receive(self):
-        if self._task is None:  # not watched: straight through
+        if not self._tasks:  # not watched: straight through
             return await self._receive()
         if self._cut.is_set():
             return {"type": "websocket.disconnect", "code": self._code}
@@ -236,13 +288,14 @@ class _Cutoff:
         await self._send(message)
 
     def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()  # it only waits on an Event: nothing to clean up, so no await here
+        for task in self._tasks:
+            task.cancel()  # it only waits on an Event: nothing to clean up, so no await here
 
 
 class DeviceCutoff:
-    """ASGI middleware: every WebSocket gets a _Cutoff that principal_ws arms for an approved
-    device, so Deny and Forget close that device's open sockets."""
+    """ASGI middleware: every WebSocket gets a _Cutoff that principal_ws arms for an approved device and a browser's
+    sign-in, so Deny, Forget and a sign-out close the sockets they have open. It also answers a browser that gives its
+    page key as a subprotocol, which wants one of its own back: never the key."""
 
     def __init__(self, app):
         self.app = app
@@ -252,10 +305,38 @@ class DeviceCutoff:
             return await self.app(scope, receive, send)
         cutoff = _Cutoff(receive, send)
         scope[CUTOFF_KEY] = cutoff
+        answer = WS_PROTOCOL if WS_PROTOCOL in (scope.get("subprotocols") or []) else None
+
+        async def sending(message):
+            if answer and message.get("type") == "websocket.accept" and not message.get("subprotocol"):
+                message = {**message, "subprotocol": answer}
+            await cutoff.send(message)
+
         try:
-            await self.app(scope, cutoff.receive, cutoff.send)
+            await self.app(scope, cutoff.receive, sending)
         finally:
             cutoff.stop()
+
+
+class OldCookie:
+    """ASGI middleware: deletes the cookie of 0.5.0 and older, which held the owner token, from a browser that still
+    sends it. Every other port of this host gets it too."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not any(
+                k == b"cookie" and OLD_COOKIE.encode() + b"=" in v for k, v in scope["headers"]):
+            return await self.app(scope, receive, send)
+
+        async def sending(message):
+            if message["type"] == "http.response.start":
+                gone = f"{OLD_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=lax".encode()
+                message = {**message, "headers": [*message.get("headers", []), (b"set-cookie", gone)]}
+            await send(message)
+
+        await self.app(scope, receive, sending)
 
 
 def require_owner(p: Principal = Depends(principal)) -> Principal:

@@ -252,7 +252,7 @@ export default function CanvasGestures({
 
     const onLeave = () => {
       stop()
-      gesturesApi.disconnect(slug, tab, true)
+      gesturesApi.disconnect(slug, tab)
     }
     window.addEventListener('pagehide', onLeave)
 

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocket
 
 from app.api.identity import Principal
+from app.devices import public_id
 from app.main import create_app
 from app.shell.lock import ShellLock, shell_allowed
 from conftest import REMOTE_HEADERS, RemoteClient
@@ -110,7 +111,7 @@ def test_gates_on_allow_pair_code_and_rotate(shell):
     phone = _remote(shell)
     pending, _ = shell.app.state.devices.seen(None, "Other/1.0", None, quiet=True)
     locked = {"error": "shell_locked"}
-    r = phone.post(f"/api/devices/{pending}/allow", json={"name": "x"})
+    r = phone.post(f"/api/devices/{public_id(pending)}/allow", json={"name": "x"})
     assert r.status_code == 403 and r.json()["detail"] == locked
     r = phone.post("/api/devices/pair-code", json={"base": "https://box.example.ts.net"})
     assert r.status_code == 403 and r.json()["detail"] == locked
@@ -119,11 +120,11 @@ def test_gates_on_allow_pair_code_and_rotate(shell):
     assert shell.app.state.devices.get(pending)["status"] == "pending"
 
     hdr = {"X-Shell-Unlock": _unlock(phone).json()["unlock"]}
-    assert phone.post(f"/api/devices/{pending}/allow", json={"name": "x"}, headers=hdr).status_code == 200
+    assert phone.post(f"/api/devices/{public_id(pending)}/allow", json={"name": "x"}, headers=hdr).status_code == 200
     assert phone.post("/api/devices/pair-code", json={"base": "https://box.example.ts.net"},
                       headers=hdr).status_code == 200
     # Deny, Rename and Forget only remove access or relabel: never gated.
-    assert phone.post(f"/api/devices/{pending}/deny").status_code == 200
+    assert phone.post(f"/api/devices/{public_id(pending)}/deny").status_code == 200
     assert phone.post("/api/devices/rotate", headers=hdr).status_code == 200
 
 
@@ -138,7 +139,7 @@ def test_pair_code_from_a_remote_device_needs_the_unlock_when_the_shell_is_on(sh
 
 def test_gates_stay_open_with_the_shell_off(client, allowed_remote):
     pending, _ = client.app.state.devices.seen(None, "Other/1.0", None, quiet=True)
-    assert allowed_remote.post(f"/api/devices/{pending}/allow", json={"name": "x"}).status_code == 200
+    assert allowed_remote.post(f"/api/devices/{public_id(pending)}/allow", json={"name": "x"}).status_code == 200
     assert allowed_remote.post("/api/devices/pair-code",
                                json={"base": "https://box.example.ts.net"}).status_code == 200
 
@@ -149,19 +150,19 @@ def test_clear_lockout(shell):
         _unlock(phone, "wrong password")
     assert _unlock(phone).status_code == 423
     # Locked: a remote device that is not unlocked cannot clear anyone's lockout.
-    r = tablet.post(f"/api/devices/{phone.device}/clear-lockout")
+    r = tablet.post(f"/api/devices/{public_id(phone.device)}/clear-lockout")
     assert r.status_code == 403 and r.json()["detail"] == {"error": "shell_locked"}
     # A device cannot clear its own, even when it holds an unlock from before.
     hdr = {"X-Shell-Unlock": _unlock(tablet).json()["unlock"]}
     for _ in range(5):
         _unlock(tablet, "wrong password")
-    r = tablet.post(f"/api/devices/{tablet.device}/clear-lockout", headers=hdr)
+    r = tablet.post(f"/api/devices/{public_id(tablet.device)}/clear-lockout", headers=hdr)
     assert r.status_code == 403
     # Another unlocked device can.
-    assert tablet.post(f"/api/devices/{phone.device}/clear-lockout", headers=hdr).status_code == 200
+    assert tablet.post(f"/api/devices/{public_id(phone.device)}/clear-lockout", headers=hdr).status_code == 200
     assert _unlock(phone).status_code == 200
     # This machine can clear any.
-    assert shell.post(f"/api/devices/{tablet.device}/clear-lockout").status_code == 200
+    assert shell.post(f"/api/devices/{public_id(tablet.device)}/clear-lockout").status_code == 200
     assert _unlock(tablet).status_code == 200
 
 
@@ -170,7 +171,7 @@ def test_forget_ends_the_unlock(shell):
     token = _unlock(phone).json()["unlock"]
     lock = shell.app.state.shell_lock
     assert lock.check(phone.device, token)
-    assert shell.delete(f"/api/devices/{phone.device}").status_code == 204
+    assert shell.delete(f"/api/devices/{public_id(phone.device)}").status_code == 204
     assert not lock.check(phone.device, token)
 
 
@@ -238,7 +239,7 @@ def test_deny_ends_the_unlock(shell):
     phone = _remote(shell)
     token = _unlock(phone).json()["unlock"]
     lock = shell.app.state.shell_lock
-    assert shell.post(f"/api/devices/{phone.device}/deny").status_code == 200
+    assert shell.post(f"/api/devices/{public_id(phone.device)}/deny").status_code == 200
     assert not lock.check(phone.device, token)
 
 
@@ -275,5 +276,5 @@ def test_forget_ends_every_tab_of_the_device(shell):
     phone = _remote(shell)
     lock = shell.app.state.shell_lock
     a, b = _unlock(phone).json()["unlock"], _unlock(phone).json()["unlock"]
-    assert shell.delete(f"/api/devices/{phone.device}").status_code == 204
+    assert shell.delete(f"/api/devices/{public_id(phone.device)}").status_code == 204
     assert not lock.check(phone.device, a) and not lock.check(phone.device, b)

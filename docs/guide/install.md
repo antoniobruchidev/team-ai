@@ -58,7 +58,7 @@ less teamai.sh
 bash teamai.sh
 ```
 
-It is `scripts/install.sh` in the TeamAI repository.
+It is `scripts/install.sh` in the TeamAI repository. From 0.5.1 on, the copy that the site serves also names the exact commit and the checksum of the web pages it installs, so a tag or a release that somebody changes later on GitHub is refused.
 
 ## What happens, in order
 

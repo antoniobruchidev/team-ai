@@ -28,7 +28,7 @@ from app.serving import podman
 from app.nodes.subprocess_runner import cap_text
 from app.serving.volumes import VolumeError, create_volume, labelled_volumes, volume_bytes, volume_exists
 from app.store.volumes import VolumeRecordError
-from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
+from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, env_secrets, podman_argv, podman_problem, run_args
 from app.serving.proxy import Exposure
 
 log = logging.getLogger(__name__)
@@ -105,14 +105,14 @@ async def _end(proc: asyncio.subprocess.Process, grace: float = END_S) -> None:
         await proc.wait()
 
 
-async def _podman(args: list[str], timeout: float | None) -> tuple[int, str, str]:
+async def _podman(args: list[str], timeout: float | None, stdin: bytes | None = None) -> tuple[int, str, str]:
     """Run one podman call to its end: (exit code, stdout, stderr). Cancelled or timed out, the call is
     ended before this returns."""
     proc = await asyncio.create_subprocess_exec(
-        *podman_argv(args), stdin=asyncio.subprocess.DEVNULL,
+        *podman_argv(args), stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
     except BaseException:
         await asyncio.shield(_end(proc, grace=0))
         raise
@@ -305,10 +305,28 @@ class PodmanContainer:
         """Run the size watch for as long as this container does: stop() ends it."""
         self._size_watch = asyncio.create_task(watch.run())
 
-    async def create(self, args: list[str]) -> None:
+    async def _create(self, args: list[str], secrets: list[tuple[str, str]]) -> tuple[int, str, str]:
+        """`podman run` with its secrets there only while it starts. Each is removed first too: one with that name
+        was left by a start that broke off."""
+        names = [name for name, _ in secrets]
+        try:
+            for name, value in secrets:
+                await _podman(["secret", "rm", name], RM_TIMEOUT_S)  # refused when there is none
+                code, out, err = await _podman(["secret", "create", name, "-"], RM_TIMEOUT_S, value.encode())
+                if code != 0:
+                    raise NodeError(f"podman could not take a value of env (exit {code}){_tail(err)}")
+            return await _podman(args, RUN_TIMEOUT_S)
+        finally:
+            for name in names:
+                try:
+                    await _podman(["secret", "rm", name], RM_TIMEOUT_S)
+                except Exception:  # noqa: BLE001 - the next start of TeamAI removes it
+                    log.exception("removing the podman secret %s failed", name)
+
+    async def create(self, args: list[str], secrets: list[tuple[str, str]] = ()) -> None:
         """`podman run -d`, then follow its logs and its exit. Cancelled, the run still goes to its end
         (stop() waits for it), so the container it makes is never missed by the remove."""
-        self._creating = asyncio.create_task(_podman(args, RUN_TIMEOUT_S))
+        self._creating = asyncio.create_task(self._create(args, list(secrets)))
         try:
             code, _, err = await asyncio.shield(self._creating)
         except asyncio.TimeoutError:
@@ -430,8 +448,8 @@ class DockerService(NodeType):
         if config.image and not IMAGE_RE.fullmatch(config.image):
             problems.append("image must name its digest: <name>@sha256:<64 lowercase hex>")
         for key in config.env:
-            if not key or "=" in key:
-                problems.append(f"env key {key!r} must be non-empty and without '='")
+            if not key or "=" in key or "," in key:
+                problems.append(f"env key {key!r} must be non-empty and without '=' or ','")
         if len(set(config.ports)) != len(config.ports):
             problems.append("a container port is listed twice")
         if config.ports and not config.network:
@@ -471,6 +489,7 @@ class DockerService(NodeType):
                              ports=list(config.ports), network=config.network, memory_mb=config.memory_mb,
                              cpus=config.cpus, volumes=mounts)
         args = run_args(spec, name=name, install_id=services.install_id, run_id=ctx.run_id, host_ports=host_ports)
+        secrets = list(env_secrets(spec, name).values())
 
         async def launch() -> PodmanContainer:
             """The container created and listening on its host ports; a restart creates it again the same
@@ -478,7 +497,7 @@ class DockerService(NodeType):
             await _check_volumes(owners)  # nothing is created before this: no container to remove
             container = PodmanContainer(name, {"address": first, **by_port})
             try:
-                await container.create(args)
+                await container.create(args, secrets)
                 await self._wait_listening(container, host_ports, config)
                 if watch is not None:
                     container.watch_sizes(watch)

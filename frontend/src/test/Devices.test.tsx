@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DevicesTab } from '../components/settings/DevicesTab'
+import { DevicesTab, page } from '../components/settings/DevicesTab'
 import DeviceWaiting from '../components/DeviceWaiting'
 import { ConnectPhone } from '../components/settings/ConnectPhone'
 import { useDevice } from '../store/device'
@@ -104,6 +104,42 @@ describe('DevicesTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Rotate' }))
     expect(await screen.findByText('tok-new-123')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('Sign out all browsers asks first, then opens the page again', async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    fetchMock.mockImplementation(async (url: string) =>
+      url === '/api/devices/sign-out-browsers' ? new Response(null, { status: 204 }) : json([]))
+    const sent = () => fetchMock.mock.calls.filter((c) => c[0] === '/api/devices/sign-out-browsers')
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out all browsers' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out all browsers' }))
+    expect(sent()).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('Sign out all browsers from a locked device brings the password field into view, then signs out', async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    const shown: Element[] = []
+    Element.prototype.scrollIntoView = function () { shown.push(this) }
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })
+      if (url !== '/api/devices/sign-out-browsers') return json([])
+      const unlocked = (init?.headers as Record<string, string> | undefined)?.['X-Shell-Unlock'] === 'tok-1'
+      return unlocked ? new Response(null, { status: 204 }) : json({ detail: { error: 'shell_locked' } }, 403)
+    })
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out all browsers' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    const field = await screen.findByLabelText('Shell password')
+    expect(document.activeElement).toBe(field)
+    expect(shown.some((el) => el.contains(field))).toBe(true)
+    await userEvent.type(field, 'correct horse')
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
   })
 
   it('Allow refused with shell_locked asks for the shell password, then retries with the unlock', async () => {

@@ -3,6 +3,9 @@ import { type Device, devicesApi, isShellLocked } from '../../api/client'
 import ShellUnlock, { shellMessage } from '../shell/ShellUnlock'
 import { ConnectPhone } from './ConnectPhone'
 
+/** Replaced in tests: jsdom cannot reload. */
+export const page = { reload: () => window.location.reload() }
+
 const when = (t: number) => new Date(t * 1000).toLocaleString()
 
 function Pending({ d, run }: { d: Device; run: (f: () => Promise<unknown>) => void }) {
@@ -64,11 +67,19 @@ function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>, done?: 
   )
 }
 
+/** What a press says is at the top of the tab, and the button may be far below it: without this nothing seems to happen. */
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' })
+const askHere = (el: HTMLElement | null) => {
+  intoView(el)
+  el?.querySelector('input')?.focus({ preventScroll: true })
+}
+
 /** Settings → Devices: who may reach TeamAI over the network. */
 export function DevicesTab() {
   const [devices, setDevices] = useState<Device[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [confirmRotate, setConfirmRotate] = useState(false)
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
   const [token, setToken] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   // a refused action waiting for the shell password, run again after the unlock
@@ -116,20 +127,34 @@ export function DevicesTab() {
     }
   }
 
+  const signOut = async () => {
+    setConfirmSignOut(false)
+    setErr(null)
+    try {
+      await devicesApi.signOutBrowsers()
+      page.reload()
+    } catch (e) {
+      refused(e, () => void signOut())
+    }
+  }
+
   const pending = (devices ?? []).filter((d) => d.status === 'pending')
   const known = (devices ?? []).filter((d) => d.status !== 'pending')
 
   return (
     <div className="settings-devices">
-      {err && <div className="settings-err" role="alert">{err}</div>}
+      {err && <div ref={intoView} className="settings-err" role="alert">{err}</div>}
       {notice && <div className="settings-hint" role="status">{notice}</div>}
       {retry && (
-        <ShellUnlock
-          onUnlocked={() => {
-            setRetry(null)
-            retry()
-          }}
-        />
+        <div ref={askHere}>
+          <div className="settings-hint">From another device this needs the shell password.</div>
+          <ShellUnlock
+            onUnlocked={() => {
+              setRetry(null)
+              retry()
+            }}
+          />
+        </div>
       )}
       <ConnectPhone />
       {devices && devices.length === 0 && <div className="settings-none">No devices yet.</div>}
@@ -159,6 +184,19 @@ export function DevicesTab() {
           </div>
         ) : (
           <button type="button" className="settings-ghost" onClick={() => setConfirmRotate(true)}>Rotate phone token</button>
+        )}
+      </section>
+      <section className="settings-prov" aria-label="Browsers">
+        {confirmSignOut ? (
+          <div>
+            <div className="settings-hint">
+              Every browser that is signed in to TeamAI has to sign in again, this one too. The phone app stays signed in.
+            </div>
+            <button type="button" className="settings-ghost settings-danger" onClick={() => void signOut()}>Sign out</button>
+            <button type="button" className="settings-ghost" onClick={() => setConfirmSignOut(false)}>Cancel</button>
+          </div>
+        ) : (
+          <button type="button" className="settings-ghost" onClick={() => setConfirmSignOut(true)}>Sign out all browsers</button>
         )}
       </section>
     </div>

@@ -33,6 +33,13 @@ class ContainerSpec:
     volumes: list[tuple[str, str, bool]] = field(default_factory=list)  # (named volume, container path, writable)
 
 
+def env_secrets(spec: ContainerSpec, name: str) -> dict[str, tuple[str, str]]:
+    """{env key: (secret name, value)}: what reaches the container as a Podman secret, made just before `run` and
+    removed just after. Every user of the machine can read a command line, and a value may be a key. An empty value is
+    left out: Podman makes no empty secret."""
+    return {key: (f"{name}-env-{n}", value) for n, (key, value) in enumerate(spec.env.items()) if value}
+
+
 def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, host_ports: dict[int, int]) -> list[str]:
     """The arguments after `podman` for a detached, throwaway, unprivileged container.
 
@@ -47,6 +54,8 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
     port). A node with ports therefore needs `network=True` (the caller's problems() check refuses the
     rest): the container then uses Podman's default rootless network (pasta) and each port in host_ports is
     published on 127.0.0.1 only, never on a public interface and never with host networking.
+
+    Env: the values are not here (see env_secrets), only the names of the secrets that hold them.
 
     Volumes: each is a named volume of the containers user's Podman (never a host path), mounted read-write
     or read-only at its absolute container path. A path Podman would split (':' or ',') is refused.
@@ -64,8 +73,11 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
             if port not in host_ports:
                 raise ValueError(f"no host port for container port {port}")
             args += ["-p", f"127.0.0.1:{host_ports[port]}:{port}"]
-    for key, value in spec.env.items():
-        args += ["-e", f"{key}={value}"]
+    secrets = env_secrets(spec, name)
+    for key in spec.env:
+        if "," in key:  # Podman would read the rest as another option
+            raise ValueError(f"env key {key!r} cannot hold a comma")
+        args += ["--secret", f"{secrets[key][0]},type=env,target={key}"] if key in secrets else ["-e", f"{key}="]
     for volume, path, writable in spec.volumes:
         if not VOLUME_NAME_RE.fullmatch(volume) or not path.startswith("/") or ":" in path or "," in path:
             raise ValueError(f"volume {volume} cannot be mounted at {path!r}")

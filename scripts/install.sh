@@ -13,8 +13,12 @@
 # Questions use the terminal, because the pipe takes standard input.
 set -euo pipefail
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 SOURCE="https://github.com/antoniobruchidev/team-ai"
+# Exactly what this script installs, whatever later happens to the tag or the release on GitHub. They are filled in by
+# scripts/build-release.sh, in the copy that the site serves; in the repository they are empty.
+COMMIT=""
+WEB_SHA256=""
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash"
 PACKAGES=(git curl ca-certificates python3 python3-venv bubblewrap passt nftables iproute2 dbus-user-session)
 NEEDED_GB=2
@@ -368,8 +372,8 @@ The installer leaves that TeamAI and its keys alone. $left"
 
 # --- the Python environment ---
 
-# imports MODULE ENVIRONMENT FOLDER: whether that Python can load the program in FOLDER. Loading
-# app.main makes a data folder, so it gets a home and data folder that are thrown away. A crash means
+# imports MODULE ENVIRONMENT FOLDER: whether that Python can load the program in FOLDER. Of app.main
+# also the app itself, which makes a data folder, so it gets a home and data folder that are thrown away. A crash means
 # an environment that does not work; any other signal means that the person stopped it.
 imports() {
   local scratch status=0
@@ -401,7 +405,7 @@ make_environment() {
   "$env.new/bin/python" -m pip install --isolated --no-input --disable-pip-version-check --quiet \
     --require-hashes -r "$folder/backend/requirements.lock" 9<&- ||
     die_resumable "The Python libraries could not be installed. Check the internet connection."
-  imports app.main "$env.new" "$folder" ||
+  imports "app.main as m; m.app" "$env.new" "$folder" ||
     die_resumable "The new Python environment does not run TeamAI: $IMPORT_ERRORS"
   if [ -e "$env" ]; then must "The old Python environment could not be moved away." rename "$env" "$env.old"; fi
   must "The new Python environment could not be put in its place." rename "$env.new" "$env"
@@ -444,7 +448,7 @@ compare_versions() {
   fi
   [ -n "$installed" ] || die "/opt/teamai/app exists, but it is not a TeamAI this installer knows. Nothing was changed."
   if [ "$installed" = "$VERSION" ]; then
-    if imports app.main "$OPT/app/backend/.venv" "$OPT/app"; then PLAN=ready; else PLAN=rebuild; fi
+    if imports "app.main as m; m.app" "$OPT/app/backend/.venv" "$OPT/app"; then PLAN=ready; else PLAN=rebuild; fi
   elif at_least "$installed" "$VERSION"; then
     die "TeamAI $installed is installed, which is newer than the $VERSION this command installs. Nothing was changed."
   elif ask_yes "TeamAI $installed is installed. Upgrade it to $VERSION?"; then
@@ -695,13 +699,19 @@ download() {
   PATH="${GIT:+$GIT:}$PATH" GIT_TERMINAL_PROMPT=0 "${GIT:+$GIT/}git" -c advice.detachedHead=false -c init.defaultBranch=main \
     -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch "v$VERSION" "$SOURCE.git" "$next" 9<&- ||
     die_resumable "TeamAI could not be downloaded. Check the internet connection."
+  if [ -n "$COMMIT" ] && [ "$(PATH="${GIT:+$GIT:}$PATH" "${GIT:+$GIT/}git" -C "$next" rev-parse HEAD 9<&-)" != "$COMMIT" ]; then
+    die_resumable "The download is not the TeamAI $VERSION that this script was made for, so it is not used."
+  fi
 
   say "Downloading its web pages, already built, and comparing them with their published checksum."
   files="$next/.download"
   must "The folder $files could not be made." mkdir -- "$files"
   fetch "$SOURCE/releases/download/v$VERSION/$name" "$files/$name"
-  fetch "$SOURCE/releases/download/v$VERSION/$name.sha256" "$files/$name.sha256"
-  read -r sum _ <"$files/$name.sha256" || true
+  sum="$WEB_SHA256"
+  if [ -z "$sum" ]; then
+    fetch "$SOURCE/releases/download/v$VERSION/$name.sha256" "$files/$name.sha256"
+    read -r sum _ <"$files/$name.sha256" || true
+  fi
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die_resumable "The published checksum could not be read, so the download is not used."
   matches "$files/$name" "$sum" ||
     die_resumable "The downloaded web pages do not match their published checksum, so they are not used."

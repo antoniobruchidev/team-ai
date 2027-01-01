@@ -11,6 +11,7 @@ ETC = ["ssl", "ca-certificates", "resolv.conf", "hosts", "nsswitch.conf", "local
        "alternatives", "passwd", "group"]
 TOP_DIRS = ["bin", "lib", "lib64", "sbin"]
 PATH = "/usr/local/bin:/usr/bin:/bin"
+BASE_ENV = {"PATH": PATH, "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 # pasta forwards DNS queries sent here to the host's resolver (which is often loopback-only).
 DNS_FORWARD = "169.254.1.1"
 
@@ -190,6 +191,14 @@ def _inbound_forwards(inbound_ports: list[int | tuple[int, int]]) -> list[tuple[
     return sorted(forwards.items())
 
 
+def env_args(env: dict[str, str]) -> bytes:
+    """The environment as bwrap reads options from a file: each word ends with a NUL."""
+    words = [w for key, value in env.items() for w in ("--setenv", key, value)]
+    if any("\0" in w for w in words):  # it would end the word, and the rest would be an option of bwrap
+        raise ValueError("a name or value in env holds a NUL")
+    return b"".join(os.fsencode(w) + b"\0" for w in words)
+
+
 def as_it_is(words: list[str]) -> list[str]:
     """The words of a unit's command, for systemd to pass on unchanged. In every word but the program's path it puts
     values of its own environment for `$NAME` and `${NAME}`, and a word that is only `$NAME` becomes several or none,
@@ -207,7 +216,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
                   nameserver: str | None = None, fetch: tuple[str, str] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts.
     `mounts` as lay_out gives them, and with any `fetch`: the trusted Python and the socket that FETCH_SCRIPT gets
-    their open folders from, in the same order.
+    their open folders from, in the same order. `env` too: it may hold keys, and every user of the machine can read a
+    command line. It comes as one more open file, env_args() of it, after the folders.
     `nameserver` is for a pasta that finds none itself (forwarder_rules)."""
     forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
@@ -247,10 +257,10 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     # --cap-drop ALL: in a network run the code shares pasta's namespaces, where it is uid 0; without this it
     # keeps CAP_NET_ADMIN and could flush the nft block or delete a blackhole route. A new user namespace
     # (unshare -Ur) only grants caps over that child namespace, never over pasta's, so the block holds.
-    if mounts:
+    if mounts or env:
         if fetch is None:
-            raise ValueError("mounts need their open folders")
-        cmd += [fetch[0], "-I", "-S", "-c", FETCH_SCRIPT, fetch[1], str(len(mounts))]
+            raise ValueError("mounts need their open folders, and env its open file")
+        cmd += [fetch[0], "-I", "-S", "-c", FETCH_SCRIPT, fetch[1], str(len(mounts) + bool(env))]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--cap-drop", "ALL", "--clearenv"]
     if not shared_ns:
@@ -269,8 +279,9 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     # By descriptor: bwrap compares what it mounted with the open folder, and ends when it is another one.
     for n, m in enumerate(mounts, FIRST_FD):
         cmd += ["--bind-fd" if m.writable else "--ro-bind-fd", str(n), m.inside]
-    base = {"PATH": PATH, "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
-    for key, value in {**base, **env}.items():
+    for key, value in BASE_ENV.items():
         cmd += ["--setenv", key, value]
+    if env:
+        cmd += ["--args", str(FIRST_FD + len(mounts))]
     cmd += ["--chdir", "/tmp", "--"]
     return unit_options + as_it_is([*cmd, *argv])

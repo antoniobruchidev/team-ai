@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
-VERSION, PYTHON = "0.5.0", "3.13.18-20261215"
+VERSION, PYTHON = "0.5.1", "3.13.18-20261215"
 REAL_MAC = sys.platform == "darwin"
 LABEL = "dev.antoniobruchi.teamai"
 REAL_TOOLS = ["cat", "chmod", "cp", "gzip", "mkdir", "mktemp", "perl", "readlink", "rm", "shasum", "sort", "tar",
@@ -55,7 +55,7 @@ esac""",
 fi
 for last; do :; done
 mkdir -p "$last/backend" "$last/scripts"
-echo 'VERSION="0.5.0"' >"$last/scripts/install.sh"
+echo 'VERSION="0.5.1"' >"$last/scripts/install.sh"
 echo "fastapi==1 --hash=sha256:00" >"$last/backend/requirements.lock" """,
     "curl": r"""while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
 name="${url##*/}"; cp "$FAKE/release/${name//%2B/+}" "$to" """,
@@ -72,7 +72,7 @@ OWN_PYTHON = r"""case "$*" in
 esac"""
 VENV_PYTHON = r"""case "$*" in
   "-m pip install "*) ;;
-  "-c import app.main"|"-c import app.installer") [ ! -e "${0%/bin/python}/broken" ] || exit "$(cat "${0%/bin/python}/broken")" ;;
+  "-c import app.main as m; m.app"|"-c import app.installer") [ ! -e "${0%/bin/python}/broken" ] || exit "$(cat "${0%/bin/python}/broken")" ;;
   "-m app.installer recover") rm "$TEAMAI_TEST_ROOT/opt/teamai/upgrade.json" ;;
   "-m app.installer install") echo "install in $PWD with $PATH" >>"$CALLS"
     perl -e 'use Fcntl ":flock"; open(my $h, "<", $ENV{HOME}) or exit 3; exit(flock($h, LOCK_EX|LOCK_NB) ? 0 : 1)' || echo held >"$FAKE/lock-at-the-end" ;;
@@ -375,7 +375,7 @@ def test_an_upgrade_prepares_the_new_version_beside_the_old(mac):
 def test_an_older_version_is_refused(mac):
     mac.install("0.5.10")
     mac.run()
-    assert mac.code == 1 and "newer than the 0.5.0" in mac.said
+    assert mac.code == 1 and "newer than the 0.5.1" in mac.said
 
 
 def test_an_interrupted_upgrade_is_put_right_first_and_gets_a_python_if_it_needs_one(mac):

@@ -27,6 +27,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # the installs below run other people's code; the action signs git in itself
 
       - uses: actions/setup-python@v5
         with:

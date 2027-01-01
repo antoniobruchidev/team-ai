@@ -341,21 +341,21 @@ describe('Shell windows', () => {
     expect(await screen.findByText('Locked')).toBeTruthy()
   })
 
-  it('pagehide sends a beacon that ends this tab\'s unlock on the server', async () => {
+  it('pagehide sends a request that outlives the page and ends this tab\'s unlock on the server', async () => {
     useShell.setState({ unlock: 'tok/1+' })
-    const beacon = vi.fn(() => true)
-    Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true })
+    const sent = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', sent)
     function Probe() {
       useShellAutoLock()
       return null
     }
     render(<Probe />)
     window.dispatchEvent(new Event('pagehide'))
-    expect(beacon).toHaveBeenCalledWith('/api/shell/lock?unlock=tok%2F1%2B')
-    beacon.mockClear()
+    expect(sent).toHaveBeenCalledWith('/api/shell/lock', { method: 'POST', keepalive: true, headers: { 'X-Shell-Unlock': 'tok/1+' } })
+    sent.mockClear()
     useShell.setState({ unlock: null })
     window.dispatchEvent(new Event('pagehide'))
-    expect(beacon).not.toHaveBeenCalled()
+    expect(sent).not.toHaveBeenCalled()
   })
 
   it('back before 30 s keeps the unlock', async () => {

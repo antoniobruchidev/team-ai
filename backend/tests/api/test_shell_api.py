@@ -8,6 +8,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app.devices import public_id
 from app.api import shell as shell_api
 from app.main import create_app
 from app.shell.handoffs import ENTER_ARM_S
@@ -382,7 +383,7 @@ def test_forgetting_an_attached_unlocked_phone_ends_everything(shell, home, monk
     monkeypatch.setattr(service, "keys", keys)
     with phone.websocket_connect(f"/ws/shell/{hid}?unlock={token}") as ws:
         assert b"Log in" in _recv(ws.receive_bytes)
-        assert shell.delete(f"/api/devices/{phone.device}").status_code == 204
+        assert shell.delete(f"/api/devices/{public_id(phone.device)}").status_code == 204
         seen, code = _drain_to_close(ws)
         assert code == 4410
         assert not lock.check(phone.device, token)

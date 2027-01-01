@@ -638,6 +638,7 @@ def _make_owner_token(paths: Paths) -> None:
     file = paths.config / "owner_token"
     if not (_read(file) or "").strip():
         write_private(file, secrets.token_hex(32))
+        write_private(paths.config / "browser-sign-ins.json", "[]")  # a new token: nothing to replace at the first start
 
 
 def _request(request: urllib.request.Request, timeout: float) -> Any:

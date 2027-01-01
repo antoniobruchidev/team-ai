@@ -10,7 +10,7 @@ TeamAI is a ComfyUI-style canvas for agentic workflows run by one owner on their
 
 ## What you can do once paired
 
-The Operator can `notify` you and you can answer: reply to a bot message (or just write to the bot) and the message reaches that workflow's Operator, which can relay it into a waiting Human input.
+The Operator can `notify` you and you can answer: reply to a bot message (or just write to the bot) and the message reaches that workflow's Operator, which can relay it into a waiting Human input. An answer counts only for a question that was already waiting when you wrote it, and only once.
 
 Proposals and write approvals also arrive here, with `Approve` / `Reject` buttons (see the Approvals page).
 
@@ -24,4 +24,4 @@ Run 3f2a1c9b0e7d.
 I will keep messaging until you reply or tap Acknowledge.
 ```
 
-It is re-sent with growing gaps (5 min, doubling, up to 30 min by default; the Operator node's `escalation_interval_s` and `escalation_cap_s` change that) until you acknowledge it: tap `Acknowledge` under the message, reply to it, or press `Acknowledge` on the Operator node in the canvas. The run's timeline shows who acknowledged and how.
+It is re-sent with growing gaps (5 min, doubling, up to 30 min by default; the Operator node's `escalation_interval_s` and `escalation_cap_s` change that, up to an hour each) until you acknowledge it: tap `Acknowledge` under the message, reply to it, or press `Acknowledge` on the Operator node in the canvas. The run's timeline shows who acknowledged and how.

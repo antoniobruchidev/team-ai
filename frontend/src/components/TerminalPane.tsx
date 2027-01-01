@@ -2,6 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { signedSocket } from '../api/signIn'
 import { SHELL_LOCKED, terminalSocketUrl } from '../api/ws'
 import { AGENT_LABEL, modeLimit, useOperator } from '../store/operator'
 import { copyText } from './copyText'
@@ -126,7 +127,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen, s
       if (text !== null) void copyText(text)
       return true
     })
-    const ws = new WebSocket(socketUrl ?? terminalSocketUrl(slug))
+    const ws = signedSocket(socketUrl ?? terminalSocketUrl(slug))
     ws.binaryType = 'arraybuffer'
     const encoder = new TextEncoder()
 

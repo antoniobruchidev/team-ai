@@ -61,6 +61,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch }}
+          persist-credentials: false # the installs below run other people's code; the action signs git in itself
 
       # The build runs only on the commit the owner approved: a push after the
       # approval makes the branch head differ, and the job stops here.

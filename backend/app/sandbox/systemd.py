@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from app.nolinks import FOLDER, Folder, open_unlinked
 
-from .command import DNS_FORWARD, MAX_MOUNTS, build_command, lay_out
+from .command import DNS_FORWARD, MAX_MOUNTS, build_command, env_args, lay_out
 from .core import CHECK_AGAIN_S, Limits, Mount, NetworkLooks, SandboxUnavailable, mb_text
 from .interpreter import InterpreterFolders
 from .interpreter import last_line as _last_line
@@ -91,6 +91,19 @@ def _sweep_hand_overs() -> None:
                 pass
 
 
+def _open_text(data: bytes) -> int:
+    """An open file with this in it, which has no name on disk."""
+    fd = os.memfd_create("teamai-env", os.MFD_CLOEXEC)
+    try:
+        with open(fd, "wb", closefd=False) as f:
+            f.write(data)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 class _HandOver:
     """The folders of a run's mounts, opened here and handed to the run's FETCH_SCRIPT, once, by a socket in the user's
     runtime folder (no node may be given a folder there).
@@ -98,7 +111,7 @@ class _HandOver:
     Callers give the real path they checked: a link there now was put later, perhaps by a run that may write in a
     folder above."""
 
-    def __init__(self, mounts: list[Mount]):
+    def __init__(self, mounts: list[Mount], env: dict[str, str] | None = None):
         self.held: list[int] = []
         self.folder: str | None = None
         self.lock = -1  # on the folder, for as long as it is in use: see _sweep_hand_overs
@@ -110,6 +123,8 @@ class _HandOver:
                 except OSError as e:
                     why = "there is a link on the way to it" if e.errno == errno.ELOOP else e.strerror
                     raise SandboxUnavailable(f"{m.host} cannot be given to the run: {why}") from None
+            if env:
+                self.held.append(_open_text(env_args(env)))
             try:
                 self.folder = tempfile.mkdtemp(prefix=HAND_OVER_PREFIX, dir=f"/run/user/{os.getuid()}")
                 self.lock = os.open(self.folder, FOLDER)
@@ -379,7 +394,7 @@ class SystemdSandbox(NetworkLooks, InterpreterFolders):
         nameserver = self._nameserver() if network else None
         slice_oom = await self._slice_oom()
         unit = self._unit_name()
-        hand_over = _HandOver(mounts) if mounts else None
+        hand_over = _HandOver(mounts, env) if mounts or env else None
         try:
             cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                                 mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,

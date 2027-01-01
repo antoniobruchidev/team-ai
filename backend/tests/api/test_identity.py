@@ -8,6 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.api.identity import Principal
 from app.main import create_app
 from app.tokens import TokenStore, main
+from conftest import browser_sign_in, signed_in_by
 
 
 def test_untokened_request_is_nobody(settings):
@@ -20,21 +21,21 @@ def test_untokened_request_is_nobody(settings):
         assert exc.value.code == 4401
 
 
-def test_bearer_and_cookie_both_identify_owner(settings):
+def test_bearer_and_a_browser_both_identify_owner(settings):
     with TestClient(create_app(settings)) as c:
         token = c.app.state.tokens.owner_token()
         assert c.get("/api/workflows", headers={"Authorization": f"Bearer {token}"}).status_code == 200
-        r = c.get(f"/login?token={token}", follow_redirects=False)
-        assert r.status_code == 303 and "harness_owner=" in r.headers["set-cookie"]
-        assert c.get("/api/workflows").status_code == 200  # cookie jar now carries it
+        browser_sign_in(c)
+        assert c.get("/api/workflows").status_code == 200
+        assert token not in [*c.cookies.values(), c.headers["X-TeamAI-Key"]]
 
 
 @pytest.mark.parametrize("workflow, opens", [("example-loop", "/?workflow=example-loop"), ("", "/"),
                                              ("//evil.example", "/"), ("a%26b=c", "/"), ("a%0d%0ax", "/")])
 def test_a_sign_in_link_can_open_a_workflow(settings, workflow, opens):
     with TestClient(create_app(settings)) as c:
-        r = c.get(f"/login?token={c.app.state.tokens.owner_token()}&workflow={workflow}", follow_redirects=False)
-        assert r.status_code == 303 and r.headers["location"] == opens
+        r = c.get(f"/login?token={c.app.state.tokens.owner_token()}&workflow={workflow}")
+        assert signed_in_by(r)["to"] == opens
 
 
 def test_login_with_wrong_token_is_403(settings):
@@ -60,7 +61,7 @@ def test_websocket_accepts_query_token(settings):
          ("192.0.2.4:5", "GET", "/login?token=SECRET&pair=SECRET", "1.1", 303)),
         ("uvicorn.error", '%s - "WebSocket %s" [accepted]', ("1.2.3.4:5", "/ws/runs/r?x=1&token=SECRET")),
         ("uvicorn.error", '%s - "WebSocket %s" [accepted]',
-         ("192.0.2.4:5", "/ws/shell/h?token=SECRET&unlock=SECRET")),  # the shell unlock (spec Part 3)
+         ("192.0.2.4:5", "/ws/shell/h?token=SECRET&unlock=SECRET&media=SECRET")),  # the shell unlock (spec Part 3)
     ],
 )
 def test_tokens_in_urls_are_hidden_from_the_server_logs(settings, logger, msg, args):
@@ -125,21 +126,21 @@ def test_non_ascii_token_is_nobody_not_a_500(settings):
 def test_cookie_writes_and_websockets_need_an_allowed_origin(settings):
     with TestClient(create_app(settings)) as c:
         token = c.app.state.tokens.owner_token()
-        c.get(f"/login?token={token}", follow_redirects=False)
+        protocols = ["teamai", f"teamai-key.{browser_sign_in(c)['key']}"]
         wf = c.post("/api/workflows", json={"name": "Flow"}, headers={"Origin": "http://localhost:7441"})
         assert wf.status_code == 201  # creates slug "flow"
         # a page from another origin cannot write with the cookie
         r = c.post("/api/workflows", json={"name": "Other"}, headers={"Origin": "http://localhost:9999"})
         assert r.status_code == 403
-        # safe reads with the cookie are not origin-gated
+        # safe reads are not origin-gated
         assert c.get("/api/workflows", headers={"Origin": "http://localhost:9999"}).status_code == 200
-        # websockets are, and the cookie jar carries the owner cookie set above
+        # websockets are, and the browser is signed in above
         with pytest.raises(WebSocketDisconnect) as exc:
-            with c.websocket_connect("/ws/workflows/flow", headers={"Origin": "http://localhost:9999"}) as ws:
+            with c.websocket_connect("/ws/workflows/flow", protocols, headers={"Origin": "http://localhost:9999"}) as ws:
                 ws.receive_text()
         assert exc.value.code == 4401
-        with c.websocket_connect("/ws/workflows/flow", headers={"Origin": "http://localhost:7441"}):
-            pass  # an allowed origin connects
+        with c.websocket_connect("/ws/workflows/flow", protocols, headers={"Origin": "http://localhost:7441"}) as ws:
+            assert ws.accepted_subprotocol == "teamai"  # an allowed origin connects, and is not told its key
         # a Bearer client is unaffected by Origin
         r = c.post("/api/workflows", json={"name": "Third"},
                    headers={"Origin": "http://localhost:9999", "Authorization": f"Bearer {token}"})
@@ -172,9 +173,9 @@ def test_operator_token_refused_when_forwarded(client, operator, header):
 
 def test_login_accepts_the_remote_token(client):
     remote = client.app.state.tokens.remote_token()
-    r = client.get(f"/login?token={remote}", follow_redirects=False)
-    assert r.status_code == 303
-    assert f"harness_owner={remote}" in r.headers["set-cookie"]
+    r = client.get(f"/login?token={remote}")
+    assert r.status_code == 200 and remote not in r.headers["set-cookie"] + r.text
+    assert client.app.state.browser_sessions.find(r.cookies["teamai_session"], signed_in_by(r)["key"]).via == "remote"
 
 
 def test_rotate_remote_invalidates_the_old_one(client):
@@ -188,8 +189,7 @@ def test_rotate_remote_invalidates_the_old_one(client):
 
 def test_same_origin_cookie_write_is_allowed(settings):
     with TestClient(create_app(settings)) as c:
-        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
-        c.headers.pop("Authorization", None)
+        browser_sign_in(c, c.app.state.tokens.remote_token())
         same = c.post("/api/workflows/nope/operator/stop", headers={"Origin": "http://testserver"})
         assert same.status_code != 403
         evil = c.post("/api/workflows/nope/operator/stop", headers={"Origin": "http://evil.example"})
@@ -218,12 +218,11 @@ def test_operator_channel_ws_refused_from_another_host(settings):
 
 def test_same_origin_websocket_is_allowed(settings):
     with TestClient(create_app(settings)) as c:
-        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
-        c.headers.pop("Authorization", None)
-        with c.websocket_connect("/ws/runs/nope", headers={"Origin": "http://testserver"}) as ws:
+        key = browser_sign_in(c, c.app.state.tokens.remote_token())["key"]
+        with c.websocket_connect("/ws/runs/nope", ["teamai", f"teamai-key.{key}"], headers={"Origin": "http://testserver"}) as ws:
             msg = _bounded_receive(ws, receive=ws.receive)  # past the identity check
             assert not (msg["type"] == "websocket.close" and msg.get("code") == 4401)
-        with c.websocket_connect("/ws/runs/nope", headers={"Origin": "http://evil.example"}) as ws:
+        with c.websocket_connect("/ws/runs/nope", ["teamai", f"teamai-key.{key}"], headers={"Origin": "http://evil.example"}) as ws:
             with pytest.raises(WebSocketDisconnect) as exc:
                 _bounded_receive(ws)
             assert exc.value.code == 4401
@@ -235,10 +234,9 @@ def test_same_origin_websocket_is_allowed(settings):
 ])
 def test_origin_matching_host_ignores_scheme(settings, origin, extra):
     with TestClient(create_app(settings)) as c:
-        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
-        c.headers.pop("Authorization", None)
+        browser_sign_in(c, c.app.state.tokens.remote_token())
         r = c.post("/api/workflows/nope/operator/stop", headers={"Origin": origin, **extra})
-        assert r.status_code != 403
+        assert r.status_code not in (401, 403)
 
 
 def _no_backend(url, token, body):

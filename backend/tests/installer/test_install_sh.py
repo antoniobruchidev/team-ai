@@ -21,7 +21,7 @@ from app.installer import service
 from app.installer.state import Paths
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 OLDER = "0.3.1"
 RELEASES = "https://github.com/antoniobruchidev/team-ai/releases/download"
 UBUNTU_2404 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
@@ -70,10 +70,11 @@ while read -r name; do [ "$name" = "$last" ] && { echo "install ok installed"; e
 echo "no packages found matching $last" >&2; exit 1""",
     "git": r"""
 for last; do :; done
+[[ " $* " == *" rev-parse HEAD "* ]] && { cat "$FAKE/commit"; exit 0; }
 [[ " $* " == *" clone "* ]] || { echo "UNSTUBBED git $*" >>"$CALLS"; exit 97; }
 [ -e "$last" ] && { echo "destination path already exists" >&2; exit 128; }
 mkdir -p "$last/backend" "$last/scripts"
-echo 'VERSION="0.5.0"' >"$last/scripts/install.sh"
+echo 'VERSION="0.5.1"' >"$last/scripts/install.sh"
 echo "fastapi==1 --hash=sha256:00" >"$last/backend/requirements.lock" """,
     "curl": r"""
 while [ $# -gt 0 ]; do case "$1" in -o) to="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
@@ -101,7 +102,7 @@ esac"""
 VENV_PYTHON = r"""
 case "$*" in
   "-m pip install "*) [ ! -e "$FAKE/pip-fails" ] ;;
-  "-c import app.main"|"-c import app.installer")
+  "-c import app.main as m; m.app"|"-c import app.installer")
     if [ -e "${0%/bin/python}/killed-by" ]; then kill -s "$(cat "${0%/bin/python}/killed-by")" $$; fi
     [ ! -e "$FAKE/imports-fail" ] && [ ! -e "${0%/bin/python}/broken" ] ;;
   "-m app.installer recover") echo "recover in $PWD from $(readlink /proc/self/fd/0)" >>"$CALLS"
@@ -232,7 +233,7 @@ class Machine:
 
 
 def run_installer(tmp_path: Path, *, stubs: dict[str, str], answers: str = "", os_release: str = UBUNTU_2404,
-                  terminal: bool = True, env: dict[str, str] | None = None) -> Result:
+                  terminal: bool = True, env: dict[str, str] | None = None, script: str | None = None) -> Result:
     machine = Machine(tmp_path)
     (machine.root / "etc/os-release").write_text(os_release)
     environ = {**machine.environment(stubs), **(env or {})}
@@ -257,7 +258,7 @@ def run_installer(tmp_path: Path, *, stubs: dict[str, str], answers: str = "", o
         reader = threading.Thread(target=drain)
         reader.start()
         try:
-            r = subprocess.run(["/bin/bash"], input=SCRIPT.read_text(), text=True, env=environ, cwd=machine.home,
+            r = subprocess.run(["/bin/bash"], input=script or SCRIPT.read_text(), text=True, env=environ, cwd=machine.home,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, timeout=60)
         finally:
             os.close(side)
@@ -825,6 +826,27 @@ def test_bad_checksum_stops(tmp_path, machine):
     assert not (machine.opt / "app").exists() and not (machine.opt / "app.next/frontend").exists()
 
 
+def pinned(commit: str, sum_: str) -> str:
+    """The script as build-release.sh fills it in."""
+    text = SCRIPT.read_text()
+    assert text.count('\nCOMMIT=""\n') == text.count('\nWEB_SHA256=""\n') == 1
+    return text.replace('\nCOMMIT=""\n', f'\nCOMMIT="{commit}"\n').replace('\nWEB_SHA256=""\n', f'\nWEB_SHA256="{sum_}"\n')
+
+
+def test_the_released_script_installs_only_the_release_it_was_made_for(tmp_path, machine):
+    archive = machine.fake / f"release/teamai-frontend-{VERSION}.tar.gz"
+    good = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (machine.fake / "commit").write_text("a" * 40 + "\n")
+    r = run_installer(tmp_path, stubs=WORLD, answers="y\n", script=pinned("b" * 40, good))  # somebody moved the tag
+    assert r.code == 1 and "not the TeamAI" in r.said and not (machine.opt / "app").exists() and not r.called("curl")
+    # somebody replaced the web pages, and their checksum beside them
+    r = run_installer(tmp_path, stubs=WORLD, script=pinned("a" * 40, "0" * 64))
+    assert r.code == 1 and "checksum" in r.said and not (machine.opt / "app").exists()
+    r = run_installer(tmp_path, stubs=WORLD, script=pinned("a" * 40, good))
+    assert_handed_over(r, machine, "app")
+    assert not any(c.endswith(".sha256") for c in r.called("curl"))
+
+
 @pytest.mark.parametrize("text", ["", "not a checksum\n"])
 def test_unreadable_checksum_stops(tmp_path, machine, text):
     (machine.fake / f"release/teamai-frontend-{VERSION}.tar.gz.sha256").write_text(text)
@@ -902,7 +924,7 @@ def test_broken_environment_stays_until_the_new_one_works(tmp_path, machine):
 
 
 def test_older_version_is_refused(tmp_path, machine):
-    machine.install("0.10.0")  # newer than 0.5.0, though not as text
+    machine.install("0.10.0")  # newer than 0.5.1, though not as text
     r = refused(tmp_path, machine)
     assert "0.10.0" in r.said and VERSION in r.said
 

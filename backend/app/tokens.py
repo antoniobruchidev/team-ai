@@ -3,10 +3,12 @@ import hmac
 import os
 import re
 import secrets
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
 from app.api.identity import Principal
+from app.browser_sessions import FILE as SESSIONS_FILE, BrowserSessions
 from app.config import Settings, get_settings
 from app.engine.boxes import SEP as BOX_SEP
 
@@ -15,16 +17,29 @@ BOX_PATH_MAX = 200  # a token file's name: well under the filesystem's 255
 
 
 def _write_secret(path: Path, value: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(value)
-    path.chmod(0o600)
+    """A whole new file, private from its first byte, whoever could read or write one that was there."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def keep_private(tokens_dir: Path) -> None:
+    """Only the owner may look in the token folder, whatever the umask was when it was made."""
+    tokens_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if tokens_dir.stat().st_mode & 0o077:
+        tokens_dir.chmod(0o700)
 
 
 class TokenStore:
     def __init__(self, tokens_dir: Path):
         self.dir = tokens_dir
+        keep_private(tokens_dir)
         self._owner_file = tokens_dir / "owner_token"
         self._remote_file = tokens_dir / "remote_token"
         self._operators = tokens_dir / "operators"
@@ -36,9 +51,30 @@ class TokenStore:
             token = self._owner_file.read_text().strip()
             if token:
                 return token
+        token = self.rotate_owner()
+        self._mark_sessions()  # a new token: nothing to replace at the first start
+        return token
+
+    def _mark_sessions(self) -> None:
+        if not (self.dir / SESSIONS_FILE).exists():
+            _write_secret(self.dir / SESSIONS_FILE, "[]")
+
+    def rotate_owner(self) -> str:
         token = secrets.token_hex(32)
         _write_secret(self._owner_file, token)
         return token
+
+    def replace_old_owner_token(self) -> bool:
+        """Once, at the first start after 0.5.0: until then the owner's cookie held the token, and a browser sends a
+        cookie to every port of a host. The file of browser sessions, which 0.5.0 did not have, says it was done.
+        Whoever makes an owner token before the first start makes that file too."""
+        if (self.dir / SESSIONS_FILE).exists():
+            return False
+        old = self._owner_file.is_file()
+        if old:
+            self.rotate_owner()
+        self._mark_sessions()
+        return old
 
     def remote_token(self) -> str:
         """The owner's token for the phone; separate so it can be rotated alone."""
@@ -158,7 +194,7 @@ def _ask_backend(url: str, token: str, body: dict) -> dict:
     r = httpx.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=5,
                    trust_env=False)  # loopback: never through a proxy from the environment
     r.raise_for_status()
-    return r.json()
+    return r.json() if r.content else {}
 
 
 def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) -> None:
@@ -170,6 +206,7 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     url.add_argument("--base", default=None, help="replaces http://localhost:<port>")
     url.add_argument("--workflow", default=None, help="the workflow that the owner's link opens")
     sub.add_parser("rotate-remote", help="replace the remote token; the old one stops working")
+    sub.add_parser("rotate-owner", help="replace the owner token and sign out every browser")
     args = parser.parse_args(argv)
     settings = settings or get_settings()
     if args.cmd == "url":
@@ -194,6 +231,14 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     elif args.cmd == "rotate-remote":
         TokenStore(settings.tokens_dir).rotate_remote()
         print("remote token rotated; sign the phone in again with: scripts/login.sh --remote --base <url>")
+    elif args.cmd == "rotate-owner":
+        store = TokenStore(settings.tokens_dir)
+        try:  # the running backend also closes what the browsers have open
+            ask(f"http://127.0.0.1:{settings.port}/api/devices/sign-out-browsers", store.owner_token(), {})
+        except Exception:  # noqa: BLE001 - not running, or an old backend: it reads the files again
+            store.rotate_owner()
+            BrowserSessions(settings.tokens_dir).end_all()
+        print("owner token replaced and every browser signed out; sign in again with: scripts/login.sh")
 
 
 if __name__ == "__main__":

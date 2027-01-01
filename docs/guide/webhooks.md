@@ -17,7 +17,7 @@ Only you make, rotate or delete webhooks. The Operator can read its own workflow
 - `X-TeamAI-Timestamp`: the time as unix seconds.
 - `X-TeamAI-Signature`: `sha256=<hex>`, where the hex is HMAC-SHA256 with the webhook's secret over the text `"<timestamp>."` followed by the raw body bytes. Upper- or lower-case hex is accepted.
 
-The timestamp must be within 5 minutes of the server's clock, and each signed post is accepted once, so a captured request cannot be replayed. Sign the exact bytes you send:
+The timestamp must be within 5 minutes of the server's clock, and each signed post is accepted once, also after a restart, so a captured request cannot be replayed. Sign the exact bytes you send:
 
 ```sh
 SECRET='<the secret shown when the webhook was made>'

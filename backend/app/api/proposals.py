@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
-from app.api.identity import Principal, principal, require_owner, require_write
+from app.api.identity import Principal, from_this_machine, principal, require_owner, require_write
 from app.deployer.inputs import DeployRefused
 from app.deployer.transport import TransportError
 from app.deployer.proposals import AgentsChoice, DeployProposal, PushProposal, RemoveProposal, UpdateProposal
@@ -12,6 +12,7 @@ from app.library.proposals import (
     ProfileProposal, ProposalDecided, ProposalError, ProposalNotFound, RegistryProposal, ServiceStopProposal,
     SitesProposal,
 )
+from app.shell.lock import shell_allowed
 
 router = APIRouter()
 
@@ -149,8 +150,20 @@ async def _decide(request: Request, p: Principal, id: int, approved: bool, reaso
         raise HTTPException(409, "the proposal is already decided")
 
 
+# The phone app looks for "the shell password" in it (mobile/src/proposals.ts).
+LOCKED_FOLDER = ("This gives the workflow access to a folder of the computer, {}. From another device that needs the shell "
+                 "password: unlock the shell here first, then approve again.")
+DESK_FOLDER = ("This gives the workflow access to a folder of the computer, {}. Approve it on the computer that TeamAI "
+               "runs on.")
+
+
 @router.post("/proposals/{id}/approve")
 async def approve(id: int, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    state = request.app.state
+    if not from_this_machine(request) and (new := await state.proposals.new_folders(id)):
+        shell = state.settings.shell_handoff
+        if not (shell and shell_allowed(request, p, state.shell_lock)):
+            raise HTTPException(403, (LOCKED_FOLDER if shell else DESK_FOLDER).format(", ".join(new)))
     return await _decide(request, p, id, True, None, await read_approval(request))
 
 

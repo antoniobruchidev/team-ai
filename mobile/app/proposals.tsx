@@ -8,7 +8,8 @@ import { latest } from '@/latest';
 import { Markdown } from '@/Markdown';
 import { clip } from '@/markdown';
 import { startPolling } from '@/polling';
-import { actions, detail, refusalText, rows, sameData, type Limits, type Proposal, type Review, type Row } from '@/proposals';
+import { useUnlock } from '@/unlock';
+import { actions, detail, refusalText, rows, sameData, unlockedWhenAsked, type Limits, type Proposal, type Review, type Row } from '@/proposals';
 import { loadCounts } from '@/stores/counts';
 import { MONO } from '@/mono';
 import { colors } from '@/theme';
@@ -185,7 +186,9 @@ function ProposalView({ id, row, onDecided, reload }: { id: number; row: Row | n
     setError('');
     setNotApplied('');
     try {
-      const after = await api<Proposal>(`/api/proposals/${id}/${verb}`, { method: 'POST' });
+      const path = `/api/proposals/${id}/${verb}`;
+      const after = await unlockedWhenAsked((unlock) => api<Proposal>(path, { method: 'POST', unlock }), useUnlock.getState());
+      if (after === null) return; // the password sheet was closed: it still waits
       if (after?.not_applied) {
         // Nothing changed and it is still pending: say why.
         setNotApplied(after.not_applied);

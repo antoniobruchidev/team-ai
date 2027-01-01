@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, transcript, tv, voice, waits, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
-from app.api.identity import DeviceCutoff, principal
+from app.api.identity import DeviceCutoff, OldCookie, principal
+from app.browser_sessions import BrowserSessions
 from app.deployer.folders import ServerFolders
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -51,7 +52,7 @@ from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.nolinks import PathChanged
-from app.operator.escalation import EscalationService
+from app.operator.escalation import LONGEST_S, EscalationService
 from app.operator.handed import HandedFiles
 from app.operator.launcher import Launcher
 from app.providers.keys import KeySource
@@ -96,6 +97,10 @@ from app.voice.transcriber import Transcriber
 log = logging.getLogger(__name__)
 # On the SPA's index.html (and in Vite dev): what the app's frames may load or navigate to.
 SPA_CSP = "frame-src 'self' blob: data:"
+
+
+NOT_FROM_TELEGRAM = ("This gives access to a new folder of the computer. Approve it in TeamAI, on the computer or with the "
+                     "shell unlocked.")
 
 
 class QuietGesturePolls(logging.Filter):
@@ -154,6 +159,8 @@ SHELL_NO_PASSWORD_WARNING = ("No shell password is set: remote devices are refus
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = app.state.settings
+    if app.state.tokens.replace_old_owner_token():
+        log.warning("the owner token was replaced, once: every browser has to sign in again")
     box = await sandbox_mod.start_sandbox(settings)  # through the module: tests patch it
     sandbox_mod.set_sandbox(box)
     app.state.sandbox = box
@@ -169,6 +176,7 @@ async def lifespan(app: FastAPI):
     run_store = RunStore(settings.data_dir / "runs.sqlite", default_agent=settings.default_operator_agent)
     await run_store.open()
     try:
+        app.state.webhook_taken = await run_store.signed_posts()
         await run_store.mark_interrupted()
         await run_store.deployments_interrupted()
         await run_store.deploy_servers_setup_old(HELPER_VERSION)  # states are stored: an upgrade re-judges them
@@ -217,11 +225,21 @@ async def lifespan(app: FastAPI):
                     continue
                 await gate.approve_workflow(wf, app.state.registry, "seed")
             await run_store.tg_state_set("code_gate_seeded", "1")
-        for row in app.state.workflow_store.list():  # what is left unapproved on disk is seen
+        saved = []
+        for row in app.state.workflow_store.list():
             try:
-                wf = app.state.workflow_store.load(row["slug"])
+                saved.append(app.state.workflow_store.load(row["slug"]))
             except (OSError, ValueError):
                 continue
+        if await run_store.tg_state_get("code_texts_marked") is None:
+            await gate.forget_unmarked(
+                saved, [v.spec.model_dump(mode="json") for v in app.state.library.versions()], app.state.registry)
+            for wf in saved:  # what the workflows have now was given; later only the owner's saves and approvals count
+                await gate.remember_folders(wf, app.state.registry)
+            await run_store.tg_state_set("code_texts_marked", "1")
+        for wf in saved:
+            await gate.know_bodies(wf, app.state.registry)
+        for wf in saved:  # what is left unapproved on disk is seen
             await gate.record_unapproved(wf, app.state.registry)
         app.state.code_gate = gate
         manager.code_gate = gate
@@ -300,6 +318,7 @@ async def lifespan(app: FastAPI):
                 log.warning("ticket %s was left launching by a crash; marked launch_unknown", id)
             else:
                 log.warning("ticket %s was left %s by a crash; reopened", id, stranded.get(id))
+        await run_store.esc_shorten(LONGEST_S, time.time())  # those an older version stored
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         app.state.incidents = Incidents(run_store, app.state.superop, escalations)
@@ -374,8 +393,8 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - old test records left over must not stop the app
             log.exception("recovering or pruning node tests failed")
 
-        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool:
-            """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
+        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool | str:
+            """A tap on a page's Approve/Reject; True when it decided, or why it may not. A repeated or stale tap
             does nothing, and nothing raises into the Telegram poller."""
             try:
                 if kind == "write":
@@ -388,6 +407,8 @@ async def lifespan(app: FastAPI):
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 elif kind == "proposal":
+                    if approved and await proposal_service.new_folders(ref):
+                        return NOT_FROM_TELEGRAM
                     if await proposal_service.start_decision(ref, approved, "telegram", page):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
@@ -537,7 +558,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="Harness Canvas", lifespan=lifespan)
+    app = FastAPI(title="Harness Canvas", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
     _hide_tv_tokens()
     app.state.settings = settings or get_settings()
@@ -582,6 +603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.preview_tasks = {}
     app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")
     app.state.pair_codes = PairCodes()
+    app.state.browser_sessions = BrowserSessions(settings.tokens_dir)
     app.state.device_notices = set()  # the Telegram lines in flight, so none is collected early
 
     def device_waiting(row: dict) -> None:
@@ -595,11 +617,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.devices.on_waiting = device_waiting
     app.state.shell_lock = ShellLock(settings.tokens_dir)
-    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks)
+    # Deny and Forget end that device's sign-in and shell unlock (looked up at call time: tests swap the lock's clocks)
     # and drop its desktop tabs' gesture leases at once.
     def device_forgotten(device: str) -> None:
         app.state.shell_lock.end(device)
         app.state.canvas_gestures.forget_device(device)
+        app.state.browser_sessions.end_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv, waits, push):
@@ -611,6 +634,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
+    app.add_middleware(OldCookie)
     app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
@@ -658,4 +682,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def __getattr__(name: str):
+    """`app.main:app` for uvicorn, made when it is asked for: importing this module touches no folder of the owner."""
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()["app"] = made = create_app()
+    return made

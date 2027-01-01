@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator, model_va
 from app.nodes.builtin.agent_step import AgentStepConfig
 from app.agents.profiles import Profile, ProfileStore, agent_step_uses, box_agent_uses, sync_profile_users
 from app.api.limits import LimitsRequest, ceiling_problem
+from app.engine.codegate import folders_of
 from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
 from app.engine.graph import BoxAgent, Node, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring, texts_for_node
@@ -384,6 +385,9 @@ class ProposalNotFound(KeyError):
     pass
 
 
+A_FOLDER = "one that its code names"
+
+
 class ApprovalRefused(Exception):
     """The approval cannot go ahead as asked. `status` and `detail` are the HTTP answer. Not `final`
     (keys to paste, an operation running): nothing is recorded and the proposal stays as it was.
@@ -463,7 +467,7 @@ class ProposalService:
             return await self._submit_extra(slug, kind, body, page=page, operator=operator)
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
-            title, texts, folders = self._code_target(slug, proposal)
+            title, texts, folders, named = self._code_target(slug, proposal)
             what, secrets, packages, services, timeout = "run new code", [], [], "", ""
             registry_name, new_families, tested = "", "", ""
             node_type, config = self._code_config(slug, proposal)
@@ -471,7 +475,8 @@ class ProposalService:
             limits = _limits_text(getattr(config, "limits", None))
             # The node's type at submit, on record: what the texts were made for (a review reads them so).
             stored = {**proposal.model_dump(mode="json"),
-                      "node_type": self._code_node(self.workflow_store.load(slug), proposal.node_id)[1].type}
+                      "node_type": self._code_node(self.workflow_store.load(slug), proposal.node_id)[1].type,
+                      "folders": named}
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
             # Checked under the lock an approval publishes under: no check sees a publish half done.
@@ -1721,12 +1726,12 @@ class ProposalService:
         _, node = self._code_node(wf, proposal.node_id)
         return self.registry.get(node.type), self.registry.parse_config(node.type, node.config)
 
-    def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
-        """(title, texts to approve, the folders shown for them): the very folders in the texts."""
+    def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str, list]:
+        """(title, texts to approve, the folders shown for them, and the same as data): the very folders in the texts."""
         with one_lookup():
             return self._look_at_code(slug, proposal)
 
-    def _look_at_code(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
+    def _look_at_code(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str, list]:
         try:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):
@@ -1758,7 +1763,7 @@ class ProposalService:
             raise ProposalError("case.effect must equal the node's saved effect")
         # An inner node's title already names its box (`Box › Shouter`); its path says which one.
         title = f"{node.title or node.id} ({node.id})" if inside else node.title or node.id
-        return title, texts, folder_text(wf, node, self.registry)
+        return title, texts, folder_text(wf, node, self.registry), folders_of(wf, node, self.registry)
 
     async def get(self, id: int) -> dict:
         row = await self.run_store.proposal_get(id)
@@ -1768,6 +1773,29 @@ class ProposalService:
 
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
         return [await self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
+
+    def _folders_of(self, row: dict) -> list:
+        """The folders a code proposal names; for one of an older version, those of its node if that is still the same."""
+        if (named := row["body"].get("folders")) is not None:
+            return named
+        try:
+            with one_lookup():
+                wf, node = self._code_node(self.workflow_store.load(row["workflow_slug"]), row["body"]["node_id"])
+                same = node is not None and texts_for_node(wf, node, self.registry) == row["code"]
+                return folders_of(wf, node, self.registry) if same else []
+        except Exception:  # noqa: BLE001 - the workflow or the node is not what it was: its next folder is asked for again
+            return []
+
+    async def new_folders(self, id: int) -> list[str]:
+        """The folders of the computer that approving this waiting proposal gives its workflow, or gives with another
+        access, where they really are. Only code names one. Not from Telegram, nor from a locked device."""
+        row = await self.run_store.proposal_get(id)
+        if row is None or row["kind"] != "code" or row["status"] not in ("pending", "failed"):
+            return []
+        named = row["body"].get("folders")
+        if named is None:  # of an older version, which did not say: whatever could name one counts
+            return [A_FOLDER] if any("\nkind:folder\n" in t or t.startswith(("storage:folder\n", "{")) for t in row["code"]) else []
+        return await self.code_gate.not_had(row["workflow_slug"], named)
 
     async def start_decision(self, id: int, approved: bool, via: str, page: int | None = None) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
@@ -1918,6 +1946,7 @@ class ProposalService:
             return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
+            await self.code_gate.add_folders(row["workflow_slug"], self._folders_of(row))
             return None
         if row["kind"] == "sites":
             await self._apply_sites(SitesProposal.model_validate(row["body"]))

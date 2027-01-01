@@ -14,7 +14,7 @@ from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.registry import Registry
 from app.nolinks import PathChanged, path_problem, real_path
-from app.sandbox.paths import managed_dir, managed_storage, refused_reason
+from app.sandbox.paths import SOCKET, managed_dir, managed_storage, refused_reason, socket_in
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -109,6 +109,8 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
     except OSError as exc:  # a link put there since the approval, for one
         raise NodeError(f"storage {w.port}: the folder cannot be opened ({exc.strerror})") from None
     with folder:
+        if w.kind == "folder" and (found := socket_in(folder)):
+            raise NodeError(f"storage {w.port}: {SOCKET.format(found)}")
         if writable and folder.free() < MIN_FREE_BYTES:
             raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
     return mount

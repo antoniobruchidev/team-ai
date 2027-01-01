@@ -1,10 +1,12 @@
 import asyncio
+import contextlib
 import functools
 import json
+import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, AsyncIterator, Iterable, Literal
 
 import aiosqlite
 from pydantic import BaseModel
@@ -99,12 +101,16 @@ CREATE TABLE IF NOT EXISTS super_messages (
 CREATE TABLE IF NOT EXISTS telegram_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, text TEXT NOT NULL,
     tg_message_id INTEGER, chat_id INTEGER, reply_to_tg INTEGER,
-    workflow_slug TEXT, escalation_id INTEGER, run_id TEXT, created REAL NOT NULL
+    workflow_slug TEXT, escalation_id INTEGER, run_id TEXT, created REAL NOT NULL, relayed_at REAL
 );
 CREATE TABLE IF NOT EXISTS approved_code (
     hash TEXT PRIMARY KEY, approved_at REAL NOT NULL, via TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS code_seen (hash TEXT PRIMARY KEY, seen_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS workflow_folders (
+    workflow_slug TEXT NOT NULL, written TEXT NOT NULL, real TEXT NOT NULL, access TEXT NOT NULL,
+    PRIMARY KEY (workflow_slug, written, real, access)
+);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
@@ -165,6 +171,9 @@ CREATE TABLE IF NOT EXISTS webhook_posts (
 CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
 CREATE TABLE IF NOT EXISTS webhook_post_ids(
     name TEXT, post_id TEXT, run_id TEXT, at REAL, PRIMARY KEY(name, post_id)
+);
+CREATE TABLE IF NOT EXISTS signed_posts (
+    name TEXT NOT NULL, signature TEXT NOT NULL, expires REAL NOT NULL, PRIMARY KEY(name, signature)
 );
 CREATE TABLE IF NOT EXISTS packages (
     slug TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, built_at REAL NOT NULL,
@@ -304,6 +313,11 @@ class RunStore:
 
     async def open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # The owner's messages and ids are in it. SQLite gives its -wal and -shm files the mode of this one.
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        for file in (self.path, *(self.path.with_name(self.path.name + end) for end in ("-wal", "-shm"))):
+            with contextlib.suppress(FileNotFoundError):
+                file.chmod(0o600)
         self._db = await aiosqlite.connect(self.path)
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
@@ -343,6 +357,10 @@ class RunStore:
                             ("held", "INTEGER NOT NULL DEFAULT 0")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE escalations ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(telegram_messages)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "relayed_at" not in have:  # when the message answered a Human input: it does so once
+            await self._db.execute("ALTER TABLE telegram_messages ADD COLUMN relayed_at REAL")
         async with self._db.execute("PRAGMA table_info(pods)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("bill_amount", "REAL"), ("bill_read_at", "REAL")):
@@ -1126,6 +1144,20 @@ class RunStore:
         return dict(row) if row is not None else None
 
     @_serialized
+    async def tg_take(self, id: int) -> bool:
+        """Mark an owner message as the answer to a question; False when it answered one before."""
+        cur = await self.db.execute(
+            "UPDATE telegram_messages SET relayed_at = ? WHERE id = ? AND relayed_at IS NULL", (time.time(), id))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def tg_give_back(self, id: int) -> None:
+        """The answer was not taken: the message may still answer."""
+        await self.db.execute("UPDATE telegram_messages SET relayed_at = NULL WHERE id = ?", (id,))
+        await self.db.commit()
+
+    @_serialized
     async def tg_out_by_tg_id(self, tg_message_id: int) -> dict | None:
         async with self.db.execute(
             "SELECT * FROM telegram_messages WHERE direction = 'out' AND tg_message_id = ?"
@@ -1155,6 +1187,44 @@ class RunStore:
             "INSERT OR IGNORE INTO approved_code (hash, approved_at, via) VALUES (?, ?, ?)",
             [(h, now, via) for h in hashes],
         )
+        await self.db.commit()
+
+    @_serialized
+    async def code_unapprove(self, hashes: list[str]) -> None:
+        await self.db.executemany("DELETE FROM approved_code WHERE hash = ?", [(h,) for h in hashes])
+        await self.db.commit()
+
+    @_serialized
+    async def folders_get(self, slug: str) -> set[tuple[str, str, str]]:
+        """(as written, real path, access) of the folders of the computer that the owner gave this workflow."""
+        async with self.db.execute("SELECT written, real, access FROM workflow_folders WHERE workflow_slug = ?", (slug,)) as cur:
+            return {tuple(row) async for row in cur}
+
+    @_serialized
+    async def folders_set(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> None:
+        await self.db.execute("DELETE FROM workflow_folders WHERE workflow_slug = ?", (slug,))
+        await self.db.executemany("INSERT INTO workflow_folders VALUES (?, ?, ?, ?)", [(slug, *f) for f in sorted(folders)])
+        await self.db.commit()
+
+    async def code_documents(self) -> AsyncIterator[dict]:
+        """What held code: each kept run's workflow and each proposal, one at a time. For the start, when nothing else
+        uses the database."""
+        for sql in ("SELECT DISTINCT workflow_snapshot FROM runs", "SELECT body FROM proposals"):
+            async with self.db.execute(sql) as cur:
+                async for row in cur:
+                    with contextlib.suppress(ValueError):
+                        yield json.loads(row[0])
+
+    @_serialized
+    async def code_proposals(self) -> list[dict]:
+        """Every proposal to approve a node's code: {"id", "node_type", "code"}."""
+        async with self.db.execute("SELECT id, body, code FROM proposals WHERE kind = 'code' AND code IS NOT NULL") as cur:
+            return [{"id": r["id"], "node_type": json.loads(r["body"]).get("node_type"), "code": json.loads(r["code"])}
+                    async for r in cur]
+
+    @_serialized
+    async def code_proposal_set(self, id: int, code: list[str]) -> None:
+        await self.db.execute("UPDATE proposals SET code = ? WHERE id = ?", (json.dumps(code), id))
         await self.db.commit()
 
     @_serialized
@@ -1198,7 +1268,8 @@ class RunStore:
     async def rename_workflow(self, old: str, new: str) -> None:
         """Moves every row of `old` to `new` in one transaction; run snapshots stay as recorded."""
         try:
-            for table in _SLUG_TABLES:
+            await self.db.execute("DELETE FROM workflow_folders WHERE workflow_slug = ?", (new,))
+            for table in ("workflow_folders", *_SLUG_TABLES):
                 await self.db.execute(f"UPDATE {table} SET workflow_slug = ? WHERE workflow_slug = ?", (new, old))
             await self.db.execute(
                 "UPDATE telegram_state SET value = ? WHERE key = 'last_selected' AND value = ?", (new, old)
@@ -1232,6 +1303,15 @@ class RunStore:
         )
         await self.db.commit()
         return cur.lastrowid
+
+    @_serialized
+    async def esc_shorten(self, longest_s: float, now: float) -> None:
+        """No open reminder waits longer than this for its next turn."""
+        await self.db.execute(
+            "UPDATE escalations SET interval_s = MIN(interval_s, ?), cap_s = MIN(cap_s, ?), next_send = MIN(next_send, ?)"
+            " WHERE acked_at IS NULL AND (interval_s > ? OR cap_s > ? OR next_send > ?)",
+            (longest_s, longest_s, now + longest_s, longest_s, longest_s, now + longest_s))
+        await self.db.commit()
 
     @_serialized
     async def esc_get(self, id: int) -> dict | None:
@@ -1885,6 +1965,25 @@ class RunStore:
                                    (name, post_id)) as cur:
             row = await cur.fetchone()
         return None if row is None else row["run_id"]
+
+    @_serialized
+    async def signed_posts(self) -> dict[tuple[str, str], float]:
+        """The signed posts taken and still fresh, as hooks_common.take keeps them: a restart forgets none."""
+        async with self.db.execute("SELECT name, signature, expires FROM signed_posts WHERE expires >= ?"
+                                   " ORDER BY expires", (time.time(),)) as cur:
+            return {(r["name"], r["signature"]): r["expires"] async for r in cur}
+
+    @_serialized
+    async def signed_post_add(self, name: str, signature: str, expires: float) -> None:
+        await self.db.execute("DELETE FROM signed_posts WHERE expires < ?", (time.time(),))
+        await self.db.execute("INSERT OR REPLACE INTO signed_posts (name, signature, expires) VALUES (?, ?, ?)",
+                              (name, signature, expires))
+        await self.db.commit()
+
+    @_serialized
+    async def signed_post_forget(self, name: str, signature: str) -> None:
+        await self.db.execute("DELETE FROM signed_posts WHERE name = ? AND signature = ?", (name, signature))
+        await self.db.commit()
 
     @_serialized
     async def webhook_post_id_add(self, name: str, post_id: str, run_id: str) -> None:

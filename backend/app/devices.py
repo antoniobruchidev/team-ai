@@ -1,7 +1,7 @@
 """Device approval (spec Part 4): an owner sign-in from another device must be allowed once.
 
 A device is a browser holding the `harness_device` cookie: a random id, which is a secret like a
-token. Its record is pending until the owner allows or denies it, or a one-time pair code from
+token. So no answer carries it: to others a device is its `public_id`. Its record is pending until the owner allows or denies it, or a one-time pair code from
 Connect phone allows it. The records live in `<tokens_dir>/devices.json` (mode 600, rewritten
 atomically); pair codes are in memory only. This module decides nothing about requests: the gate
 in app/api/identity.py does.
@@ -10,6 +10,7 @@ in app/api/identity.py does.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -29,6 +30,16 @@ PENDING_CAP = 20  # pending records kept; one client that drops its cookie canno
 PAIR_TTL_S = 600
 NAME_MAX = 60
 UA_MAX = 300
+
+
+def public_id(device_id: str) -> str:
+    """The name a device has in lists and routes: it tells nothing about the cookie."""
+    return hashlib.sha256(b"teamai-device:" + device_id.encode()).hexdigest()[:32]
+
+
+def shown(row: dict) -> dict:
+    """A record as others may see it."""
+    return {**row, "id": public_id(row["id"])}
 
 
 class DeviceStore:
@@ -125,6 +136,9 @@ class DeviceStore:
     def get(self, device_id: str) -> dict | None:
         row = self._devices.get(device_id)
         return dict(row) if row is not None else None
+
+    def by_public_id(self, public: str) -> str | None:
+        return next((i for i in list(self._devices) if public_id(i) == public), None)
 
     def _set(self, device_id: str, **fields) -> None:
         with self._lock:

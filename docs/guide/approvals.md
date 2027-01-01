@@ -6,7 +6,7 @@ Code the Operator wrote runs only once you approve it. Code you write yourself d
 
 ## Code proposals
 
-A code proposal (`propose_code`, for the code of a Python node the Operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new. The proposal's `effect` must equal the node's saved `effect`.
+A code proposal (`propose_code`, for the code of a Python node the Operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new, unless it would run there as something else or with other folders. The proposal's `effect` must equal the node's saved `effect`.
 
 Network, Storage and limits are approved the same way, as part of the code: a node's `network` and `lan` settings, its limits, and for each wired Storage node its kind, path and access. Changing any of them, or rewiring the node to a different Storage node, asks again. The card, the Telegram page and the phone page show `network: on`, and `home network: on` when `lan` is on. A Python node with none of these set keeps its existing approval.
 
@@ -30,7 +30,7 @@ A node proposal (`propose_node`) adds a library node or a new version. Approving
 
 ## Where proposals arrive
 
-- **Telegram:** a page with `Approve` / `Reject` under it, re-sent until you answer. It reads `wants to <what>. Effect: <read|write>. Reach: … Secrets: … Packages: … Why: …`, each field cut so the facts before the why always reach the phone: the title at 80 characters, the reach at 300 (a longer reach is refused when proposed), the why at 300, and the whole message below Telegram's 4096 limit. A text reply to a decision page, or a message sent while only decision pages are open, gets "Approve or reject with the buttons; text does not decide."
+- **Telegram:** a page with `Approve` / `Reject` under it, re-sent until you answer. It reads `wants to <what>. Effect: <read|write>. Reach: … Secrets: … Packages: … Why: …`, each field cut so the facts before the why always reach the phone: the title at 80 characters, the reach at 300 (a longer reach is refused when proposed), the why at 300, and the whole message below Telegram's 4096 limit. A text reply to a decision page, or a message sent while only decision pages are open, gets "Approve or reject with the buttons; text does not decide." A proposal that gives the workflow access to a new folder of the computer is not approved there: see [Security](security.md).
 - **Canvas:** the `Proposals` badge in the top bar opens the full case with the code (a diff for a new version) and `Approve` / `Reject` with an optional reason. A rejection's reason goes to the Operator.
 
 Only these buttons decide: the Operator's `answer` and a relayed message never approve anything. In `monitor` mode the proposal tools do not exist.

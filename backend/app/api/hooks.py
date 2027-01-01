@@ -4,7 +4,7 @@ dependency: the HMAC signature over the raw body is the route's only identity.""
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.api.runs import StartRequest, launch_run
-from app.hooks_common import parse_body, post_id, read_capped, release, reserve, signed, take, unreserve
+from app.hooks_common import keep_taken, parse_body, post_id, read_capped, release, reserve, signed, take, unreserve
 from app.nodes.builtin.webhook_input import TYPE, given_body
 from app.webhooks import webhook_input_problem
 
@@ -71,9 +71,10 @@ async def _start(request: Request, response: Response, name: str, hook: dict, va
     if not take(state.webhook_taken, name, request):  # no await between this check and the mark
         await refuse(409, "this post was already taken")
     try:
+        await keep_taken(store, state.webhook_taken, name, request)
         record = await launch_run(request, slug, StartRequest(), types={TYPE: given_body(value)})
     except HTTPException as exc:  # launch_run's own refusals: issues, serving, a vanished workflow
-        release(state.webhook_taken, name, request)
+        await release(store, state.webhook_taken, name, request)
         if not isinstance(exc.detail, str):  # the validation issues: the workflow, not the post, is at fault
             await store.webhook_post_add(name, 409, "the workflow does not validate", None)
             raise HTTPException(409, exc.detail)

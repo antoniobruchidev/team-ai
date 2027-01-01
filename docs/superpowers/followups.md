@@ -4,6 +4,11 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Phone
 
+- **Notifications go through the phone app; Telegram becomes the fallback** (owner, 2027-01-01, for the version after
+  0.5.1). With a device connected through the app, every notification goes to it: approvals (proposals, writes, node
+  tests), pages, budget and service notices, not only a waiting node. Telegram is for who has no app connected, and for
+  a push that could not be sent. The app needs screens for write approvals and node tests. Design first.
+
 - **Layout when the phone is upright** (2026-10-27, eyeball #24): the side panels cover most
   of the screen, leaving about half as canvas, and the minimap covers most of that.
 - **Export through the phone's share menu** (`navigator.share` with the file) instead of a
@@ -23,6 +28,12 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   is the filter.
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
   trusts. It must skip no node whose type has `spends_money`: a paid render asks every run.
+
+## Security
+
+- **An HTML page can tell another computer something** (L7). No CSP stops WebRTC or `<link rel=preconnect>`. Owner's
+  yes (2027-01-01), for a version after 0.5.1: no scripts and no `<link>` in the frame until the owner presses a button.
+- **An approval of 0.5.0 that could mean two things** is found only in what is still kept: workflows, runs, proposals.
 
 ## Sandbox
 

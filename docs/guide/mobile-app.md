@@ -2,7 +2,7 @@
 
 TeamAI has a phone app for Android and iPhone, in `mobile/` in the repository. It is a companion to the canvas on your machine, not a replacement: you talk to the Operators, decide the simple proposals and tickets, and look at what an agent handed you. This page says what it does, how to sign in and what asks for the shell password.
 
-The app is new. It has been written and its logic tested, but nobody has run it on a phone yet, so treat this page as what the code is meant to do. Building and installing it is described in `mobile/README.md`.
+The app is new, and it has been used on one iPhone and one Android phone so far. The Android app is attached to a [release](https://github.com/antoniobruchidev/team-ai/releases/tag/v0.5.0); building and installing it yourself is described in `mobile/README.md`.
 
 ## Signing in
 
@@ -84,6 +84,7 @@ Need the shell password:
 - speaking to it (a voice message sent to it);
 - answering a menu on its screen (the buttons below).
 - the text of a handed shell command, and running it.
+- approving a proposal that gives a workflow access to a new folder of the computer. An app older than this asks for no password and shows why it was refused: approve it in the browser then.
 
 Do not need it:
 

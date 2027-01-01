@@ -9,7 +9,7 @@ import socket
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 
-from app.hooks_common import parse_body, post_id, read_capped, release, reserve, signed, take, unreserve
+from app.hooks_common import keep_taken, parse_body, post_id, read_capped, release, reserve, signed, take, unreserve
 from app.package.engine import Engine
 from app.package.jobs import JobQueue, QueueFull
 
@@ -20,7 +20,7 @@ BAD_SIGNATURE = "bad signature"
 def make_app(engine: Engine, jobs: JobQueue) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.reserved = {}  # (name, post id) being taken right now
-    app.state.taken = {}  # signed posts already taken, against replay
+    app.state.taken = None  # signed posts already taken, against replay; the store has those from before a restart
     hook_name = engine.manifest.get("webhook")
 
     @app.get("/health")
@@ -59,15 +59,20 @@ def make_app(engine: Engine, jobs: JobQueue) -> FastAPI:
             unreserve(state.reserved, name, pid)
 
     async def _queue(state, name: str, request: Request, value, pid: str | None) -> dict:
+        if state.taken is None:
+            kept = await engine.run_store.signed_posts()
+            if state.taken is None:  # another post may have read them meanwhile
+                state.taken = kept
         if not take(state.taken, name, request):  # no await between this check and the mark
             raise HTTPException(409, "this post was already taken")
         try:
+            await keep_taken(engine.run_store, state.taken, name, request)
             return {"job_id": await jobs.submit(value, pid)}
         except QueueFull:
-            release(state.taken, name, request)
+            await release(engine.run_store, state.taken, name, request)
             raise HTTPException(429, "the queue is full")
         except BaseException:
-            release(state.taken, name, request)
+            await release(engine.run_store, state.taken, name, request)
             raise
 
     return app

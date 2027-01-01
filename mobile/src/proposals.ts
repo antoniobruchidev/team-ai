@@ -595,3 +595,26 @@ export function refusalText(error: unknown, what: 'load' | 'decision' = 'load'):
   if (what === 'decision' && isTimeout(error)) return MAY_HAVE_APPLIED;
   return error instanceof ApiError ? error.message : 'Cannot reach TeamAI';
 }
+
+/** Sends a decision, and when the server wants the shell password for it (it gives access to a new folder of the
+ * computer) asks for that and sends it again. null: the password sheet was closed. */
+export async function unlockedWhenAsked<T>(
+  send: (unlock: boolean) => Promise<T>,
+  shell: { ensure(reason?: string): Promise<boolean>; lapsed(): void },
+): Promise<T | null> {
+  const asks = (e: unknown) => e instanceof ApiError && e.status === 403 && e.message.includes('the shell password');
+  try {
+    return await send(false);
+  } catch (e) {
+    if (!asks(e)) throw e;
+  }
+  for (let again = true; ; again = false) {
+    if (!(await shell.ensure('to give access to this folder'))) return null;
+    try {
+      return await send(true);
+    } catch (e) {
+      if (!asks(e) || !again) throw e;
+      shell.lapsed(); // the unlock it held had ended
+    }
+  }
+}

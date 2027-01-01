@@ -291,10 +291,39 @@ async def test_a_container_that_never_listens_is_removed_and_the_node_fails(setu
     assert calls[0] == ["image", "exists", IMAGE] and calls[1] == ["pull", IMAGE]  # missing: pulled first
     [run_call] = [c for c in calls if c[:2] == ["run", "-d"]]
     assert f"--label=teamai.install={INSTALL}" in run_call and run_call[run_call.index("--name") + 1] == name
-    assert run_call[-4:] == [IMAGE, "serve", "--port", "8080"] and ["-e", "MODE=live"] in [
-        run_call[i:i + 2] for i in range(len(run_call))]
+    assert run_call[-4:] == [IMAGE, "serve", "--port", "8080"]
+    assert json.loads((fake / f"{name}.env").read_text()) == {"MODE": "live"}
+    assert not any("live" in a for c in calls for a in c)  # every user of the machine can read a command line
+    assert not list(fake.glob("*.secret"))
     assert ["rm", "-f", name] in calls
     assert not await asyncio.to_thread(_connects, _host_port(calls))  # nothing left running
+
+
+async def test_env_reaches_the_container_through_secrets_that_do_not_stay(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    env = {"KEY": "s3cret-value", "EMPTY": "", "LINES": "a\nb"}
+    record = await _start(m, {"image": IMAGE, "env": env})
+
+    async def created():
+        return any(c[0] == "run-done" for c in _calls(fake)) and not list(fake.glob("*.secret"))
+    await _until(created)
+    name = container_name(INSTALL, record.id, "web")
+    assert json.loads((fake / f"{name}.env").read_text()) == env
+    assert not any("s3cret" in a for c in _calls(fake) for a in c)
+    await m.stop(record.id, "stopped by you")
+    await _finished(m, record.id)
+
+
+async def test_a_secret_podman_refuses_fails_the_node(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "fail-secret").touch()
+    record = await _start(m, {"image": IMAGE, "env": {"KEY": "s3cret-value"}})
+    await _finished(m, record.id)
+    [error] = await _failures(m, record.id)
+    assert "could not take a value of env" in error and "s3cret" not in error
+    assert not any(c[:2] == ["run", "-d"] for c in _calls(fake))
 
 
 async def test_stopping_the_run_while_the_container_starts_removes_it(setup, fake):

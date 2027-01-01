@@ -6,6 +6,41 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-01
+
+Update soon: this version fixes what a security review of TeamAI found.
+
+### Changed
+
+- Every browser has to sign in again once after this update: run `teamai open`, or `scripts/login.sh` in a copy of the repository. A phone app connected with `Connect phone` stays signed in. Scripts that kept a copy of the owner token must read `~/.config/harness/owner_token` again.
+- On another device, the page that says you are not signed in shows the command that makes a sign-in link for that device.
+
+### Added
+
+- `Sign out all browsers` in Settings → Devices, and `python -m app.tokens rotate-owner`: both replace the owner token and sign out every browser.
+
+### Security
+
+- A browser no longer keeps your owner token in its cookie. A browser sends a cookie to every port of the same computer, so any program there that you opened in it could have received the token. TeamAI replaces the owner token once at the first start of this version. If you use TeamAI in the browser of a phone, also press `Rotate phone token` in Settings → Devices.
+- An approval of code covers that code only, and approvals from an older version that could mean two things are forgotten at the first start. Before, a workflow could be written so that approved code ran as part of other code that nobody had seen, or ran in another node with other folders.
+- A phone, or another device, needs your shell password before it can save or import a workflow that gives access to a folder that this workflow did not have. With the shell off, new folders can be added only from the computer TeamAI runs on. The same holds for approving a proposal that gives one, and the Approve button in Telegram no longer does that.
+- A Storage or an App can no longer be given `/tmp`, or a folder that holds a socket or a named pipe: through one, code could reach programs of yours outside the sandbox, even with no network. If one of your workflows uses a folder in `/tmp`, move that folder.
+- The list of devices no longer shows the secret each device signs in with.
+- The environment values of Python nodes, Apps and Docker containers are no longer on the command line, where other users of the computer could read them.
+- A secret is hidden in logs and answers also when it is written in another form, for example inside JSON or in a web address.
+- The files that hold tokens, and the database of runs, can be read by your user only.
+- A signed webhook message that was already taken is refused also after TeamAI restarts.
+- An answer from Telegram to an older question no longer counts for a newer one, and an Operator can put off a question to you for an hour at most.
+- A message from an Operator to the super-operator can no longer look like a message of TeamAI.
+- The phone's token alone can no longer sign out the browsers of your computer, and you hear of a new device as soon as it signs in.
+- The pages that describe TeamAI's API are gone: they opened without signing in.
+- The install command refuses a download that is not exactly the release it was made for.
+- The guides no longer say that an HTML page in a Display or from the Operator has no network. It loads nothing, but a hostile page could still send out what it shows.
+
+### Fixed
+
+- When two answers to the same question arrive at the same moment, the second is refused. Before, it was accepted and then lost.
+
 ## [0.5.0] - 2027-01-01
 
 ### Security
@@ -303,7 +338,8 @@ The first release. What TeamAI does today:
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
 
-[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/antoniobruchidev/team-ai/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/antoniobruchidev/team-ai/compare/v0.3.3...v0.3.4

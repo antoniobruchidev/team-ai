@@ -43,7 +43,7 @@ class Checkout:
         self.tools.mkdir()
         self.tool("npm", NPM)
         self.tool("systemd-run", "#!/bin/sh\nexit 1\n")
-        self.write("scripts/install.sh", f'#!/usr/bin/env bash\nVERSION="{VERSION}"\n')
+        self.write("scripts/install.sh", f'#!/usr/bin/env bash\nVERSION="{VERSION}"\nCOMMIT=""\nWEB_SHA256=""\n')
         self.write("backend/pyproject.toml", f'[project]\nname = "x"\nversion = "{VERSION}"\n')
         self.write("frontend/package.json", f'{{\n  "name": "frontend",\n  "version": "{VERSION}"\n}}\n')
         self.write("frontend/public/favicon.svg", "<svg/>\n")
@@ -110,6 +110,13 @@ def test_refuses_a_version_that_a_file_does_not_have(checkout, name, old):
     refused(checkout, checkout.build(VERSION), name, "1.2.2", VERSION)
 
 
+def test_an_installer_without_a_place_for_the_pins_is_no_release(checkout):
+    checkout.write("scripts/install.sh", f'#!/usr/bin/env bash\nVERSION="{VERSION}"\n')
+    checkout.commit()
+    done = checkout.build(VERSION)
+    assert done.returncode != 0 and "no place for the commit" in done.stderr and checkout.built() == []
+
+
 @pytest.mark.parametrize("name", ["frontend/package.json", "frontend/public/new.svg"])
 def test_refuses_a_checkout_with_changes(checkout, name):
     file = checkout.folder / name
@@ -123,11 +130,13 @@ def test_builds_the_files_that_the_installer_downloads(checkout, tmp_path):
     checkout.write("frontend/dist/stale.js", "from an earlier build\n")
     done = checkout.build(VERSION)
     assert done.returncode == 0, done.stderr
-    assert checkout.built() == [NAME, f"{NAME}.sha256"]
+    assert checkout.built() == [f"teamai-{VERSION}.sh", NAME, f"{NAME}.sha256"]
     assert [c.split()[1:3] for c in checkout.npm_calls()] == [["ci", "--include=dev"], ["run", "build"]]
     out = checkout.folder / "dist-release"
     digest = hashlib.sha256((out / NAME).read_bytes()).hexdigest()
     assert (out / f"{NAME}.sha256").read_text() == f"{digest}  {NAME}\n"
+    assert (out / f"teamai-{VERSION}.sh").read_text() == (
+        f'#!/usr/bin/env bash\nVERSION="{VERSION}"\nCOMMIT="{checkout.git("rev-parse", "HEAD").strip()}"\nWEB_SHA256="{digest}"\n')
     with tarfile.open(out / NAME) as archive:
         members = {m.name.removeprefix("./"): m for m in archive.getmembers() if m.name != "."}
     assert sorted(members) == ["assets", "assets/gestures", MODEL, "assets/gestures/wasm",
@@ -145,7 +154,7 @@ def test_the_same_commit_gives_the_same_bytes(checkout):
     first = out.read_bytes()
     os.utime(checkout.folder / "frontend/public/favicon.svg", (1, 1))
     assert checkout.build(VERSION).returncode == 0
-    assert out.read_bytes() == first and checkout.built() == [NAME, f"{NAME}.sha256"]
+    assert out.read_bytes() == first and checkout.built() == [f"teamai-{VERSION}.sh", NAME, f"{NAME}.sha256"]
 
 
 def test_refuses_web_pages_without_the_gesture_model(checkout):

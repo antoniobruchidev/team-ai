@@ -6,7 +6,8 @@ start is approved (seed), anything else waits. Templates are sandboxed, so they 
 Every text a saved workflow held while it was not approved is remembered as "seen": an owner
 save, create, import or library version never approves it, so the owner cannot launder the
 operator's code by carrying it back (a canvas merge, an Export then Import). Only a decided
-proposal approves a seen text.
+proposal approves a seen text. What the text runs, without its settings, is remembered too: changing
+the network or the limits of code that waits does not approve the code.
 
 A folder of the owner's disk is approved by its real path, and a run that may write around it can
 put a link in its place at any moment. So a save approves a folder only as the owner wrote it, never
@@ -19,8 +20,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Iterable, Iterator
 
+from app.engine.codetext import body_text, expression_text, is_marked, unmarked
 from app.engine.graph import Node, Workflow
 from app.nodes.registry import Registry
 from app.nolinks import PathChanged, as_written, nothing_looked_up, one_lookup, real_path
@@ -49,15 +51,17 @@ class CodeGate:
         return code_hash(text) in self._approved
 
     def is_seen(self, text: str) -> bool:
-        """True when a saved workflow held this text while it was not approved."""
-        return code_hash(text) in self._seen
+        """True when a saved workflow held this text, or what it runs with other settings, while it was not approved."""
+        body = body_text(text)
+        return code_hash(text) in self._seen or body is not None and code_hash(body) in self._seen
 
     def waits(self, text: str) -> bool:
         """Seen unapproved and still not approved: only its proposal may approve it."""
         return self.is_seen(text) and not self.is_approved(text)
 
     async def approve(self, texts: Iterable[str], via: str) -> None:
-        hashes = sorted({code_hash(t) for t in texts})
+        texts = set(texts)
+        hashes = sorted({code_hash(t) for t in (*texts, *_bodies(texts))})
         if not hashes:
             return
         await self._store.code_approve(hashes, via)
@@ -73,11 +77,51 @@ class CodeGate:
         not count (see _owners)."""
         with nothing_looked_up():
             rows = _rows(wf, registry, whole=True)
-        hashes = sorted({code_hash(t.text) for r in rows for t in r.texts
-                         if not self.is_approved(t.text) and not self._owners(t.text)} - self._seen)
+        waiting = {t.text for r in rows for t in r.texts if not self.is_approved(t.text) and not self._owners(t.text)}
+        # Code that was approved with other settings is known: only these settings wait, not every later change of them.
+        new = {b for b in _bodies(waiting) if not self.is_approved(b)}
+        hashes = sorted({code_hash(t) for t in (*waiting, *new)} - self._seen)
         if hashes:
             await self._store.code_seen_add(hashes)
             self._seen.update(hashes)
+
+    async def know_bodies(self, wf: Workflow, registry: Registry) -> None:
+        """For approvals given before bodies were kept: what this document's approved texts run is approved as well."""
+        with nothing_looked_up():
+            rows = _rows(wf, registry, whole=True)
+        bodies = {b for b in _bodies(t.text for r in rows for t in r.texts if self.is_approved(t.text))
+                  if not self.is_approved(b)}
+        await self.approve(bodies, "body")
+
+    async def forget_unmarked(self, saved: list[Workflow], library: list[dict], registry: Registry) -> None:
+        """Once, at the first start after 0.5.0, which wrote some texts without the line that says what they are
+        (codetext.py). There one approval could stand for code of two kinds, so it goes, wherever such a text is still
+        kept: a saved workflow, a library version (a master node has nodes), a run or a proposal. In the first two the
+        marked text takes its place, which can do no more than what was approved. A proposal that waits is for the
+        marked text from now on."""
+        docs = [*(wf.model_dump(mode="json") for wf in saved), *library]
+        pairs = {p for doc in docs for p in _unmarked_texts(doc, registry)}
+        kept = {new for old, new in pairs if self.is_approved(old)}
+        async for doc in self._store.code_documents():
+            pairs.update(_unmarked_texts(doc, registry))
+        gone = {old for old, _ in pairs}
+        known = {t.text for wf in saved for r in _rows(wf, registry, whole=True) for t in r.texts}
+        python = {old: new for old, new in pairs if not is_marked(new)}
+        for p in await self._store.code_proposals():
+            if p["node_type"] is None:  # before 2026-12-04: an app's text that no saved node has may be an expression
+                code = [expression_text(t) if t.startswith("{") and t not in known else python.get(t, t) for t in p["code"]]
+            elif p["node_type"] in ("condition", "loop", "guard"):
+                code = [t if is_marked(t) else expression_text(t) for t in p["code"]]
+            else:
+                code = [python.get(t, t) for t in p["code"]]
+            if code != p["code"]:
+                gone.update(set(p["code"]) - set(code))
+                await self._store.code_proposal_set(p["id"], code)
+        await self.approve(kept, "marked")  # first: a start cut off here does it all again
+        hashes = {code_hash(t) for t in (*gone, *_bodies(gone))} & self._approved
+        if hashes:
+            await self._store.code_unapprove(sorted(hashes))
+            self._approved.difference_update(hashes)
 
     def unapproved_paths(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
         """Unapproved texts by the id that runs them: an inner node's path id (`b1.calc`). A node with a folder that
@@ -106,6 +150,68 @@ class CodeGate:
         and is the owner's choice (_chosen). One that only a link keeps from it is remembered as the owner's (_owners).
         One lookup serves both documents, and a node with a folder that cannot be looked up on either side gets
         nothing."""
+        owners, approved = self._introduced(wf, registry, stored, seen_too)
+        await self.approve([_OWNERS + w.text for w in owners], "owner-link")
+        await self.approve([t.text for t in approved], via)
+
+    async def new_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> list[str]:
+        """The folders of the owner's disk, as written, that this document would give after an owner's save, and that
+        the same workflow before it did not have or had with less access. One that another workflow has counts as new:
+        it is another Operator that would get it. Approves nothing."""
+        given = [*self.given_folders(wf, registry, wires=False, as_written=True)]
+        owners, approved = self._introduced(wf, registry, stored, False)
+        had = self.given_folders(stored, registry, as_written=True) if stored else set()
+        new = {f.written for f in given if not _has(f, had)}
+        # Code that only this save approves: the folder must be one the owner gave, not a copy of another workflow's
+        # approved node that the Operator put in this one.
+        theirs = {_Folder(*f) for f in await self._store.folders_get(wf.slug)} if stored else set()
+        return sorted(new | {f.written for t in (*owners, *approved) if t.wire is None
+                             for f in t.folders if not _has(f, theirs)})
+
+    def given_folders(self, wf: Workflow, registry: Registry, *, wires: bool = True, as_written: bool = False) -> set[_Folder]:
+        """The folders that the approved texts of this document give now. `wires`: also through a wire only.
+        `as_written`: also those the owner approved where they are written, though a link leads elsewhere now, and in a
+        node whose folder keeps changing: for a comparison by path and access, never to say where a folder leads."""
+        with one_lookup():
+            now = _rows(wf, registry, whole=True)
+        with nothing_looked_up():
+            written = {r.node: r for r in _rows(wf, registry, whole=True)}
+        found: set[_Folder] = set()
+        for row in now:
+            ws = written[row.node].texts
+            for t, w in zip(ws if row.changing else row.texts, ws, strict=True):
+                if (wires or t.wire is None) and (not row.changing and self.is_approved(t.text) or as_written and (
+                        self.is_approved(w.text) or self._owners(w.text))):
+                    found.update(t.folders)
+        return found
+
+    async def remember_folders(self, wf: Workflow, registry: Registry, stored: Workflow | None = None) -> None:
+        """After the owner's save: the folders the owner gave this workflow. Approvals are by text, so a node that an
+        Operator copied from another workflow is approved too: a folder, or an access to it, that `stored` already
+        named and the owner had not given is not taken for the owner's. One whose code an Operator changed waits, but is no new folder, as long
+        as the workflow still names it."""
+        before = await self._store.folders_get(wf.slug)
+        theirs, was = {f[0] for f in before}, _named(stored, registry) if stored else set()
+        paths = {path for path, _ in was}
+        given = {f.key for f in self.given_folders(wf, registry) if f.written not in paths
+                 or f.written in theirs and (f.written, f.access) not in was}
+        named = {path for path, _ in _named(wf, registry)}
+        if (now := given | {f for f in before if f[0] in named}) != before:
+            await self._store.folders_set(wf.slug, now)
+
+    async def add_folders(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> None:
+        """Those of a proposal that the owner approved."""
+        await self._store.folders_set(slug, await self._store.folders_get(slug) | {tuple(f) for f in folders})
+
+    async def not_had(self, slug: str, folders: Iterable[tuple[str, str, str]]) -> list[str]:
+        """Where those of these folders really are that the owner did not give this workflow, or gave with less access."""
+        had = await self._store.folders_get(slug)
+        return sorted({f[1] for f in map(tuple, folders) if f not in had and (*f[:2], "read-write") not in had})
+
+    def _introduced(
+        self, wf: Workflow, registry: Registry, stored: Workflow | None, seen_too: bool
+    ) -> tuple[list[_Text], list[_Text]]:
+        """What approve_workflow approves: the texts kept as the owner's (as written), and those approved."""
         with one_lookup():
             new, old = (_rows(d, registry, whole=True) if d else [] for d in (wf, stored))
         with nothing_looked_up():
@@ -115,9 +221,13 @@ class CodeGate:
         changing = {r.node for r in (*new, *old) if r.changing}
         folders = self._folders(old, old_written)
         waiting, paired = self._wires(old, old_written)
+        held = _bodies(w.text for r in old_written.values() for w in r.texts
+                       if not self.is_approved(w.text) and not self._owners(w.text))
 
         def introduced(t: _Text, w: _Text) -> bool:
             if w.text in had or not seen_too and (self.is_seen(t.text) or self.is_seen(w.text)):
+                return False
+            if not seen_too and body_text(w.text) in held:  # the stored node waits, and only its settings changed
                 return False
             if t.wire is None:
                 return all(_chosen(f, folders) for f in t.folders)
@@ -132,11 +242,10 @@ class CodeGate:
                 if not self._owners(w.text) and not introduced(t, w):
                     continue
                 if any(f.real != f.written for f in t.folders):
-                    owners.append(_OWNERS + w.text)
+                    owners.append(w)
                 elif all(_chosen(f, folders) for f in t.folders):
-                    approved.append(t.text)
-        await self.approve(owners, "owner-link")
-        await self.approve(approved, via)
+                    approved.append(t)
+        return owners, approved
 
     def _owners(self, written: str) -> bool:
         """Whether the owner wrote this text, its folders as written, while a link lay on one of them. That approves
@@ -181,6 +290,32 @@ class CodeGate:
         await self.approve(texts, "builtin")
 
 
+def _bodies(texts: Iterable[str]) -> set[str]:
+    return {b for t in texts if (b := body_text(t)) is not None}
+
+
+def _unmarked_texts(part: Any, registry: Registry) -> Iterator[tuple[str, str]]:
+    """(as 0.5.0 wrote it, as it is written now) for every text that differs, of every node anywhere in this JSON: also
+    in a box, in a proposal or in the list of a library node's files."""
+    if isinstance(part, list):
+        for p in part:
+            yield from _unmarked_texts(p, registry)
+    if not isinstance(part, dict):
+        return
+    if isinstance(part.get("type"), str) and isinstance(part.get("config"), dict):
+        try:
+            node_type = registry.get(part["type"])
+            config = registry.parse_config(part["type"], part["config"])
+            new = node_type.code_texts(config)
+            with unmarked():
+                old = node_type.code_texts(config)
+            yield from ((o, n) for o, n in zip(old, new, strict=True) if o != n)
+        except Exception:  # noqa: BLE001 - not a node, or one that does not run
+            pass
+    for p in part.values():
+        yield from _unmarked_texts(p, registry)
+
+
 def canvas_id(wf: Workflow, path: str) -> str:
     """The canvas node that holds `path`: itself, or the top-level box it is unpacked from."""
     from app.engine.boxes import SEP
@@ -196,6 +331,10 @@ class _Folder:
     written: str
     real: str
     access: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.written, self.real, self.access
 
 
 @dataclass(frozen=True)
@@ -225,6 +364,17 @@ class _Row:
     node: str
     texts: tuple[_Text, ...] = ()
     changing: str = ""  # why its folders could not be looked up; it has no texts then
+
+
+def _has(f: _Folder, had: set[_Folder]) -> bool:
+    """Whether this folder, as it is written, is among those with at least this access."""
+    return any(h.written == f.written and h.access in (f.access, "read-write") for h in had)
+
+
+def _named(wf: Workflow, registry: Registry) -> set[tuple[str, str]]:
+    """(as written, access) of every folder that this document names, approved or not."""
+    with nothing_looked_up():
+        return {(f.written, f.access) for r in _rows(wf, registry, whole=True) for t in r.texts for f in t.folders}
 
 
 def _chosen(f: _Folder, stored: dict[str, dict[str, bool]]) -> bool:
@@ -279,6 +429,12 @@ def _rows(wf: Workflow, registry: Registry, *, whole: bool = False) -> list[_Row
             if row.texts or row.changing:
                 rows.append(row)
     return rows
+
+
+def folders_of(wf: Workflow, node: Node, registry: Registry) -> list[tuple[str, str, str]]:
+    """(path as written, real path, access) of each folder of the owner's disk that this node's texts name. Inside
+    one_lookup(), the very folders in those texts."""
+    return sorted({(f.written, f.real, f.access) for t in _row(wf, node, registry).texts for f in t.folders})
 
 
 def node_texts(wf: Workflow, registry: Registry) -> list[tuple[str, list[str]]]:

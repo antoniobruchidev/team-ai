@@ -342,7 +342,9 @@ async def test_sweep_removes_this_installs_containers_only(tmp_path, monkeypatch
         returncode = 0
 
         async def communicate(self):
-            return b"", b""
+            return out, b""
+
+    out = f"teamai-{INSTALL}-r1-web-env-0\nteamai-other-r1-web-env-0\nmine\n".encode()
 
     async def fake_exec(*argv, **kw):
         calls.append(list(argv))
@@ -351,18 +353,21 @@ async def test_sweep_removes_this_installs_containers_only(tmp_path, monkeypatch
     monkeypatch.setattr(manager_mod.asyncio, "create_subprocess_exec", fake_exec)
     services = ServiceManager(None, INSTALL)
     await services.sweep()
-    assert len(calls) == 1
+    assert len(calls) == 3
     argv = calls[0]
     assert argv[:5] == ["sudo", "-n", "-u", "harness-containers", "--"]
     rest = argv[argv.index("rm"):]
     assert rest == ["rm", "-f", "--filter", f"label=teamai.install={INSTALL}"]
+
+    assert [c[6:] for c in calls[1:]] == [["secret", "ls", "--format", "{{.Name}}"],
+                                          ["secret", "rm", f"teamai-{INSTALL}-r1-web-env-0"]]
 
     # A failing rm is logged, never raised; a machine without the wrapper is skipped silently.
     Proc.returncode = 1
     await services.sweep()
     monkeypatch.setattr(manager_mod, "WRAPPER", str(tmp_path / "missing"))
     await services.sweep()
-    assert len(calls) == 2
+    assert len(calls) == 5
 
 
 async def test_a_service_that_ended_itself_for_a_reason_fails_the_node_with_it(setup):

@@ -260,7 +260,8 @@ def _convert(text: str, input_type: str) -> Any:
 @router.post("/runs/{run_id}/relay", status_code=202, dependencies=[Depends(require_same_slug_for_run())])
 async def relay(run_id: str, body: RelayRequest, request: Request) -> dict:
     """Answer a waiting Human input with an owner message of this run's workflow, converted
-    to the input's type: yes/no/true/false for a boolean, parsed for json, verbatim for text."""
+    to the input's type: yes/no/true/false for a boolean, parsed for json, verbatim for text. The message
+    must have come after the question was asked, and answers one question only."""
     store = request.app.state.run_store
     try:
         run = await store.get_run(run_id)
@@ -271,16 +272,25 @@ async def relay(run_id: str, body: RelayRequest, request: Request) -> dict:
         raise HTTPException(404, "no such owner message for this workflow")
     try:  # the type the open wait asked for: a later edit applies to the next wait, not this one
         schema = _manager(request).waiting_schema(run_id, body.node_id)
+        since = _manager(request).waiting_since(run_id, body.node_id)
     except RunNotLive:
         raise HTTPException(404, "run is not live")
     except KeyError:
         raise HTTPException(409, f"node {body.node_id} is not waiting for input")
+    if row["created"] < since:
+        raise HTTPException(409, "this message is older than the question: ask the owner to answer it")
     input_type = _INPUT_TYPES.get((schema or {}).get("type"), "text")
     try:
         value = _convert(row["text"], input_type)
     except ValueError:
         raise HTTPException(422, f"cannot use this message as a {input_type} answer")
-    await _answer(request, run_id, body.node_id, value, by="telegram", message_id=row["id"])
+    if not await store.tg_take(row["id"]):
+        raise HTTPException(409, "this message already answered a question: ask the owner to answer this one")
+    try:
+        await _answer(request, run_id, body.node_id, value, by="telegram", message_id=row["id"])
+    except BaseException:
+        await store.tg_give_back(row["id"])
+        raise
     return {}
 
 

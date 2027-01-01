@@ -6,8 +6,10 @@
 #
 #   dist-release/teamai-frontend-X.Y.Z.tar.gz          the built web pages, with the hand-gesture model
 #   dist-release/teamai-frontend-X.Y.Z.tar.gz.sha256   their checksum
+#   dist-release/teamai-X.Y.Z.sh                       scripts/install.sh with this commit and that checksum in it:
+#                                                      the file that the site serves
 #
-# Run it on the commit that gets the tag vX.Y.Z, and attach both files to that GitHub release. It
+# Run it on the commit that gets the tag vX.Y.Z, and attach the files to that GitHub release. It
 # uploads nothing and changes no version. It needs Node, git, and the network for npm and the model.
 set -euo pipefail
 
@@ -34,7 +36,8 @@ $changes"
 
 name="teamai-frontend-$version.tar.gz"
 mkdir -p "$out"
-rm -f -- "$out/$name" "$out/$name.sha256"
+installer="teamai-$version.sh"
+rm -f -- "$out/$name" "$out/$name.sha256" "$out/$installer"
 work="$(mktemp -d "$out/.build.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
@@ -65,6 +68,11 @@ dist="$work/frontend/dist"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --format=gnu \
   --mtime="@$(git log -1 --format=%ct)" -C "$dist" -cf - . | gzip -n -9 >"$work/$name"
 (cd "$work" && sha256sum "$name" >"$name.sha256")
-chmod 644 "$work/$name" "$work/$name.sha256"
-mv -- "$work/$name" "$work/$name.sha256" "$out/"
-printf 'Made %s and its checksum in %s\n' "$name" "$out"
+commit="$(git rev-parse HEAD)"
+read -r sum _ <"$work/$name.sha256"
+git show HEAD:scripts/install.sh | sed -e "s/^COMMIT=\"\"$/COMMIT=\"$commit\"/" -e "s/^WEB_SHA256=\"\"$/WEB_SHA256=\"$sum\"/" >"$work/$installer"
+[ "$(grep -cxF -e "COMMIT=\"$commit\"" -e "WEB_SHA256=\"$sum\"" "$work/$installer")" = 2 ] ||
+  die "scripts/install.sh has no place for the commit and the checksum, so there is nothing to release."
+chmod 644 "$work/$name" "$work/$name.sha256" "$work/$installer"
+mv -- "$work/$name" "$work/$name.sha256" "$work/$installer" "$out/"
+printf 'Made %s, its checksum and %s in %s\n' "$name" "$installer" "$out"
