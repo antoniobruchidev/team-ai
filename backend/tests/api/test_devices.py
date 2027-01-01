@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.devices import public_id
 from app.main import create_app
 from app.webhooks import sign
 from conftest import REMOTE_HEADERS, OperatorClient, RemoteClient
@@ -43,7 +44,7 @@ def test_remote_first_visit_is_pending_with_device_cookie(client):
     # The cookie is kept: the next call is the same pending device, not a new one.
     assert remote.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
     [row] = client.get("/api/devices").json()
-    assert row["id"] == remote.device and row["status"] == "pending"
+    assert row["id"] == public_id(remote.device) and row["status"] == "pending"
     assert row["user_agent"] == REMOTE_HEADERS["User-Agent"]
 
 
@@ -81,10 +82,10 @@ def test_allowed_device_gets_through(client, allowed_remote):
 def test_owner_allows_a_pending_device(client):
     remote = RemoteClient(client)
     remote.get("/api/workflows")
-    r = client.post(f"/api/devices/{remote.device}/allow", json={"name": "Phone"})
+    r = client.post(f"/api/devices/{public_id(remote.device)}/allow", json={"name": "Phone"})
     assert r.status_code == 200
     assert remote.get("/api/workflows").status_code == 200
-    assert client.post(f"/api/devices/{remote.device}/rename", json={"name": "My phone"}).status_code == 200
+    assert client.post(f"/api/devices/{public_id(remote.device)}/rename", json={"name": "My phone"}).status_code == 200
     assert client.get("/api/devices").json()[0]["name"] == "My phone"
     assert client.post("/api/devices/nope/allow", json={"name": "x"}).status_code == 404
 
@@ -93,7 +94,7 @@ def test_denied_device_stays_out(client):
     save(client, "flow", [], [])
     remote = RemoteClient(client)
     remote.get("/api/workflows")
-    assert client.post(f"/api/devices/{remote.device}/deny").status_code == 200
+    assert client.post(f"/api/devices/{public_id(remote.device)}/deny").status_code == 200
     r = remote.get("/api/workflows")
     assert r.status_code == 403 and r.json()["detail"] == {"error": "device_denied"}
     for url in SOCKETS:
@@ -105,7 +106,7 @@ def test_deny_closes_an_open_socket(client, allowed_remote):
     with allowed_remote.websocket_connect("/ws/workflows/flow") as ws:
         ws.send_text("ping")
         assert _bounded(ws.receive_text) == "pong"
-        assert client.post(f"/api/devices/{allowed_remote.device}/deny").status_code == 200
+        assert client.post(f"/api/devices/{public_id(allowed_remote.device)}/deny").status_code == 200
         with pytest.raises(WebSocketDisconnect) as exc:
             _bounded(ws.receive_text)
     assert exc.value.code == 4409
@@ -118,7 +119,7 @@ def test_forget_closes_an_open_socket_with_4410(client, allowed_remote):
             if url == "/ws/workflows/flow":
                 ws.send_text("ping")
                 assert _bounded(ws.receive_text) == "pong"
-            assert client.delete(f"/api/devices/{allowed_remote.device}").status_code == 204
+            assert client.delete(f"/api/devices/{public_id(allowed_remote.device)}").status_code == 204
             with pytest.raises(WebSocketDisconnect) as exc:
                 while True:  # the terminal sends its backlog first
                     _bounded(ws.receive_bytes if url.endswith("terminal") else ws.receive_text)
@@ -126,7 +127,7 @@ def test_forget_closes_an_open_socket_with_4410(client, allowed_remote):
         # Forgotten: the device must be approved again.
         r = allowed_remote.get("/api/workflows")
         assert r.json()["detail"] == {"error": "device_pending"}
-        client.post(f"/api/devices/{allowed_remote.device}/allow", json={"name": "Phone"})
+        client.post(f"/api/devices/{public_id(allowed_remote.device)}/allow", json={"name": "Phone"})
 
 
 def test_this_machine_never_asks(client):
@@ -171,7 +172,7 @@ def test_rotate_forgets_other_remote_devices_and_keeps_the_caller(client, allowe
     assert r.status_code == 200
     new = r.json()["remote_token"]
     assert new != old and new == client.app.state.tokens.remote_token()
-    assert [d["id"] for d in client.get("/api/devices").json()] == [allowed_remote.device]
+    assert [d["id"] for d in client.get("/api/devices").json()] == [public_id(allowed_remote.device)]
     assert other.get("/api/workflows").status_code == 401  # the old remote token
     assert allowed_remote.token == new  # its cookie was replaced, so the caller stays signed in
     assert allowed_remote.get("/api/workflows").status_code == 200
@@ -244,7 +245,7 @@ def test_two_cookie_less_clients_with_one_ua_and_ip_are_two_devices(client):
     first.get("/api/workflows")
     second.get("/api/workflows")
     assert first.device and second.device and first.device != second.device
-    assert client.post(f"/api/devices/{first.device}/allow", json={"name": "Phone"}).status_code == 200
+    assert client.post(f"/api/devices/{public_id(first.device)}/allow", json={"name": "Phone"}).status_code == 200
     assert first.get("/api/workflows").status_code == 200
     assert second.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
 
@@ -260,7 +261,7 @@ def test_pair_code_login_mints_a_fresh_id_for_a_cookie_less_client(client):
     assert phone.get("/api/workflows").status_code == 200
     assert waiting.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
     statuses = {d["id"]: d["status"] for d in client.get("/api/devices").json()}
-    assert statuses == {phone.device: "allowed", waiting.device: "pending"}
+    assert statuses == {public_id(phone.device): "allowed", public_id(waiting.device): "pending"}
 
 
 def test_the_recorded_ip_is_the_last_forwarded_hop(client):
@@ -362,7 +363,7 @@ def test_pair_with_a_good_code_allows_the_device_and_returns_its_id(client):
     assert body["state"] == "allowed" and body["device"]
     assert "token" not in json.dumps(body)
     [row] = client.get("/api/devices").json()
-    assert row["id"] == body["device"] and row["name"] == "Paired phone" and row["status"] == "allowed"
+    assert row["id"] == public_id(body["device"]) and row["name"] == "Paired phone" and row["status"] == "allowed"
 
 
 def test_the_returned_id_as_cookie_passes_the_device_gate(client):
@@ -413,7 +414,7 @@ def test_pairing_with_a_good_code_tells_the_owner_nothing(client):
 def test_no_code_reports_the_state_of_the_cookie_device(client, allowed_remote):
     r = _pair(client, "", device=allowed_remote.device)
     assert r.json() == {"device": allowed_remote.device, "state": "allowed"}
-    assert [d["id"] for d in client.get("/api/devices").json()] == [allowed_remote.device]
+    assert [d["id"] for d in client.get("/api/devices").json()] == [public_id(allowed_remote.device)]
 
 
 def test_a_bad_token_is_403_and_keeps_the_code_usable(client):

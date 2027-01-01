@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, model_validator
 
+from app.engine.codetext import expression_text
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.expressions import check_expr, eval_expr
 
@@ -57,7 +58,7 @@ class Guard(NodeType):
         return [Port(n, "any", required=False) for n in config.inputs], []
 
     def code_texts(self, config):
-        return [r.expression for r in config.rules]
+        return [expression_text(r.expression) for r in config.rules]
 
     def problems(self, config):
         found = []

@@ -12,7 +12,7 @@ import pytest
 import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, Mount, SandboxUnavailable, UnavailableSandbox, systemd
-from app.sandbox.command import BLOCK_SCRIPT, FETCH_SCRIPT, build_command, lay_out
+from app.sandbox.command import BLOCK_SCRIPT, FETCH_SCRIPT, build_command, env_args, lay_out
 from sandbox_fake import PassthroughSandbox, as_run
 
 PY = [Path("/opt/venv"), Path("/opt/python/3.13")]
@@ -60,8 +60,8 @@ def test_command_fetches_the_open_folders_just_before_bwrap():
     cmd = _cmd(mounts=[Mount(Path("/a"), "/storage/a"), Mount(Path("/b"), "/b", True)], network=True, env={"X": "1"},
                fetch=("/py", "/run/s"))
     at = cmd.index("bwrap")
-    assert cmd[at - 7:at] == ["/py", "-I", "-S", "-c", FETCH_SCRIPT, "/run/s", "2"] and cmd.index("pasta") < at
-    assert _has_seq(cmd, "--ro-bind-fd", "300", "/storage/a", "--bind-fd", "301", "/b") and _has_seq(cmd, "--setenv", "X", "1")
+    assert cmd[at - 7:at] == ["/py", "-I", "-S", "-c", FETCH_SCRIPT, "/run/s", "3"] and cmd.index("pasta") < at
+    assert _has_seq(cmd, "--ro-bind-fd", "300", "/storage/a", "--bind-fd", "301", "/b") and _has_seq(cmd, "--args", "302")
     assert not any(a in ("/a", "/storage/a/..") for a in cmd)
     with pytest.raises(ValueError):
         _cmd(mounts=[Mount(Path("/a"), "/storage/a")])
@@ -131,11 +131,17 @@ def test_command_view():
 
 
 def test_command_env():
-    cmd = _cmd(env={"FOO": "bar"})
+    cmd = _cmd(env={"FOO": "bar-value"}, fetch=("/py", "/run/s"))
     pairs = {cmd[i + 1]: cmd[i + 2] for i, a in enumerate(cmd) if a == "--setenv"}
-    assert set(pairs) == {"PATH", "HOME", "LANG", "PYTHONDONTWRITEBYTECODE", "FOO"}
+    assert set(pairs) == {"PATH", "HOME", "LANG", "PYTHONDONTWRITEBYTECODE"}
     assert pairs["HOME"] == "/tmp" and pairs["LANG"] == "C.UTF-8"
-    assert pairs["PYTHONDONTWRITEBYTECODE"] == "1" and pairs["FOO"] == "bar"
+    assert pairs["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert not any("bar-value" in a for a in cmd) and _has_seq(cmd, "--args", "300")  # every user can read a command line
+    assert env_args({"FOO": "bar", "B": ""}) == b"--setenv\0FOO\0bar\0--setenv\0B\0\0"
+    with pytest.raises(ValueError):
+        env_args({"FOO": "x\0--bind\0/\0/"})
+    with pytest.raises(ValueError):
+        _cmd(env={"FOO": "bar"})
 
 
 async def test_unavailable_sandbox_refuses():

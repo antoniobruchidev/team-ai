@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from app.devices import public_id
 from app.api.canvas_gestures import (
     AMBIGUOUS,
     NO_TAB,
@@ -476,14 +477,14 @@ def test_deny_drops_the_devices_leases_at_once(client, allowed_remote):
     assert _poll(allowed_remote).status_code == 200
     _poll(client, tab=TAB_B)
     assert client.app.state.canvas_gestures.tab_count() == 2
-    assert client.post(f"/api/devices/{allowed_remote.device}/deny").status_code == 200
+    assert client.post(f"/api/devices/{public_id(allowed_remote.device)}/deny").status_code == 200
     assert client.app.state.canvas_gestures.tab_count() == 1
     assert client.app.state.shell_lock is not None
 
 
 def test_forget_drops_the_devices_leases_at_once(client, allowed_remote):
     assert _poll(allowed_remote).status_code == 200
-    assert client.delete(f"/api/devices/{allowed_remote.device}").status_code in (200, 204)
+    assert client.delete(f"/api/devices/{public_id(allowed_remote.device)}").status_code in (200, 204)
     assert client.app.state.canvas_gestures.tab_count() == 0
 
 

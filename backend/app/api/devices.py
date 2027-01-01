@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from app.devices import shown
 from app.api.identity import OWNER_COOKIE, SIGN_IN_MAX_AGE, Principal, from_this_machine, require_owner
 from app.shell.lock import CountersCorrupt, CountersUnwritable, shell_allowed
 
@@ -50,9 +51,12 @@ def shell_gate(request: Request, p: Principal = Depends(require_owner)) -> Princ
     return p
 
 
-def _known(request: Request, device_id: str) -> None:
-    if _store(request).get(device_id) is None:
+def _known(request: Request, public: str) -> str:
+    """The device's own id, which no answer carries, for the public one in the route."""
+    device_id = _store(request).by_public_id(public)
+    if device_id is None:
         raise HTTPException(404, "no such device")
+    return device_id
 
 
 # The handlers are async: Deny and Forget set an asyncio.Event that open sockets wait on, which
@@ -60,7 +64,7 @@ def _known(request: Request, device_id: str) -> None:
 
 @router.get("")
 async def list_devices(request: Request) -> list[dict]:
-    return _store(request).list()
+    return [shown(d) for d in _store(request).list()]
 
 
 PUBLIC_URL_BAD = ("HARNESS_PUBLIC_URL in .env must be a full address such as "
@@ -119,9 +123,9 @@ async def rotate(request: Request, response: Response, p: Principal = Depends(sh
 
 @router.post("/{device_id}/allow", dependencies=[Depends(shell_gate)])
 async def allow(request: Request, device_id: str, body: Named) -> dict:
-    _known(request, device_id)
-    _store(request).allow(device_id, body.name)
-    return _store(request).get(device_id)
+    device = _known(request, device_id)
+    _store(request).allow(device, body.name)
+    return shown(_store(request).get(device))
 
 
 @router.post("/{device_id}/clear-lockout")
@@ -130,11 +134,12 @@ async def clear_lockout(request: Request, device_id: str, p: Principal = Depends
     it. A device never clears its own. Works with the shell off too, from this machine."""
     if not shell_allowed(request, p, request.app.state.shell_lock):
         raise HTTPException(403, {"error": "shell_locked"})
-    if not from_this_machine(request) and device_id == p.device:
+    device = _store(request).by_public_id(device_id)
+    if not from_this_machine(request) and device is not None and device == p.device:
         raise HTTPException(403, {"error": "shell_own_lockout"})
     try:
         # In a thread: it waits for any unlock in flight, which holds the try lock across scrypt.
-        await asyncio.to_thread(request.app.state.shell_lock.clear_lockout, device_id)
+        await asyncio.to_thread(request.app.state.shell_lock.clear_lockout, device or device_id)
     except CountersCorrupt:
         raise HTTPException(409, {"error": "shell_counters_corrupt"})
     except CountersUnwritable:
@@ -144,20 +149,20 @@ async def clear_lockout(request: Request, device_id: str, p: Principal = Depends
 
 @router.post("/{device_id}/deny")
 async def deny(request: Request, device_id: str) -> dict:
-    _known(request, device_id)
-    _store(request).deny(device_id)
-    return _store(request).get(device_id)
+    device = _known(request, device_id)
+    _store(request).deny(device)
+    return shown(_store(request).get(device))
 
 
 @router.post("/{device_id}/rename")
 async def rename(request: Request, device_id: str, body: Named) -> dict:
-    _known(request, device_id)
-    _store(request).rename(device_id, body.name)
-    return _store(request).get(device_id)
+    device = _known(request, device_id)
+    _store(request).rename(device, body.name)
+    return shown(_store(request).get(device))
 
 
 @router.delete("/{device_id}", status_code=204)
 async def forget(request: Request, device_id: str) -> Response:
-    _known(request, device_id)
-    _store(request).forget(device_id)
+    device = _known(request, device_id)
+    _store(request).forget(device)
     return Response(status_code=204)

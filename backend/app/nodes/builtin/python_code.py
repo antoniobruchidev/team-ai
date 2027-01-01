@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, field_validator, model_validator
 
+from app.engine.codetext import python_text
 from app.nodes.base import NodeType, Port
 from app.nodes.subprocess_runner import run_python
 from app.sandbox import Limits
@@ -59,15 +60,9 @@ class PythonCode(NodeType):
         return (config.network, config.lan)
 
     def code_texts(self, config):
-        head = f"effect:{config.effect}\n"
-        if config.network:
-            head += "network:on\n"
-        if config.lan:
-            head += "lan:on\n"
         limits = Limits.parse(config.limits)
-        if not limits.is_default():
-            head += f"limits:{limits.text()}\n"
-        return [head + config.code]
+        return [python_text(config.code, effect=config.effect, network=config.network, lan=config.lan,
+                            limits=None if limits.is_default() else limits.text())]
 
     def effect(self, config):
         return config.effect

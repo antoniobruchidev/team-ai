@@ -377,6 +377,10 @@ class Scheduler:
             raise KeyError(node_id)
         return self._schemas[node_id]
 
+    def waiting_since(self, node_id: str) -> float:
+        """When the open wait of node_id began. KeyError when nothing is waiting on it."""
+        return self._wait_info[node_id][2]
+
     def open_waits(self) -> list[dict]:
         """The open wait_input waits (not agent waits, approvals or wakes), oldest first."""
         waits = [

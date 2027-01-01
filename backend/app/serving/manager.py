@@ -240,27 +240,36 @@ class ServiceManager:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def sweep(self) -> None:
-        """Remove containers an earlier backend of this install left. Never raises."""
+        """Remove containers an earlier backend of this install left, and env secrets of theirs. Never raises."""
         if not os.path.exists(WRAPPER):
             return  # no Podman set up on this machine: nothing can have been left
-        argv = podman_argv(["rm", "-f", "--filter", f"label=teamai.install={self.install_id}"])
+        await self._sweep_podman(["rm", "-f", "--filter", f"label=teamai.install={self.install_id}"])
+        prefix = f"teamai-{self.install_id}-"  # of container_name, which the secrets of a container's env start with
+        names = await self._sweep_podman(["secret", "ls", "--format", "{{.Name}}"])
+        if mine := [n for n in names.split() if n.startswith(prefix)]:
+            await self._sweep_podman(["secret", "rm", *mine])
+
+    async def _sweep_podman(self, args: list[str]) -> str:
+        """One podman call of the sweep: its output, "" when it failed (which the log says)."""
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, stdin=asyncio.subprocess.DEVNULL,
+                *podman_argv(args), stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
-                _, err = await asyncio.wait_for(proc.communicate(), SWEEP_TIMEOUT_S)
+                out, err = await asyncio.wait_for(proc.communicate(), SWEEP_TIMEOUT_S)
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
                 log.error("container sweep timed out after %ss", SWEEP_TIMEOUT_S)
-                return
+                return ""
         except Exception as e:  # noqa: BLE001 - startup must go on
             log.error("container sweep failed: %s", e)
-            return
+            return ""
         if proc.returncode != 0:
             log.error("container sweep failed (exit %s): %s", proc.returncode,
                       (err or b"").decode(errors="replace").strip()[-500:])
+            return ""
+        return out.decode(errors="replace")
 
     def stop_at(self, run_id: str, node_id: str, delay_s: float) -> None:
         """Stop this service in delay_s seconds, as a "timed stop"; replaces a timed stop set before.

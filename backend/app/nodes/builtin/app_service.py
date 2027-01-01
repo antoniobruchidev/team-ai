@@ -23,9 +23,9 @@ from pydantic import BaseModel, Field, field_validator
 from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, folder_growth, start_size
 from app.operator.agents.server_proc import free_port
-from app.nolinks import Folder, PathChanged, as_written, real_path
+from app.nolinks import Folder, PathChanged, StoragePath, as_written, real_path
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, shares_loopback
-from app.sandbox.paths import _hidden_under, _inside, refused_reason
+from app.sandbox.paths import SOCKET, _inside, refused_reason, socket_in
 from app.nodes.builtin.service_common import POLL_S, Output, accepts, exposed_port_problems
 from app.serving.proxy import Exposure
 
@@ -47,6 +47,15 @@ def with_storage_paths(text: str, paths: dict[str, str]) -> str:
     return text
 
 
+def _socket_in(mount: str) -> str | None:
+    """A socket in a folder to mount; none in a file, and what cannot be opened is refused when it is mounted."""
+    try:
+        with StoragePath(mount).open() as folder:
+            return socket_in(folder)
+    except OSError:
+        return None
+
+
 def mount_problem(path: str, settings) -> str | None:
     """Why a host folder may not be mounted into an app, or None. Checks its real path."""
     if not Path(path).is_absolute():
@@ -58,8 +67,6 @@ def mount_problem(path: str, settings) -> str | None:
     why = next((f"it would hide the sandbox's own {d}" for d in SHADOWED if _inside(_real(d), real)), None)
     if why is None:
         why = refused_reason(real, settings)
-    if why is None and _hidden_under(real, _real("/tmp")):
-        why = "this folder is a hidden folder of /tmp (desktop sockets live there)"
     return f"mount {path}: {why}" if why else None
 
 
@@ -234,6 +241,9 @@ class AppService(NodeType):
             raise NodeError(f"mount {exc}") from None
         if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
             raise NodeError(why)
+        for m in real:
+            if found := await asyncio.to_thread(_socket_in, m):
+                raise NodeError(f"mount {m}: {SOCKET.format(found)}")
         if real and not ctx.approved(self._texts(config, real)):  # a link put there since the gate looked
             raise NodeError("a folder this app mounts leads elsewhere than when it was approved; propose it again")
         bases: dict[tuple, int] = {}  # each folder's size when the app first got it: a restart does not begin anew

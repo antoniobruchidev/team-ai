@@ -117,6 +117,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     },
     "nodes/builtin/app_service.py": {
         "_real": ("real_path", ONCE),
+        "_socket_in": (".open", FOLDER),
         "AppService.run.launch": (".for_mount .open", FOLDER),
     },
     "nodes/builtin/docker_service.py": {
@@ -154,6 +155,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "sandbox/core.py": {"env_interpreter_problem": (".is_dir .is_symlink .iterdir real_path*2",
                                                     OWN + ", but for the one environment a build of it writes in")},
     "sandbox/systemd.py": {
+        "_open_text": ("open", "a file in memory, by its descriptor"),
         "_sweep_hand_overs": ("open_unlinked", "below the open runtime folder, following no link"),
         "_HandOver.__init__": ("open_mount os.open tempfile.mkdtemp", "opens with no link followed; the socket's folder is OWN"),
         "_HandOver._clean": ("shutil.rmtree", OWN),
@@ -173,6 +175,7 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     "sandbox/paths.py": {
         "": ("getattr.os", "a constant: O_PATH"),
         "open_mount": ("open_unlinked*2", "opens with no link followed: this is what the sandbox mounts"),
+        "socket_in": (".walk", FOLDER),
         "managed_storage": ("real_path*2", DATA),
         "_run_or_served": ("real_path", TEXT),
         "refused_reason": ("real_path", TEXT),
@@ -180,7 +183,8 @@ ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
     },
     "serving/manager.py": {
         "machine_addresses": ("asyncio.create_subprocess_exec os.path.exists", PROGRAM),
-        "ServiceManager.sweep": ("asyncio.create_subprocess_exec os.path.exists", PROGRAM),
+        "ServiceManager.sweep": ("os.path.exists", PROGRAM),
+        "ServiceManager._sweep_podman": ("asyncio.create_subprocess_exec", PROGRAM),
     },
     "store/volumes.py": {"VolumeRecord._read": (".is_file .read_text os.path.lexists", OWN)},
     "superop/packet.py": {"_test_reads": ("real_path", TEXT)},

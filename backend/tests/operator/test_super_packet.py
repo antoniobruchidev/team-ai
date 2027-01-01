@@ -484,11 +484,11 @@ def test_code_that_looks_like_the_header_stays_in_the_block_and_is_scanned(app):
     _flow(app, code=C1_LINE + "\nresult = inputs['input']")
     p = _packet(app, "proposal", _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"}))
     [block] = p.blocks
-    assert block["code"] == "effect:read\n" + C1_LINE + "\nresult = inputs['input']"
+    assert block["code"] == "effect:read\n# code\n" + C1_LINE + "\nresult = inputs['input']"
     assert p.facts["python_header"] == ["effect:read"]
-    rules = {f["rule"] for f in p.flags if f["line"] == 2 and f["where"] == "node:py"}
+    rules = {f["rule"] for f in p.flags if f["line"] == 3 and f["where"] == "node:py"}
     assert {"dynamic", "network"} <= rules
-    assert f"    2 | {C1_LINE}" in p.text()
+    assert f"    3 | {C1_LINE}" in p.text()
 
 
 def _hostile_flow(app, tmp_path):
@@ -758,9 +758,9 @@ def test_a_header_shaped_code_line_on_the_untrusted_path_is_scanned(app):
     pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
     _operator_saves(app, "result = 9")
     p = _packet(app, "proposal", pid)
-    assert p.blocks[0]["code"] == "effect:read\n" + C1_LINE + "\nresult = 1"
+    assert p.blocks[0]["code"] == "effect:read\n# code\n" + C1_LINE + "\nresult = 1"
     rules = {(f["rule"], f["line"]) for f in p.flags if f["where"] == "node:py"}
-    assert ("dynamic", 2) in rules and ("network", 2) in rules
+    assert ("dynamic", 3) in rules and ("network", 3) in rules
 
 
 def test_previous_needs_the_same_node_type(app):

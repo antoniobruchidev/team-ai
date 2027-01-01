@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.devices import public_id
 from app.api.transcript import serve
 from app.store.bus import Bus
 from app.superop.key import KEY
@@ -94,12 +95,12 @@ def test_a_device_must_be_allowed(client, url):
     remote = RemoteClient(client)
     remote.get("/api/workflows")  # now it is known, and pending
     assert _closed_with(remote.websocket_connect, url) == 4409
-    client.post(f"/api/devices/{remote.device}/deny")
+    client.post(f"/api/devices/{public_id(remote.device)}/deny")
     assert _closed_with(remote.websocket_connect, url) == 4409
-    client.post(f"/api/devices/{remote.device}/allow", json={"name": "Phone"})
+    client.post(f"/api/devices/{public_id(remote.device)}/allow", json={"name": "Phone"})
     with remote.websocket_connect(url) as ws:
         assert _recv_frame(ws.receive)["type"] == "websocket.send"
-        client.post(f"/api/devices/{remote.device}/deny")
+        client.post(f"/api/devices/{public_id(remote.device)}/deny")
         assert _recv_frame(ws.receive)["code"] == 4409
 
 

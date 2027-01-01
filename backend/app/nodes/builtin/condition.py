@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from app.engine.codetext import expression_text
 from app.nodes.base import NodeType, Port
 from app.nodes.expressions import check_expr, eval_expr
 
@@ -21,7 +22,7 @@ class Condition(NodeType):
     ui = {"color": "#f5b942"}
 
     def code_texts(self, config):
-        return [config.expression]
+        return [expression_text(config.expression)]
 
     def problems(self, config):
         err = check_expr(config.expression)

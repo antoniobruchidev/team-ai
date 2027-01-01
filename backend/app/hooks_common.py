@@ -75,9 +75,17 @@ def take(taken: dict, name: str, request: Request) -> bool:
     return True
 
 
-def release(taken: dict, name: str, request: Request) -> None:
+async def keep_taken(store, taken: dict, name: str, request: Request) -> None:
+    """Right after take(), before the post does anything: a restart must not take it again."""
+    signature = request.headers["x-teamai-signature"].lower()
+    await store.signed_post_add(name, signature, taken[(name, signature)])
+
+
+async def release(store, taken: dict, name: str, request: Request) -> None:
     """A post whose run was refused is not taken: the sender may retry it."""
-    taken.pop((name, request.headers["x-teamai-signature"].lower()), None)
+    signature = request.headers["x-teamai-signature"].lower()
+    taken.pop((name, signature), None)
+    await store.signed_post_forget(name, signature)
 
 
 def post_id(request: Request) -> str | None:

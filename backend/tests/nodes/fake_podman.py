@@ -16,7 +16,9 @@ Volumes: `volume create` makes <name>.volume holding its labels as JSON (fail-cr
 "no such volume", when absent), `volume inspect --format {{.Mountpoint}} <name>` prints STATE_DIR/<name>.mnt (exit
 125, "no such volume", when absent), `unshare du -sb <mountpoint>` prints "<size>\t<mountpoint>", size read from
 <name>.size (an int; 0 without it), or du-out's text when that file exists. fail-volume makes every volume call and
-unshare exit 125. Any other command (e.g. `system df`, which Podman 5.7 refuses with -v and --format) exits 125, so a
+unshare exit 125. Secrets: `secret create NAME -` keeps stdin in NAME.secret (fail-secret makes it exit 125), `secret rm
+NAME...` removes them (exit 1, "no such secret", when one is absent), `secret ls --format {{.Name}}` prints each. `run -d`
+writes its environment to <name>.env as JSON, from -e and --secret, and fails when a secret is absent. Any other command (e.g. `system df`, which Podman 5.7 refuses with -v and --format) exits 125, so a
 wrong contract fails the tests.
 """
 import json
@@ -73,6 +75,19 @@ elif args[:2] == ["run", "-d"]:
     name = args[args.index("--name") + 1]
     if os.path.exists(path(name + ".removed")):  # a name rm -f freed is a new container
         os.remove(path(name + ".removed"))
+    env = {}
+    for i, a in enumerate(args[:args.index("--")]):
+        if a == "-e":
+            key, value = args[i + 1].split("=", 1)
+            env[key] = value
+        elif a == "--secret":
+            secret, kind, target = args[i + 1].split(",")
+            if kind != "type=env" or not os.path.exists(path(secret + ".secret")):
+                sys.stderr.write(f"Error: no such secret {secret}\n")
+                sys.exit(125)
+            env[target.removeprefix("target=")] = open(path(secret + ".secret")).read()
+    with open(path(name + ".env"), "w") as f:
+        json.dump(env, f)
     hold = "hold" if os.path.exists(path("listen")) else "close"
     pids = []
     for i, a in enumerate(args):
@@ -132,6 +147,23 @@ elif args[:2] == ["rm", "-f"]:
     except FileNotFoundError:
         pass
     open(path(name + ".removed"), "w").close()
+elif args[:2] == ["secret", "create"] and args[3:] == ["-"]:
+    value = sys.stdin.read()
+    if os.path.exists(path("fail-secret")) or not value or os.path.exists(path(args[2] + ".secret")):
+        sys.stderr.write("Error: the secret cannot be made\n")
+        sys.exit(125)
+    with open(path(args[2] + ".secret"), "w") as f:
+        f.write(value)
+elif args[:2] == ["secret", "rm"]:
+    for name in args[2:]:
+        if not os.path.exists(path(name + ".secret")):
+            sys.stderr.write(f"Error: no such secret {name}\n")
+            sys.exit(1)
+        os.remove(path(name + ".secret"))
+elif args == ["secret", "ls", "--format", "{{.Name}}"]:
+    for f in sorted(os.listdir(state)):
+        if f.endswith(".secret"):
+            print(f[:-len(".secret")])
 elif args[:1] == ["volume"] or args[:3] == ["unshare", "du", "-sb"]:
     if os.path.exists(path("fail-volume")):
         sys.stderr.write("Error: the volume store is broken\n")

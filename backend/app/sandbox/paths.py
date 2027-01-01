@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import itertools
 import os
 import pwd
 import stat
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import REPO
-from app.nolinks import PathChanged, StoragePath, open_unlinked, real_path
+from app.nolinks import Folder, PathChanged, StoragePath, open_unlinked, real_path
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -33,6 +34,18 @@ def open_mount(path: Path | str) -> int:
         os.close(fd)
         raise OSError(errno.ELOOP, "there is a link on the way", str(path))
     return fd
+
+
+def socket_in(folder: Folder, most: int = 20_000) -> str | None:
+    """A unix socket in this open folder, at any depth, as a path in it, or None. A run that is given the folder could
+    speak through it with the program behind it, also read-only and with no network. Looks at `most` files at most."""
+    for path, st in itertools.islice(folder.walk(others=True), most):
+        if stat.S_ISSOCK(st.st_mode):
+            return path
+    return None
+
+
+SOCKET = "it holds a socket, {}, through which a run could reach the program behind it; use a folder without it"
 
 
 def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
@@ -102,6 +115,8 @@ def _refused(p: Path, settings: Settings) -> str | None:
     mac = sys.platform == "darwin"
     if mac and any(_inside(p, home / d) for d in MAC_HOME_DIRS):
         return "this folder holds the owner's apps or their data"
+    if _inside(p, real("/tmp")):  # also read-only: a program there is spoken to, not written to
+        return "/tmp is where the programs you run keep their sockets; use another folder"
     for d in [*SYSTEM_DIRS, *(MAC_SYSTEM_DIRS if mac else [])]:
         if _inside(p, real(d)):
             return f"{d} is a system folder"

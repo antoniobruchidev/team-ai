@@ -6,6 +6,20 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- An approval of code covers that code only. Before, a workflow could be written so that approved code ran as part of other code that nobody had seen, or ran in another node with other folders.
+- A phone, or another device, needs your shell password before it can save or import a workflow that gives access to a new folder. With the shell off, new folders can be added only from the computer TeamAI runs on.
+- A Storage or an App can no longer be given `/tmp`, or a folder that holds a socket: through a socket, code could reach programs of yours outside the sandbox, even with no network. If one of your workflows uses a folder in `/tmp`, move that folder.
+- The list of devices no longer shows the secret each device signs in with.
+- The environment values of Python nodes, Apps and Docker containers are no longer on the command line, where other users of the computer could read them.
+- A secret is hidden in logs and answers also when it is written in another form, for example inside JSON or in a web address.
+- The files that hold tokens, and the database of runs, can be read by your user only.
+- A signed webhook message that was already taken is refused also after TeamAI restarts.
+- An answer from Telegram to an older question no longer counts for a newer one, and an Operator can put off a question to you for an hour at most.
+- Text from a run can no longer look like a message of TeamAI to the Operator.
+- The pages that describe TeamAI's API no longer open without signing in.
+
 ## [0.5.0] - 2027-01-01
 
 ### Security

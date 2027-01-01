@@ -30,6 +30,8 @@ def wake_entry(meta: dict[str, str], body: str) -> dict:
         sender, wrapped = "Super", _FROM_SUPER.match(body)
     elif meta.get("kind") == "operator":
         sender, wrapped = meta.get("from", ""), _FROM_OPERATOR.match(body)
+        if wrapped:  # the lines after its first are marked (app/superop/service.py, quoted)
+            return {"kind": "event", "text": _event_line(wrapped[1].replace("\n> ", "\n"), sender)}
     return {"kind": "event", "text": _event_line(wrapped[1], sender) if wrapped else _event_line(body)}
 
 

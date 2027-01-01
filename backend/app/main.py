@@ -169,6 +169,7 @@ async def lifespan(app: FastAPI):
     run_store = RunStore(settings.data_dir / "runs.sqlite", default_agent=settings.default_operator_agent)
     await run_store.open()
     try:
+        app.state.webhook_taken = await run_store.signed_posts()
         await run_store.mark_interrupted()
         await run_store.deployments_interrupted()
         await run_store.deploy_servers_setup_old(HELPER_VERSION)  # states are stored: an upgrade re-judges them
@@ -217,11 +218,15 @@ async def lifespan(app: FastAPI):
                     continue
                 await gate.approve_workflow(wf, app.state.registry, "seed")
             await run_store.tg_state_set("code_gate_seeded", "1")
-        for row in app.state.workflow_store.list():  # what is left unapproved on disk is seen
+        saved = []
+        for row in app.state.workflow_store.list():
             try:
-                wf = app.state.workflow_store.load(row["slug"])
+                saved.append(app.state.workflow_store.load(row["slug"]))
             except (OSError, ValueError):
                 continue
+        for wf in saved:
+            await gate.know_bodies(wf, app.state.registry)
+        for wf in saved:  # what is left unapproved on disk is seen
             await gate.record_unapproved(wf, app.state.registry)
         app.state.code_gate = gate
         manager.code_gate = gate
@@ -537,7 +542,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="Harness Canvas", lifespan=lifespan)
+    app = FastAPI(title="Harness Canvas", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
     _hide_tv_tokens()
     app.state.settings = settings or get_settings()

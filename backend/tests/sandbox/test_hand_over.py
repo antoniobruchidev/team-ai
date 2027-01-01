@@ -201,10 +201,10 @@ async def test_the_folder_that_is_measured_is_the_one_the_run_gets(sb, tmp_path,
     (top / "other").mkdir()
     real = systemd._HandOver
 
-    def late(mounts):
+    def late(mounts, env):
         (top / "s").rename(top / "aside")
         (top / "other").rename(top / "s")
-        return real(mounts)
+        return real(mounts, env)
 
     monkeypatch.setattr(systemd, "_HandOver", late)
     monkeypatch.setattr(subprocess_runner, "get_sandbox", lambda: sb)
@@ -216,3 +216,22 @@ async def test_the_folder_that_is_measured_is_the_one_the_run_gets(sb, tmp_path,
             code, {}, ["out"], 40, print, lambda: False, python=PY, limits=Limits(memory_mb=512),
             storage=[StorageMount("s", top / "s", "/storage/s", True, 1_000_000, "folder", storage_id="s")])
     assert (top / "aside/big").exists() and not list((top / "s").iterdir())
+
+
+@pytest.mark.parametrize("network", [False, True])
+async def test_env_reaches_the_run_and_no_command_line(with_network, tmp_path, network):
+    """Every user of the machine can read a command line, and systemd keeps it in its journal."""
+    value = f"s3cret-{os.getpid()}-{network}\nand é"
+    code = "import os, sys; print(repr(os.environ['KEY']), os.environ['EMPTY'] == '', flush=True); sys.stdin.read()"
+    run = await with_network.spawn([PY, "-c", code], python=PY, mounts=[Mount(tmp_path, "/d")], timeout_s=60,
+                                   limits=Limits(memory_mb=256), network=network, env={"KEY": value, "EMPTY": ""})
+    assert await asyncio.wait_for(run.proc.stdout.readline(), 30) == f"{value!r} True\n".encode()
+    mine = f"s3cret-{os.getpid()}".encode()
+    seen = []
+    for at in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            seen.append(at.read_bytes())
+        except OSError:
+            continue
+    await run.kill()
+    assert any(b"bwrap" in c for c in seen) and not any(mine in c for c in seen)

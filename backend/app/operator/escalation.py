@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
+LONGEST_S = 3600
 TAKE_TIMEOUT_S = 5  # how long a reviewer may take to say it holds a page
 MAX_NOTE = 500
 MAX_TEXT = 4000  # Telegram refuses a message over 4096 characters
@@ -98,8 +99,9 @@ class EscalationService:
             return DEFAULT_INTERVAL_S, DEFAULT_CAP_S
         op = next((n for n in wf.nodes if n.type == "operator"), None)
         cfg = (op.config if op is not None else None) or {}
-        return (int(cfg.get("escalation_interval_s", DEFAULT_INTERVAL_S)),
-                int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
+        # The Operator can edit its own node: it may not put the owner's reminders off for longer than this.
+        return (min(int(cfg.get("escalation_interval_s", DEFAULT_INTERVAL_S)), LONGEST_S),
+                min(int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)), LONGEST_S))
 
     async def _create(self, slug: str, text: str, run_id: str | None, kind: str = "page",
                       ref: int | None = None, interval_s: float | None = None, held: bool = False) -> dict:

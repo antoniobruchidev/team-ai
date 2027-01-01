@@ -31,10 +31,14 @@ def test_run_args_bind_loopback_only_and_drop_privileges():
     assert args[-3:] == ["--", spec.image, "serve"]
 
 
-def test_run_args_names_the_container_and_passes_env():
-    args = run_args(make_spec(), name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={})
+def test_run_args_names_the_container_and_its_env_but_never_a_value():
+    args = run_args(make_spec(env={"MODE": "live", "EMPTY": ""}), name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={})
     assert args[args.index("--name") + 1] == "teamai-i1-r1-web"
-    assert ["-e", "MODE=live"] == args[args.index("-e"):args.index("-e") + 2]
+    assert args[args.index("--secret") + 1] == "teamai-i1-r1-web-env-0,type=env,target=MODE"
+    assert args[args.index("-e") + 1] == "EMPTY="
+    assert not any("live" in a for a in args)
+    with pytest.raises(ValueError):
+        run_args(make_spec(env={"A,type=mount": "x"}), name="n", install_id="i1", run_id="r1", host_ports={})
 
 
 def test_run_args_mount_named_volumes_read_write_or_read_only():

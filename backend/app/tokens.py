@@ -3,6 +3,7 @@ import hmac
 import os
 import re
 import secrets
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,16 +16,29 @@ BOX_PATH_MAX = 200  # a token file's name: well under the filesystem's 255
 
 
 def _write_secret(path: Path, value: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(value)
-    path.chmod(0o600)
+    """A whole new file, private from its first byte, whoever could read or write one that was there."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def keep_private(tokens_dir: Path) -> None:
+    """Only the owner may look in the token folder, whatever the umask was when it was made."""
+    tokens_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if tokens_dir.stat().st_mode & 0o077:
+        tokens_dir.chmod(0o700)
 
 
 class TokenStore:
     def __init__(self, tokens_dir: Path):
         self.dir = tokens_dir
+        keep_private(tokens_dir)
         self._owner_file = tokens_dir / "owner_token"
         self._remote_file = tokens_dir / "remote_token"
         self._operators = tokens_dir / "operators"

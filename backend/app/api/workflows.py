@@ -5,7 +5,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
-from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
+from app.api.identity import Principal, from_this_machine, principal, require_owner, require_same_slug, require_write
 from app.engine.boxes import agent_steps, box_agents
 from app.engine.codegate import canvas_id, linked_folders
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
@@ -13,6 +13,7 @@ from app.engine.wiring import storage_wiring
 from app.library.proposals import shown_path
 from app.nolinks import other_spelling
 from app.serving import volumes as volumes_mod
+from app.shell.lock import shell_allowed
 from app.store.workflows import RESERVED
 from app.superop.key import KEY
 
@@ -94,6 +95,23 @@ def _with_waiting(request: Request, wf: Workflow, issues):
     ]
 
 
+LOCKED_FOLDER = ("This workflow would give access to a folder of the computer, {}. From another device that needs the shell "
+                 "password: unlock the shell here first, then save again.")
+DESK_FOLDER = "This workflow would give access to a folder of the computer, {}. Add it on the computer that TeamAI runs on."
+
+
+def _check_folders(request: Request, wf: Workflow, p: Principal, stored: Workflow | None = None) -> None:
+    """A folder of the owner's disk is as good as a shell there. So a remote device's save that gives a new one needs
+    the shell unlock, as a command does; nothing is saved without it."""
+    state = request.app.state
+    if p.kind != "owner" or from_this_machine(request):
+        return
+    new = state.code_gate.new_folders(wf, state.registry, stored)
+    if not new or state.settings.shell_handoff and shell_allowed(request, p, state.shell_lock):
+        return
+    raise HTTPException(403, (LOCKED_FOLDER if state.settings.shell_handoff else DESK_FOLDER).format(", ".join(new)))
+
+
 async def _approve_owner_code(
     request: Request, wf: Workflow, p: Principal, stored: Workflow | None = None
 ) -> None:
@@ -163,6 +181,7 @@ async def import_workflow(request: Request, p: Principal = Depends(principal)) -
     wf, issues = validate(wf, request.app.state.registry)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    _check_folders(request, wf, p)
     try:
         wf = request.app.state.workflow_store.add(wf)
     except ValueError as exc:
@@ -260,6 +279,7 @@ async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Princip
     """Save an edit of `stored` one revision on and tell the canvases following it. Group, ungroup
     and PUT all save here, so the agent check covers each."""
     await _check_agents(request, stored, wf, p)
+    _check_folders(request, wf, p, stored)
     wf = wf.model_copy(update={"revision": stored.revision + 1})
     request.app.state.workflow_store.save(wf)
     await _approve_owner_code(request, wf, p, stored)

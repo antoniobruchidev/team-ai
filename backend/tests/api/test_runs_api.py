@@ -410,7 +410,10 @@ def _waiting_input_wakes(client):
 def test_waiting_input_wakes_the_operator(client):
     human_workflow(client, "flow")
     run = start(client, "flow")
-    wait_status(client, run["id"], "waiting")
+    wait_event(client, run["id"], "node_waiting_input")
+    deadline = time.monotonic() + 10
+    while not _waiting_input_wakes(client) and time.monotonic() < deadline:  # the wake is made just after the event
+        time.sleep(0.02)
     [w] = _waiting_input_wakes(client)
     assert w["run_id"] == run["id"]
     assert json.loads(w["value_json"]) == {"node_id": "ask", "prompt": "Approve?"}

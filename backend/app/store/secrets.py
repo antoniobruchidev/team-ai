@@ -4,6 +4,7 @@ import re
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
@@ -50,15 +51,27 @@ class SecretStore:
         return {n: data[n] for n in names if n in data}
 
 
+def _spellings(value: str) -> set[str]:
+    """A value as a traceback, a JSON text or a URL writes it."""
+    found = {value, quote(value, safe=""), quote(value), quote_plus(value)}
+    for text in (value, *_twice(value)):  # also JSON in JSON
+        found |= {repr(text)[1:-1], ascii(text)[1:-1], *_twice(text)}
+    return found
+
+
+def _twice(text: str) -> tuple[str, str]:
+    return json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]
+
+
 def mask(text: str, values: Iterable[str]) -> str:
     """Longest values first, so a value that contains another is hidden whole. Each line of a
-    multi-line value is hidden too, since logs are masked one line at a time."""
+    multi-line value is hidden too, since logs are masked one line at a time. So is every usual way to write a value
+    with quotes, backslashes or other letters: as Python shows it, in JSON, in a URL."""
     parts: set[str] = set()
     for value in values:
-        parts.add(value)
-        if "\n" in value or "\r" in value:
-            parts.update(value.splitlines())
-    for value in sorted(parts, key=len, reverse=True):
-        if len(value) >= 4:
-            text = text.replace(value, "***")
+        for part in (value, *(value.splitlines() if "\n" in value or "\r" in value else ())):
+            if len(part) >= 4:
+                parts |= _spellings(part)
+    for part in sorted(parts, key=len, reverse=True):
+        text = text.replace(part, "***")
     return text
