@@ -102,7 +102,7 @@ def _old(secret, other):
 
 
 def _future(secret, other):
-    return _signed(secret, RAW, int(time.time()) + 301)
+    return _signed(secret, RAW, int(time.time()) + 310)  # 301 would be in time once the clock moves on a second
 
 
 def _non_digit_timestamp(secret, other):
