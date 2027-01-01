@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DevicesTab } from '../components/settings/DevicesTab'
+import { DevicesTab, page } from '../components/settings/DevicesTab'
 import DeviceWaiting from '../components/DeviceWaiting'
 import { ConnectPhone } from '../components/settings/ConnectPhone'
 import { useDevice } from '../store/device'
@@ -104,6 +104,21 @@ describe('DevicesTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Rotate' }))
     expect(await screen.findByText('tok-new-123')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('Sign out all browsers asks first, then opens the page again', async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    fetchMock.mockImplementation(async (url: string) =>
+      url === '/api/devices/sign-out-browsers' ? new Response(null, { status: 204 }) : json([]))
+    const sent = () => fetchMock.mock.calls.filter((c) => c[0] === '/api/devices/sign-out-browsers')
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out all browsers' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out all browsers' }))
+    expect(sent()).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(sent()).toHaveLength(1)
   })
 
   it('Allow refused with shell_locked asks for the shell password, then retries with the unlock', async () => {

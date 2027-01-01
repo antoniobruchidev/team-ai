@@ -7,11 +7,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.env.example` — Template of provider API key variables plus optional public URL and device approval settings. <!--hash:97cffbb9-->
 - `.gitignore` — Lists local-only files and folders kept out of git, such as data, env files and caches. <!--hash:d114f364-->
 - `.mcp.json` — Project MCP config registering the eyeball tool server for Claude Code. <!--hash:bd1fb24d-->
-- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:f00068b2-->
+- `CHANGELOG.md` — Plain-language release history in Keep a Changelog format, with an Unreleased section. <!--hash:eba89cdf-->
 - `CLAUDE.md` — Project instructions for Claude Code: test rules, ports, changelog and session conventions. <!--hash:b96e0543-->
 - `LICENSE` — GNU Affero General Public License v3 text, the project's main license. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — Additional license term requiring the author attribution to stay visible in the user interface. <!--hash:d1c9cb64-->
-- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:b0599f82-->
+- `README.md` — Project overview with setup, run, sign-in and workflow management instructions. <!--hash:d3f0070f-->
 
 ## .claude/
 
@@ -146,8 +146,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## .github/workflows/
 
-- `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:15378e8f-->
-- `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:ec72b5ce-->
+- `claude-build.yml` — Manual GitHub Actions workflow that runs a Claude plan build as a fallback to the backend. <!--hash:23744c23-->
+- `claude.yml` — GitHub Actions workflow that runs Claude Code on a ticket issue opened by the backend. <!--hash:80c472a0-->
 - `macos-installer.yml` — GitHub workflow that builds a release and installs, upgrades and uninstalls TeamAI for real on three Mac types. <!--hash:54bb673d-->
 - `macos-operator.yml` — GitHub workflow that sets up, attacks and removes the Operator's user on real Macs (15 on Apple and Intel chips, 26 and 27). <!--hash:e75775ae-->
 - `macos-probe.yml` — GitHub workflow that checks on three real Mac types what TeamAI needs from macOS, starts the backend and attacks the sandbox. <!--hash:feff8d0c-->
@@ -161,16 +161,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the backend app package. <!--hash:e69de29b-->
 - `aio.py` — end_tasks: how a connection handler cancels and waits for its child tasks without losing its own cancellation <!--hash:2b6d3fcf-->
+- `browser_sessions.py` — The browsers signed in: a cookie and a page key each, kept as hashes, with an end for a device, the phones or all. <!--hash:6a89e1b2-->
 - `config.py` — Application settings read from HARNESS_ environment variables and the local .env file: paths, origins, ports and flags. <!--hash:da58e7d6-->
 - `devices.py` — Tracks browser devices that sign in as owner, with pending, allowed or denied state and pair codes for phone linking. <!--hash:e22caffd-->
 - `hooks_common.py` — Shared webhook receiver code: capped body reads, strict JSON parsing, signature checks and replay memory. <!--hash:991c399a-->
 - `hostprep.py` — Root bash text that prepares a machine for the package sandbox (cgroup delegation and AppArmor), shared with the deployer's setup script. <!--hash:b311b122-->
-- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:035c8194-->
+- `main.py` — FastAPI application entry point that wires the routers, stores, phone notifier and background services together. <!--hash:9e0ac40a-->
 - `nolinks.py` — The one way the backend reaches a Storage folder: opened once with no link followed, then used through the open folder. <!--hash:a3217fc3-->
 - `posting.py` — Builds and sends signed webhook posts to owner-set destinations, with retries and a deterministic post id. <!--hash:b23f5285-->
 - `raster.py` — Opens an image that a run, a workflow or an upload made, only as one of the usual picture formats. <!--hash:f6c244c9-->
 - `templating.py` — Renders node text templates in a sandboxed Jinja2 environment and turns template errors into node errors. <!--hash:4da2d13c-->
-- `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:5fa01c3b-->
+- `tokens.py` — Creates, checks and revokes the access tokens for the owner, the phone, Operators, the super-operator and box agents. <!--hash:76799a6e-->
 - `webhooks.py` — Webhook signing function and the size, timestamp and log limits shared by webhook intake and posting. <!--hash:b7c3898b-->
 
 ## backend/app/agents/
@@ -193,14 +194,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `codespaces.py` — Owner-only Codespaces routes: the optional GitHub token, and the notice about the deleted Claude token. <!--hash:eaadcf77-->
 - `deployer.py` — Deployer API for servers and the owner's deploy, update, push, remove and stop actions. <!--hash:d37bfa11-->
 - `destinations.py` — Owner-only API that lists and manages named deploy destinations, checking their names and URLs. <!--hash:e7d8cb6a-->
-- `devices.py` — Settings Devices API to allow, deny, rename and forget network devices and mint pairing codes. <!--hash:17cc8d81-->
+- `devices.py` — Settings Devices API to allow, deny, rename and forget network devices and mint pairing codes. <!--hash:e52467b2-->
 - `github.py` — Owner-only GitHub settings API to store the token and choose the default auth method. <!--hash:f6add2d9-->
 - `handed.py` — API that serves files the Operator handed to the owner, with safe content types. <!--hash:a154243a-->
 - `hooks.py` — Webhook receiver that starts a workflow run from a signed POST to its named hook. <!--hash:6eea49e0-->
-- `identity.py` — Authentication core: principals, owner and device cookies, and access checks for routes and sockets. <!--hash:71515a16-->
+- `identity.py` — Authentication core: principals, owner and device cookies, and access checks for routes and sockets. <!--hash:b327a8c9-->
 - `library.py` — Library API for node versions and proposals, showing each Operator only its own proposals. <!--hash:db2edca9-->
 - `limits.py` — Workflow spend limit API that validates budget and ceiling amounts and their order. <!--hash:771c6716-->
-- `login.py` — Sign-in and device cookie routes, the app's Bearer pairing route (POST /api/login/pair), and masking tokens in logged URLs. <!--hash:31e30143-->
+- `login.py` — Sign-in and device cookie routes, the app's Bearer pairing route (POST /api/login/pair), and masking tokens in logged URLs. <!--hash:fdb35875-->
 - `models.py` — Read-only API listing model providers and models with their media and prices. <!--hash:0c2dd5b9-->
 - `nodes.py` — API listing node types and computing a node's input and output ports from its config. <!--hash:7b53dee4-->
 - `operator.py` — Operator API for mode, wakes, Telegram pairing and live Operator streams. <!--hash:c707c6c4-->
@@ -239,7 +240,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Empty package marker for the codespaces module; holds no code. <!--hash:e69de29b-->
 - `lifecycle.py` — Decides which TeamAI Codespaces may stay alive and runs the periodic loop that deletes the rest. <!--hash:6e9eebcd-->
 - `old_token.py` — Deletes the Claude token that TeamAI 0.4.0 or older saved, and keeps the mark for the one-time notice. <!--hash:83195fb8-->
-- `preview.py` — Previews a plan ticket's pull request on a Codespace: tests its branch, then serves TeamAI there for review. <!--hash:889c08cc-->
+- `preview.py` — Previews a plan ticket's pull request on a Codespace: tests its branch, then serves TeamAI there for review. <!--hash:c6d113ec-->
 - `service.py` — Creates, runs commands in, keeps awake and deletes the GitHub Codespaces TeamAI uses. <!--hash:ca248df7-->
 
 ## backend/app/deployer/
@@ -272,7 +273,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `limits.py` — Watches each live run's cost against its budget and ceiling, sending owner heads-ups and stopping runs at the ceiling. <!--hash:a64358d1-->
 - `paid.py` — Lists the canvas nodes in a workflow that can cost money, including token-priced models and non-local services. <!--hash:49113953-->
 - `runner.py` — Runs workflow executions in the background, persists and fans out their events, and carries node tool calls. <!--hash:329a7ce0-->
-- `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:e9cae212-->
+- `scheduler.py` — Event-driven dataflow scheduler that fires nodes when their inputs are ready and wakes the Operator on its inputs. <!--hash:018bd229-->
 - `wiring.py` — Maps a code node's Storage wiring to mounts, refusing storage that holds container data and runs short of disk. <!--hash:0385adb9-->
 
 ## backend/app/github/
@@ -291,7 +292,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `merge.py` — Carries the person's settings into a new version, or keeps them while none is installed: their changed models, providers and services win, the rest is as shipped. <!--hash:ac19ad28-->
 - `pack.py` — Copies the Operator's files into a tar on a Mac, as the Operator's user, with hard links as files and without sign-ins. <!--hash:534dec75-->
 - `phone.py` — The end of the installer: the terminal password, pairing a phone with a QR code, opening the browser signed in through a private file, and the summary. <!--hash:c40b0ec6-->
-- `service.py` — TeamAI's private files, sandbox permissions, background service (systemd, or launchd through mac.py), health check, owner API calls and the teamai command file. <!--hash:4ce7bfca-->
+- `service.py` — TeamAI's private files, sandbox permissions, background service (systemd, or launchd through mac.py), health check, owner API calls and the teamai command file. <!--hash:dfd7e17f-->
 - `state.py` — Where TeamAI's files are, the installer's record of what it did, and .env reading and writing. <!--hash:18a4d24e-->
 - `subscription.py` — Gets Claude Code and Codex, sets up the Operator's own user with them, signs it in and tests Codex's sandbox. <!--hash:2eb990b5-->
 - `system.py` — Runs the installer's commands, asks before sudo, asks questions, writes the masked log and holds the lock. <!--hash:b74cc534-->
@@ -543,7 +544,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/
 
-- `conftest.py` — Shared pytest fixtures that isolate test apps from real tokens, sandboxes and podman, and build test clients. <!--hash:b22ac478-->
+- `conftest.py` — Shared pytest fixtures that isolate test apps from real tokens, sandboxes and podman, and build test clients. <!--hash:49168a46-->
 - `fake_telegram.py` — Fake Telegram Bot API over an httpx mock transport, recording calls and serving queued updates for tests. <!--hash:9c248658-->
 - `fastapi_caches.py` — Empties FastAPI's module-level caches so closed test apps are freed and the test run stays under its memory cap. <!--hash:00ea3333-->
 - `media_catalog.py` — Test model catalog with fixed image and video prices, so media tests do not depend on the real models file. <!--hash:3d897140-->
@@ -558,7 +559,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_isolation.py` — Checks that tests never use the real tokens, env file, tickets or model config paths of the owner's machine. <!--hash:2c1cad46-->
 - `test_nolinks.py` — Tests opening, making, writing and listing files with no link on the way. <!--hash:f55e3452-->
 - `test_python_version.py` — Finds syntax and library calls newer than Python 3.11 in the code that ships, without needing a 3.11. <!--hash:4a7569d3-->
-- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:d6e9009b-->
+- `test_storage_access.py` — Fails when backend code near a Storage folder makes a raw file call that is not in its table of reasons. <!--hash:9683def4-->
 - `test_templating.py` — Tests the prompt template renderer and the safe expression evaluator used by condition and loop nodes. <!--hash:38f0bf8b-->
 
 ## backend/tests/agents/
@@ -580,18 +581,19 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_apply.py` — Tests the apply route that moves a live run onto the current revision of its workflow. <!--hash:df52d2cc-->
 - `test_box_agent_api.py` — Tests saving an agent on a box, including unknown profiles and operator restrictions. <!--hash:86094d5b-->
 - `test_boxes_api.py` — Tests grouping, ungrouping and reading box inner graphs through the boxes API. <!--hash:860a1d16-->
+- `test_browser_sessions.py` — Tests that a browser's cookie alone opens nothing, on every route and socket, and how sign-ins end. <!--hash:200702a3-->
 - `test_budget_answer.py` — Tests the dashboard answer to a budget ping, the open ping on a run, and the stop route. <!--hash:2ae8a0eb-->
 - `test_build_api.py` — Tests building an approved plan ticket: branch creation, commits, approval preview and wake-ups. <!--hash:51a0a98c-->
 - `test_canvas_gestures.py` — Tests parsing voice gesture commands and routing them to one desktop canvas tab. <!--hash:dfeffa5b-->
 - `test_code_gate_api.py` — Tests that code is approved only by the owner's save, and that operator edits are not auto-approved. <!--hash:f389e36f-->
 - `test_deployer_servers.py` — Tests the Deployer servers API: adding, preparing, host-key pinning and connecting, with fake host binaries. <!--hash:4705212c-->
 - `test_destinations_api.py` — Tests the destinations API: storing, listing and deleting destinations, keeping secrets out of reads. <!--hash:766d10f0-->
-- `test_devices.py` — Tests device approval, so an owner sign-in from a new device is pending until the owner allows it. <!--hash:7d6b43fd-->
+- `test_devices.py` — Tests device approval, so an owner sign-in from a new device is pending until the owner allows it. <!--hash:7e855a74-->
 - `test_folder_approval.py` — Tests which folders a save, import, first start or proposal approves when a link takes the place of one. <!--hash:ac1f47da-->
 - `test_github_api.py` — Tests the GitHub token API: saving, validating, refusing bad tokens and keeping them away from operators. <!--hash:7292e236-->
 - `test_handed_api.py` — Tests the handed-file API, where an Operator hands a file to the owner with size, type and ownership checks. <!--hash:e99ce5d2-->
 - `test_hooks.py` — Tests that a signed POST to a webhook path starts the matching workflow with the posted body. <!--hash:85f73a82-->
-- `test_identity.py` — Tests request identity: owner and operator tokens, login, WebSocket auth, token file permissions and revocation. <!--hash:3bbb9237-->
+- `test_identity.py` — Tests request identity: owner and operator tokens, login, WebSocket auth, token file permissions and revocation. <!--hash:f5f4d5bb-->
 - `test_last_run.py` — Tests the last-run view of a node, its logs, outputs and times, scoped to its own workflow. <!--hash:70fea6ea-->
 - `test_library_api.py` — Tests the library API that registers code-backed node types, including failed environments and operator limits. <!--hash:77bb4398-->
 - `test_limits_api.py` — Tests the per-workflow spend limits API, including ceiling checks and owner-only writes. <!--hash:530e027f-->
@@ -610,7 +612,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_runs_api.py` — Tests the runs API: starting, stopping, human input, step mode, run-from-here and event ordering. <!--hash:4e873c9d-->
 - `test_sandbox_status.py` — Tests the sandbox status route, including why the network is unavailable and who may read it. <!--hash:93c742d6-->
 - `test_secrets_api.py` — Tests the secrets API: secrets are never returned, operators cannot list or set them, and bad names are refused. <!--hash:3444f3ba-->
-- `test_security_review.py` — Tests one by one the findings of the 2027-01-01 security review that the API can show. <!--hash:07e31725-->
+- `test_security_review.py` — Tests one by one the findings of the 2027-01-01 security review that the API can show. <!--hash:c236ac4d-->
 - `test_serving_api.py` — Tests serving runs: one per workflow at a time, listing their services, and stopping a service. <!--hash:699ba396-->
 - `test_settings_models.py` — Tests the model settings API: model listing, price fields, key state and owner-only writes. <!--hash:3ebebce2-->
 - `test_settings_providers.py` — Tests the provider settings API: listing, creating and updating providers and their services, with drift checks. <!--hash:0e95d99e-->
@@ -627,7 +629,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_tests_api.py` — Tests the workflow test API for running and approving tests, using a fake engine for the HTTP layer. <!--hash:d2fa7248-->
 - `test_ticket_preview_api.py` — Tests the ticket preview routes: owner-only access, reuse of an existing preview, and open-PR checks. <!--hash:99463b1f-->
 - `test_tickets_api.py` — Tests the tickets API with GitHub faked: operators file and read tickets, owners edit open tickets. <!--hash:5785ee07-->
-- `test_transcript_api.py` — Tests for the conversation feed: access, channel frames, paging, session end, the reply check and the waiting status <!--hash:1618bd5f-->
+- `test_transcript_api.py` — Tests for the conversation feed: access, channel frames, paging, session end, the reply check and the waiting status <!--hash:224d4180-->
 - `test_tv_camera.py` — Tests for the TV camera: name matching, transitions, reconcile, message and TvCasts <!--hash:4c86f867-->
 - `test_tv_camera_routes.py` — Tests for the Operator's TV camera routes and the camera message on the TV feed. <!--hash:f2426648-->
 - `test_tv_cors.py` — Tests cross-origin access to the TV routes: the comma-separated setting, the published TV page by default, listed and unlisted origins, preflight without a token, the token still required, and no CORS outside /api/tv/. <!--hash:99bb38b1-->
@@ -710,7 +712,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## backend/tests/github/
 
-- `test_build_workflow.py` — Pins the security properties of the GitHub Actions fallback build workflow file. <!--hash:8e050b67-->
+- `test_build_workflow.py` — Pins the security properties of the GitHub Actions fallback build workflow file. <!--hash:4b0493e6-->
 - `test_service.py` — Tests GitHub remote URL parsing, repository refusal for non-GitHub remotes and GitHub service status. <!--hash:8485878c-->
 - `test_watch.py` — Tests polling GitHub to mark sent tickets as merged or closed with their pull request fields. <!--hash:fab67975-->
 
@@ -720,12 +722,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `conftest.py` — Fixtures that keep the installer's tests off this computer: a made-up system, program folder and local TeamAI. <!--hash:96ef1dca-->
 - `fakes.py` — A System for the installer's tests that runs no command and takes its answers from a list, and made-up paths. <!--hash:1f4ad09c-->
 - `test_cli.py` — Tests the order of the installer's steps, resuming, the phone question, setup, status, open and the refusals. <!--hash:c0cdddb4-->
-- `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:6f4db656-->
+- `test_install_sh.py` — Runs the installer's first stage on a made-up computer with stand-in commands and a pseudo-terminal: checks, consent, packages, download, upgrades. <!--hash:1a8e9ab3-->
 - `test_install_sh_mac.py` — Runs the installer's first stage on a made-up Mac: refusals, waiting for Apple's git, the own Python, upgrades. <!--hash:46f11ff1-->
 - `test_mac.py` — Tests the Mac's part of the installer on any system, with a second copy of it loaded as if on a Mac. <!--hash:8cbe5b20-->
 - `test_merge.py` — Tests that an upgrade keeps the person's settings and brings in the shipped ones. <!--hash:60a5bfe5-->
 - `test_phone.py` — Tests the terminal password, pairing, the browser's private file, the summary and the single restart. <!--hash:e4818f73-->
-- `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:86b01520-->
+- `test_release.py` — Tests the release build script on made-up checkouts, and that the pinned library list is complete. <!--hash:fa2e615b-->
 - `test_service.py` — Tests the unit, private files, sandbox permissions, start and stop, health, owner API and the teamai command file. <!--hash:c26d4a13-->
 - `test_state.py` — Tests the installer's paths, its record of what it did and .env editing that python-dotenv reads back exactly. <!--hash:6644ba1c-->
 - `test_subscription.py` — Tests downloading Codex safely, the Operator setup's flags and settings, signing in, closed sign-in files and resuming. <!--hash:a3d9401f-->
@@ -999,35 +1001,35 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## docs/guide/
 
-- `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:231b1a07-->
+- `approvals.md` — User guide explaining which Operator-written code and proposals the owner must approve before they run, and where they arrive. <!--hash:53d5351b-->
 - `codespaces.md` — User guide for GitHub Codespaces: the Codespace node, Preview, costs, setup, cleanup and the old Claude token. <!--hash:8e7c977e-->
 - `deployer.md` — User guide for deploying built packages to a Linux server or this machine, including server setup and the deploy command. <!--hash:9f0b42f5-->
 - `example-workflow.md` — Walkthrough of the bundled example-loop workflow, its nodes and the expected run result, using the fake provider. <!--hash:abc9c6e0-->
 - `gestures.md` — User guide for starting and stopping desktop hand gestures by phone voice, the camera states and refusal messages. <!--hash:99125159-->
-- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:14e252c1-->
+- `install.md` — User guide for the one-command installer: each step, the sudo commands, upgrade, uninstall and the supported systems. <!--hash:d4a0ba77-->
 - `limits.md` — User guide for per-workflow spending budgets and ceilings, how runs are stopped and how the owner is alerted. <!--hash:36f69c48-->
 - `mobile-app.md` — Guide to the phone app: sign-in, voice and its two transcription modes, answering waiting nodes on a card, per-workflow notifications, shell-password rules, proposals, tickets, files, TV cast and Settings. <!--hash:33d1ed89-->
-- `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:57c7212b-->
-- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:067a24b1-->
+- `node-library.md` — User guide for the reusable node library: versions, saving, packages, paid services, limits, registry names and special nodes. <!--hash:c9a4fd35-->
+- `operator.md` — User guide for the Operator, the per-workflow agent session: its agent choice, OpenCode key proxy, spending cap and OS user. <!--hash:91586d17-->
 - `overview.md` — Introductory overview of TeamAI for new readers: who it is for, how it is built and its safety model. <!--hash:a75873b0-->
 - `packages.md` — User guide for packages: what a workflow must contain to be packaged for headless server use, and how to build one. <!--hash:860dfb69-->
-- `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:5561a760-->
+- `phone-access.md` — User guide for reaching the TeamAI interface from a phone through Tailscale, including device approval and the public address setting. <!--hash:9baa87be-->
 - `phone-voice.md` — User guide for talking to an Operator by voice from a phone: recording, menus, replies and transcription. <!--hash:229b15e0-->
 - `routine-prompt.md` — Saved prompt text for the scheduled build routine that TeamAI fires, with notes on why it is worded that way. <!--hash:95a600fd-->
 - `runpod.md` — User guide for renting RunPod GPU pods from nodes: provider and service setup, price ceilings and the node functions. <!--hash:16e35087-->
 - `secrets.md` — User guide for how secrets are stored, shared by name, scoped to nodes and masked in logs and outputs. <!--hash:162265b5-->
-- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:7c2d92c1-->
+- `security.md` — Trust model guide covering the code sandbox, its limits and view, file and network rules, expression safety and authentication. <!--hash:2e99b9e8-->
 - `services.md` — User guide for paid services: how they are defined, priced, keyed and shared or kept on this machine. <!--hash:0d19e3ba-->
 - `settings.md` — User guide for the Settings window tabs, including the Models tab, provider keys, local providers and the two model files. <!--hash:9fa61387-->
-- `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:8bca83c6-->
+- `setup-and-run.md` — Setup and run guide: prerequisites, sandbox requirements, installation, environment keys and how to start TeamAI. <!--hash:0569788a-->
 - `story.md` — Explains why TeamAI was started and records the problems hit during its build and the changes they caused. <!--hash:fe88e567-->
-- `telegram.md` — Setup and use guide for the owner's Telegram bot, covering pairing, operator messages and escalation pages. <!--hash:879f3eba-->
+- `telegram.md` — Setup and use guide for the owner's Telegram bot, covering pairing, operator messages and escalation pages. <!--hash:efad83a5-->
 - `tickets.md` — Guide to reading Operator tickets and sending them to Claude as GitHub issues, with the required repository setup. <!--hash:d2c882da-->
-- `webhooks.md` — Guide to making webhooks that start workflow runs, including the signed POST format and response rules. <!--hash:3e9c0046-->
+- `webhooks.md` — Guide to making webhooks that start workflow runs, including the signed POST format and response rules. <!--hash:0ec5466c-->
 
 ## docs/superpowers/
 
-- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:e90941e3-->
+- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:db90551e-->
 
 ## docs/superpowers/plans/
 
@@ -1119,6 +1121,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-22-curl-installer-design.md` — Design spec for a one-command installer that sets up TeamAI, the Operator's subscription, Tailscale, voice, the terminal password and phone pairing. <!--hash:4e1284a6-->
 - `2026-12-31-claude-cloud-session-node-design.md` — Draft design, on hold until Anthropic answers, for a project list and a node that starts a claude.ai/code session. <!--hash:56f2a636-->
 - `2026-12-31-remove-codespace-build-design.md` — Design spec for removing the Codespace build route and the saved Claude token. <!--hash:84d5bdcc-->
+- `2027-01-01-browser-sign-in-design.md` — Design of the browser sign-in that other ports of the computer cannot use. <!--hash:1cdfa908-->
 
 ## docs/superpowers/spikes/
 
@@ -1157,10 +1160,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/api/
 
-- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:d03e76eb-->
+- `client.ts` — Typed HTTP client for every backend API route, with error handling and shared request types. <!--hash:3f66755d-->
 - `fileQueue.ts` — Queue that delays file downloads until canvas data loads and limits how many run at once. <!--hash:0db177a3-->
 - `mediaResolver.test.ts` — Tests the client's TV hooks: the media resolver, read-only mode refusing every owner-API call unsent, and the TV data override. <!--hash:bedb5759-->
-- `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:da9d8d50-->
+- `signIn.ts` — This browser's page key and media key: signs calls, sockets and file addresses. <!--hash:41fe11dd-->
+- `ws.ts` — WebSocket client that streams run and workflow events to the frontend with reconnect handling. <!--hash:1d04e8d9-->
 
 ## frontend/src/components/
 
@@ -1168,7 +1172,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `BoxView.tsx` — Read-only view for opening a box node to inspect the nodes inside it; draws them with store/boxFlow. <!--hash:1210cd40-->
 - `BudgetPing.tsx` — Run panel bar asking the owner whether to keep a run going after its budget is reached. <!--hash:2e954d57-->
 - `Canvas.tsx` — Main React Flow canvas that draws workflow nodes and edges and handles editing interactions. <!--hash:3c6811e0-->
-- `CanvasGestures.tsx` — Connects the webcam gesture controller to the active canvas, polling commands and applying gesture actions. <!--hash:ca8481ab-->
+- `CanvasGestures.tsx` — Connects the webcam gesture controller to the active canvas, polling commands and applying gesture actions. <!--hash:90c52cb1-->
 - `CanvasMenu.tsx` — Right-click and long-press menu of workflow commands such as rename, export, delete and grouping. <!--hash:42cb0c51-->
 - `CodeEditor.tsx` — Monaco-based code editor component used for editing node code with insert and read-only support. <!--hash:e466e847-->
 - `CodespacesDialog.tsx` — Settings panel for the optional, write-only GitHub token for Codespaces. <!--hash:33f7cbaa-->
@@ -1178,13 +1182,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DogsBadge.tsx` — Badge shown in the top bar and phone header while the dogs-out switch is on. <!--hash:ab678b91-->
 - `FloatingWindow.tsx` — Reusable draggable floating window component layered above the canvas for panels and previews. <!--hash:7df1b59e-->
 - `GitHubDialog.tsx` — Settings panel for the write-only GitHub token and default ticket authorization mode. <!--hash:36b0f6c7-->
-- `HtmlFrame.tsx` — Sandboxed iframe that shows an HTML page with a content security policy and no network access. <!--hash:c03d3792-->
+- `HtmlFrame.tsx` — Sandboxed iframe that shows an HTML page with a content security policy and no network access. <!--hash:d6c59b2c-->
 - `HumanInputDialog.tsx` — Dialog and inline form that collects a value the run is waiting for from the owner. <!--hash:b3995e06-->
 - `Inspector.tsx` — Side panel for editing a selected node's config, last run, history and notes. <!--hash:276bedeb-->
 - `Library.tsx` — Node palette that lists library and built-in nodes grouped by family for dragging onto the canvas. <!--hash:edd70016-->
 - `LibraryView.tsx` — Library window listing node versions, showing each version's code or its diff against the version a proposal replaced <!--hash:272dc2d5-->
 - `LimitBanner.tsx` — Non-dismissable canvas banner warning that a workflow has paid nodes but no budget or spending ceiling <!--hash:89568456-->
-- `LoginNeeded.tsx` — Placeholder page shown when the owner is not signed in, pointing to the login script <!--hash:35694455-->
+- `LoginNeeded.tsx` — Placeholder page shown when the owner is not signed in, pointing to the login script <!--hash:0f0057bd-->
 - `Markdown.tsx` — Component that renders a text string as sanitized markdown HTML <!--hash:7a8a29ca-->
 - `ModelDetails.tsx` — Panel under the model field showing a model's prices, provider key state and editable price inputs <!--hash:d33fd59e-->
 - `NetworkLines.tsx` — Builds and renders the network-access lines shown in approval surfaces for nodes that ask for the network <!--hash:d8f4a2d2-->
@@ -1200,7 +1204,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `StorageSettings.tsx` — Settings form for a Storage node choosing where its files live: managed, a local folder or a server <!--hash:36507117-->
 - `SuperOperator.tsx` — Owner's super-operator control panel listing Operators, their states and incident notes; asks another device for the shell password. <!--hash:99b64041-->
 - `TelegramDialog.tsx` — Settings panel for connecting the Telegram bot, showing its status and saving its token <!--hash:2cc50d55-->
-- `TerminalPane.tsx` — Floating terminal pane that attaches to the Operator's session and shows its scrollback <!--hash:ae5e6918-->
+- `TerminalPane.tsx` — Floating terminal pane that attaches to the Operator's session and shows its scrollback <!--hash:8238f1f2-->
 - `TestResults.tsx` — Displays the checks, reached nodes and written values of a node test record with folded long values <!--hash:90225b17-->
 - `Tickets.tsx` — Tickets window listing open tickets and plan approvals that wait for the owner, with their revisions <!--hash:e708b01b-->
 - `Toasts.tsx` — Stack of transient status messages shown in a corner until dismissed by a click <!--hash:c05060bd-->
@@ -1269,7 +1273,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `DeployKeys.tsx` — Shared key input fields and helpers for deploy dialogs, including problem messages and sizes <!--hash:f2f016f0-->
 - `DeployedPackages.tsx` — Rows for deployed packages showing their state, health, running operation and actions <!--hash:2871ae0f-->
 - `DeployedTab.tsx` — Settings tab listing deploy servers and their deployed packages, with add and forget actions <!--hash:91800bc5-->
-- `DevicesTab.tsx` — Settings tab for approving, naming or denying devices that ask to use TeamAI <!--hash:46222267-->
+- `DevicesTab.tsx` — Settings tab for approving, naming or denying devices that ask to use TeamAI <!--hash:218adc6b-->
 - `LocalServicesSection.tsx` — Settings section for local services, parsing and formatting their name=value settings text <!--hash:0a70a23a-->
 - `ModelsTab.tsx` — Settings tab for model providers and models, with their keys, prices and editing controls <!--hash:4af5e824-->
 - `PackagesTab.tsx` — Settings tab for package builds and their instances, with build and remove actions <!--hash:b62ce2e9-->
@@ -1284,7 +1288,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## frontend/src/components/shell/
 
-- `ShellUnlock.tsx` — Password prompt that unlocks shell handoffs and maps each refusal to a plain message <!--hash:f2db7b31-->
+- `ShellUnlock.tsx` — Password prompt that unlocks shell handoffs and maps each refusal to a plain message <!--hash:3abe6993-->
 - `ShellWindow.tsx` — Floating window that shows and runs commands the Operator hands to the owner's shell <!--hash:a47cd495-->
 
 ## frontend/src/components/storage/
@@ -1339,7 +1343,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CostTab.test.tsx` — Tests the run panel cost tab: per-service spend, step costs and spend warnings. <!--hash:8e75995e-->
 - `DeployDialog.test.tsx` — Tests the deploy dialog: package preview, key entry and the deploy request it sends. <!--hash:2968d299-->
 - `DeployedTab.test.tsx` — Tests the deployed workflows settings tab and its deployer and deploy API calls, all mocked. <!--hash:a3e45795-->
-- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:1bd2fdce-->
+- `Devices.test.tsx` — Tests the devices settings tab, the device waiting screen and the phone connection panel. <!--hash:eb016676-->
 - `DisplayButton.test.tsx` — Tests the phone Display button: hidden without a Display node, direct open or a picker for several. <!--hash:6ccf4e2b-->
 - `DisplayWindow.test.tsx` — Tests Display windows that show a Display node's last markdown output and update as runs finish. <!--hash:698715df-->
 - `Files.test.tsx` — Tests the handed-files list in the top bar and the files the Operator hands over. <!--hash:bb679354-->
@@ -1356,7 +1360,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `LibraryView.test.tsx` — Tests the library view: version rows, secrets status, package lists and code display. <!--hash:346f3fba-->
 - `LimitBanner.test.tsx` — Tests the banner warning that a paid workflow has no spending limit set. <!--hash:1f398756-->
 - `LocalServicesSection.test.tsx` — Tests the local services settings section: adding, editing and deleting local services and keys. <!--hash:fc1a5501-->
-- `LoginNeeded.test.tsx` — Tests the sign-in prompt panel shown when the owner is not signed in. <!--hash:3b706ec7-->
+- `LoginNeeded.test.tsx` — Tests the sign-in prompt panel shown when the owner is not signed in. <!--hash:852a18f3-->
 - `Markdown.test.tsx` — Tests markdown rendering: raw HTML and scripts are dropped and only safe links are kept. <!--hash:a5e8228c-->
 - `ModelDetails.test.tsx` — Tests the model details panel: price fields, settings-window link and saving a model. <!--hash:3dfe9919-->
 - `ModelsTab.test.tsx` — Tests the models settings tab: providers, models, keys, moves and reload actions. <!--hash:0bacdf0f-->
@@ -1378,7 +1382,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ServiceDetails.test.tsx` — Tests the service details panel: price, key status and the link to set a service price. <!--hash:9b072e2f-->
 - `ServicesTab.test.tsx` — Tests the services settings tab: service entries, providers, keys and move actions. <!--hash:53601b35-->
 - `SettingsWindow.test.tsx` — Tests the settings window: its tabs, the default tab and what each tab loads. <!--hash:a9e654b4-->
-- `ShellWindow.test.tsx` — Tests the shell window: handoff list, command states and the unlock flow for shell handoffs. <!--hash:73078f55-->
+- `ShellWindow.test.tsx` — Tests the shell window: handoff list, command states and the unlock flow for shell handoffs. <!--hash:1f87a9eb-->
 - `StorageSettings.test.tsx` — Tests the storage node settings: storage kind choices, folder paths and server options. <!--hash:4c458def-->
 - `StorageView.test.tsx` — Tests the storage view: listing workflow storage files, uploading and deleting them. <!--hash:a7b0c38b-->
 - `SuperOperator.test.tsx` — Tests the super-operator panel: starting and stopping operators, incidents and handed files. <!--hash:c5b7b691-->
@@ -1409,6 +1413,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `servicesStore.test.ts` — Tests the services store: loading the services catalog and recording load errors. <!--hash:0fc117b6-->
 - `serving.test.tsx` — Tests the app shell render with panels stubbed and the run and handed-file sockets mocked. <!--hash:15417b5f-->
 - `setup.ts` — Vitest setup: loads the jest-dom matchers and opens the file request gate for component tests. <!--hash:baf14c01-->
+- `signIn.test.ts` — Tests what carries the page key and the media key, and that no other address gets them. <!--hash:1b045b13-->
 - `speech.test.ts` — Tests splitting markdown into spoken sentences and pauses for code blocks and tables. <!--hash:174c9a04-->
 - `superStatus.test.ts` — Tests the shared super-operator status store: one timer, clean stop and dropped stale answers. <!--hash:b4fd0da3-->
 - `superUnlock.test.ts` — Tests which super-operator requests carry the shell unlock and when its terminal address asks to type. <!--hash:0db25605-->
@@ -1624,12 +1629,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## scripts/
 
-- `build-release.sh` — Makes a release's files from the checked-out commit: the built web pages with the gesture model, and their checksum. Uploads nothing. <!--hash:60c8bda7-->
+- `build-release.sh` — Makes a release's files from the checked-out commit: the built web pages with the gesture model, and their checksum. Uploads nothing. <!--hash:f163ff1c-->
 - `clone-operator-repo.sh` — Clones or pulls one of the Operator's repos into the owner's dev folder through a restricted sudo git upload rule. <!--hash:e2170a9a-->
 - `cloud-setup-field.sh` — Paste-in cloud environment setup script that installs the toolchain and hands off to the checkout's cloud setup script. <!--hash:2a01da35-->
 - `cloud-setup.sh` — Idempotent dependency installer for cloud sessions, setting up the backend virtualenv and frontend packages in the checkout. <!--hash:3dccb57f-->
 - `dev.sh` — Starts the backend with auto-reload and the Vite frontend dev server together, stopping both on exit. <!--hash:9fd256c1-->
-- `install.sh` — The one-command installer's first stage, for Linux and Macs: checks the computer, gets packages or Apple's git and a Python with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:5b5f09d2-->
+- `install.sh` — The one-command installer's first stage, for Linux and Macs: checks the computer, gets packages or Apple's git and a Python with consent, downloads the release into /opt/teamai and hands over to Python. <!--hash:4a6ee10e-->
 - `login.sh` — Prints the dev UI sign-in URL by running the backend token helper against the frontend dev port. <!--hash:15dea80f-->
 - `setup-operator-user-macos.sh` — Root setup and uninstall script for the Operator on macOS: its hidden user, folders, sudo rule and the launcher of its own session and its profile. <!--hash:4ed69d59-->
 - `setup-operator-user.sh` — Root setup script creating the Operator's OS user, its sudo rules, and optional OpenCode, Codex and Podman support. <!--hash:14af3d48-->

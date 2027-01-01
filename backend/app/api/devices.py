@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.devices import shown
-from app.api.identity import OWNER_COOKIE, SIGN_IN_MAX_AGE, Principal, from_this_machine, require_owner
+from app.api.identity import Principal, from_this_machine, require_owner, session_of
 from app.shell.lock import CountersCorrupt, CountersUnwritable, shell_allowed
 
 router = APIRouter(prefix="/devices", dependencies=[Depends(require_owner)])
@@ -112,13 +112,21 @@ async def pair_code(request: Request, body: PairBody | None = None) -> dict:
 
 
 @router.post("/rotate")
-async def rotate(request: Request, response: Response, p: Principal = Depends(shell_gate)) -> dict:
-    """A new remote token, shown once; every remote device but the caller's is forgotten."""
+async def rotate(request: Request, p: Principal = Depends(shell_gate)) -> dict:
+    """A new remote token, shown once; every remote device but the caller's is forgotten, and signed out."""
     token = request.app.state.tokens.rotate_remote()
     _store(request).forget_others(p.device)
-    if p.via == "remote":  # the caller signed in with the old remote token: it stays signed in
-        response.set_cookie(OWNER_COOKIE, token, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax", path="/")
+    request.app.state.browser_sessions.end_remote(keep=session_of(request))  # the caller stays signed in
     return {"remote_token": token}
+
+
+@router.post("/sign-out-browsers", status_code=204, dependencies=[Depends(shell_gate)])
+async def sign_out_browsers(request: Request) -> Response:
+    """A new owner token and no browser signed in any more, the caller's neither. The phone app has the remote token:
+    Rotate is for that one."""
+    request.app.state.tokens.rotate_owner()
+    request.app.state.browser_sessions.end_all()
+    return Response(status_code=204)
 
 
 @router.post("/{device_id}/allow", dependencies=[Depends(shell_gate)])

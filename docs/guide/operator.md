@@ -183,7 +183,7 @@ A repo's content is still written by the Operator. Running its scripts or instal
 
 When the Operator writes a file you should read (a report, a page, a picture), it calls `show_file` instead of asking you to copy it out from under its own OS user. The file appears in the **Files** button, left of Settings, with a count of how many are kept; a new one also opens in a window at once.
 
-- The list shows each file's title, path and kind (`md`, `text`, `html` or `image`), newest first. Click one to open it in a window: Markdown is rendered, text is shown as is, an image is shown, and an HTML page is rendered in a sandboxed frame with no network and no access to TeamAI.
+- The list shows each file's title, path and kind (`md`, `text`, `html` or `image`), newest first. Click one to open it in a window: Markdown is rendered, text is shown as is, an image is shown, and an HTML page is rendered in a sandboxed frame that loads nothing from the network and has no access to TeamAI. As with a Display, a hostile page could still send out what it shows.
 - In a window, `_` closes it and the file stays in the list. `×` removes the file from Files for good.
 - Files are kept per workflow, at most 50 (the oldest go first), each up to 2 MB.
 - What you see is a copy taken when the Operator handed it over, not the live file: if the Operator changes the original, hand it over again.

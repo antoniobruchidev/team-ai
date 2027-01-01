@@ -24,6 +24,11 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
   trusts. It must skip no node whose type has `spends_money`: a paid render asks every run.
 
+## Security
+
+- **An HTML page can tell another computer something** (L7). No CSP stops WebRTC or `<link rel=preconnect>`. Proposed: no
+  scripts and no `<link>` in the frame until the owner presses a button. It breaks pages with charts until then.
+
 ## Sandbox
 
 - **Expressions can still freeze the backend.** An approved, pathological expression on a huge nested input (tens of MB) can freeze the backend for tens of seconds; memory stays bounded. Proposed fix: evaluate expressions in a long-lived sandboxed worker process with a timeout and memory limit, restarted on overrun.

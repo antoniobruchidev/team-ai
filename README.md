@@ -87,7 +87,7 @@ The workflow name in the top bar opens a picker of every workflow: the live ones
 
 ## Signing in
 
-Nothing is served to a browser or a script without a token, on localhost too. The owner token is created on first start at `~/.config/harness/owner_token` (mode 600, never inside the repo). Print the sign-in URL and open it once; it sets a cookie:
+Nothing is served to a browser or a script without a token, on localhost too. The owner token is created on first start at `~/.config/harness/owner_token` (mode 600, never inside the repo). Print the sign-in URL and open it once in each browser. The dev UI and the production UI each need it, and so do `localhost` and `127.0.0.1`:
 
 ```bash
 scripts/login.sh            # dev UI on 7441

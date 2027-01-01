@@ -1,6 +1,7 @@
 # Browser sign-in that other ports cannot use (design)
 
-Local only until TeamAI 0.5.1 is released: this repository is public.
+Built in 0.5.1. One thing was added while building: a browser has one cookie for all ports, so a second sign-in on
+another port adds a page key to the same session instead of ending the first.
 
 ## Why
 

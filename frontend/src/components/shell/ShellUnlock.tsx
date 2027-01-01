@@ -84,11 +84,10 @@ export function useShellAutoLock() {
       }, HIDDEN_LOCK_MS)
     }
     // A reload or a closed tab: the server ends this tab's unlock now rather than after 10 minutes
-    // idle. A beacon cannot set headers, so the token rides in the query (masked in the server log).
+    // idle.
     const onHide = () => {
       const { unlock } = useShell.getState()
-      if (unlock === null || typeof navigator.sendBeacon !== 'function') return
-      navigator.sendBeacon(`/api/shell/lock?unlock=${encodeURIComponent(unlock)}`)
+      if (unlock !== null) shellApi.lockLeaving(unlock)
     }
     document.addEventListener('visibilitychange', onChange)
     window.addEventListener('pagehide', onHide)

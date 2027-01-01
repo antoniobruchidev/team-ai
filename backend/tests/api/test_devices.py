@@ -124,7 +124,9 @@ def test_forget_closes_an_open_socket_with_4410(client, allowed_remote):
                 while True:  # the terminal sends its backlog first
                     _bounded(ws.receive_bytes if url.endswith("terminal") else ws.receive_text)
             assert exc.value.code == 4410, url
-        # Forgotten: the device must be approved again.
+        # Forgotten: the browser must sign in, and the device be approved, again.
+        assert allowed_remote.get("/api/workflows").status_code == 401
+        allowed_remote.sign_in()
         r = allowed_remote.get("/api/workflows")
         assert r.json()["detail"] == {"error": "device_pending"}
         client.post(f"/api/devices/{public_id(allowed_remote.device)}/allow", json={"name": "Phone"})
@@ -146,12 +148,12 @@ def test_pair_code_login_allows_the_device_once(client):
     assert r.json()["url"] == f"https://phone.example.ts.net/login?token={remote_token}&pair={code}"
     phone = RemoteClient(client)
     r = phone.get(f"/login?token={remote_token}&pair={code}", follow_redirects=False)
-    assert r.status_code == 303 and phone.device
+    assert r.status_code == 200 and phone.device
     assert phone.get("/api/workflows").status_code == 200
     [row] = client.get("/api/devices").json()
     assert row["name"] == "Paired phone" and row["status"] == "allowed"
     other = RemoteClient(client, headers={"User-Agent": "OtherPhone/2.0"})
-    assert other.get(f"/login?token={remote_token}&pair={code}", follow_redirects=False).status_code == 303
+    assert other.get(f"/login?token={remote_token}&pair={code}").status_code == 200
     assert other.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
 
 
@@ -173,8 +175,7 @@ def test_rotate_forgets_other_remote_devices_and_keeps_the_caller(client, allowe
     new = r.json()["remote_token"]
     assert new != old and new == client.app.state.tokens.remote_token()
     assert [d["id"] for d in client.get("/api/devices").json()] == [public_id(allowed_remote.device)]
-    assert other.get("/api/workflows").status_code == 401  # the old remote token
-    assert allowed_remote.token == new  # its cookie was replaced, so the caller stays signed in
+    assert other.get("/api/workflows").status_code == 401  # signed out
     assert allowed_remote.get("/api/workflows").status_code == 200
 
 
@@ -256,7 +257,7 @@ def test_pair_code_login_mints_a_fresh_id_for_a_cookie_less_client(client):
     waiting.get("/api/workflows")
     code = client.post("/api/devices/pair-code", json={"base": "https://phone.example.ts.net"}).json()["code"]
     phone = RemoteClient(client)
-    assert phone.get(f"/login?token={remote_token}&pair={code}", follow_redirects=False).status_code == 303
+    assert phone.get(f"/login?token={remote_token}&pair={code}").status_code == 200
     assert phone.device and phone.device != waiting.device
     assert phone.get("/api/workflows").status_code == 200
     assert waiting.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
@@ -329,7 +330,7 @@ def test_a_public_url_without_a_scheme_is_named_in_the_error(client):
 def test_the_sign_in_cookie_lasts_thirty_days(client):
     token = client.app.state.tokens.owner_token()
     r = client.get(f"/login?token={token}", follow_redirects=False)
-    cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith("harness_owner="))
+    cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith("teamai_session="))
     assert f"Max-Age={30 * 24 * 3600}" in cookie
 
 

@@ -43,6 +43,10 @@ ONCE = "looked up once; that string is judged, and then opened with no link foll
 PROGRAM = "a program, no path of a Storage in its arguments"
 
 ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
+    "api/identity.py": {"_resolve": (".resolve", "a token, not a file")},
+    "api/login.py": {"login": (".resolve", "a token, not a file"), "login_pair": (".resolve", "a token, not a file")},
+    "browser_sessions.py": {name: (calls, OWN) for name, calls in {
+        "BrowserSessions._stamp": ".stat", "BrowserSessions._load": ".read_text", "BrowserSessions._end": ".exists"}.items()},
     "api/storage.py": {
         "_readable": ("real_path", ONCE),
         "_open": (".open", FOLDER),

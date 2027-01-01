@@ -1,4 +1,5 @@
 import type { OperatorReply } from './client'
+import { signedSocket } from './signIn'
 import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
 import type { Handoff } from '../store/shell'
@@ -94,7 +95,7 @@ function connectSocket({ url, onData, onClose, pongIsHealthy, onOpen }: SocketOp
   }
 
   const open = () => {
-    const sock = new WebSocket(url())
+    const sock = signedSocket(url())
     ws = sock
     sock.onopen = () => {
       ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
@@ -287,7 +288,7 @@ export function openShellSocket(
   unlock: string | null,
   on: { output: (data: Uint8Array) => void; size: (cols: number, rows: number) => void; locked: () => void; closed: (code: number) => void },
 ): ShellSocket {
-  const ws = new WebSocket(shellSocketUrl(id, unlock))
+  const ws = signedSocket(shellSocketUrl(id, unlock))
   ws.binaryType = 'arraybuffer'
   const encoder = new TextEncoder()
   let done = false

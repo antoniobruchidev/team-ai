@@ -15,7 +15,7 @@ TEST_TIMEOUT_S = 1800
 TOKENS = "/tmp/preview-tokens"
 _ENV = (f"HARNESS_DATA_DIR=/tmp/preview-data HARNESS_TOKENS_DIR={TOKENS} "
         "HARNESS_TICKETS_DIR=/tmp/preview-tickets HARNESS_DEVICE_APPROVAL=false")
-_WRITE_TOKEN = f"umask 077 && mkdir -p {TOKENS} && cat > {TOKENS}/owner_token"
+_WRITE_TOKEN = f"umask 077 && mkdir -p {TOKENS} && cat > {TOKENS}/owner_token && echo '[]' > {TOKENS}/browser-sessions.json"
 _START = (
     f"cd backend && {_ENV} nohup .venv/bin/uvicorn app.main:app --port 7440 >/tmp/preview-backend.log 2>&1 </dev/null & "
     "cd frontend && nohup npm run dev >/tmp/preview-web.log 2>&1 </dev/null & "

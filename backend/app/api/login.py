@@ -1,22 +1,26 @@
+import json
 import logging
 import re
+import secrets
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.api.devices import PAIRED_NAME
-from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE, SIGN_IN_MAX_AGE, device_gated, see_device
+from app.api.identity import DEVICE_COOKIE, SESSION_COOKIE, SIGN_IN_MAX_AGE, device_cookie_header, device_gated, over_https, see_device
 from app.engine.graph import slugify
 
 router = APIRouter()
 
-_TOKEN_IN_URL = re.compile(r"((?:token|pair|unlock)=)[^&\s\"]*")
+PAGE_KEY = "teamai.sign-in"  # in localStorage; frontend/src/api/signIn.ts reads it
+
+_TOKEN_IN_URL = re.compile(r"((?:token|pair|unlock|media)=)[^&\s\"]*")
 
 
 class HideUrlTokens(logging.Filter):
-    """Masks `token=`, `pair=` and `unlock=` in the URLs uvicorn logs (the sign-in link, WebSocket
-    query tokens, the shell unlock)."""
+    """Masks `token=`, `pair=`, `unlock=` and `media=` in the URLs uvicorn logs (the sign-in link, WebSocket
+    query tokens, the shell unlock, pictures and downloads)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
@@ -33,22 +37,49 @@ def hide_url_tokens() -> None:
             logger.addFilter(HideUrlTokens())
 
 
+def _sign_in_page(key: str, media: str, to: str) -> HTMLResponse:
+    """Stores the page key where only this host and port can read it, then opens the canvas. The link with the token
+    does not stay in the browser's history."""
+    nonce = secrets.token_urlsafe(16)
+    values = json.dumps({"key": key, "media": media, "to": to}).replace("<", "\\u003c")
+    page = f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>TeamAI</title>
+<p id="said">Signing in…</p><noscript><p>TeamAI needs JavaScript. Turn it on for this address and open the link again.</p></noscript>
+<script nonce="{nonce}">
+const signIn = {values}
+try {{
+  localStorage.setItem('{PAGE_KEY}', JSON.stringify({{key: signIn.key, media: signIn.media}}))
+  location.replace(signIn.to)
+}} catch {{
+  document.getElementById('said').textContent =
+    'This browser does not let TeamAI keep your sign-in. Allow site data for this address, or leave the private window, then open the link again.'
+}}
+</script></html>
+"""
+    return HTMLResponse(page, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'"})
+
+
 @router.get("/login", include_in_schema=False)
-async def login(request: Request, token: str = "", pair: str = "", workflow: str = "") -> RedirectResponse:
-    """Sets the owner cookie. A valid one-time `pair` code (Connect phone) also allows the device
-    signing in from another machine; a used or expired one leaves it to wait for Allow. `workflow`
-    is the slug to open."""
+async def login(request: Request, token: str = "", pair: str = "", workflow: str = "") -> HTMLResponse:
+    """Signs this browser in, with its own two halves and never the token (app/browser_sessions.py). A valid one-time
+    `pair` code (Connect phone) also allows the device signing in from another machine; a used or expired one leaves it
+    to wait for Allow. `workflow` is the slug to open."""
     principal = request.app.state.tokens.resolve(token)
     if principal is None or principal.kind != "owner":
         raise HTTPException(status_code=403, detail="bad token")
-    response = RedirectResponse(f"/?workflow={workflow}" if workflow and workflow == slugify(workflow) else "/",
-                                status_code=303)
-    response.set_cookie(OWNER_COOKIE, token, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax", path="/")
+    secure, device = over_https(request), None
     if pair and device_gated(request) and request.app.state.pair_codes.redeem(pair):
         device, _ = see_device(request, quiet=True)
         request.app.state.devices.allow(device, PAIRED_NAME)
-        response.set_cookie(DEVICE_COOKIE, device, max_age=DEVICE_COOKIE_MAX_AGE, httponly=True,
-                            samesite="lax", path="/")
+    signed_in = request.app.state.browser_sessions.sign_in(principal.via, request.cookies.get(SESSION_COOKIE), device)
+    response = _sign_in_page(signed_in.key, signed_in.media,
+                             f"/?workflow={workflow}" if workflow and workflow == slugify(workflow) else "/")
+    response.set_cookie(SESSION_COOKIE, signed_in.cookie, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax",
+                        path="/", secure=secure)
+    if device is not None:
+        response.headers.append("set-cookie", device_cookie_header(device, secure))
     return response
 
 

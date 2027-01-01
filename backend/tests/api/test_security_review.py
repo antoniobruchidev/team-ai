@@ -45,7 +45,7 @@ def _latest(client, operator, wf):
 def cookie(client):
     token = client.headers["Authorization"].split()[1]
     client.get("/login", params={"token": token}, follow_redirects=False)
-    value = client.cookies.get("harness_owner")
+    value = client.cookies.get("teamai_session")
     client.cookies.clear()
     del client.headers["Authorization"]
     assert value
@@ -61,11 +61,11 @@ def test_h1_the_cookie_value_is_no_bearer(client, cookie):
 
 
 def test_h1_the_cookie_value_replayed_by_another_program_is_refused(client, cookie):
-    assert client.get("/api/devices", headers={"Cookie": f"harness_owner={cookie}"}).status_code == 401
+    assert client.get("/api/devices", headers={"Cookie": f"teamai_session={cookie}"}).status_code == 401
 
 
 def test_h1_the_cookie_value_mints_no_pair_link(client, cookie):
-    r = client.post("/api/devices/pair-code", json={"base": "https://x.example"}, headers={"Cookie": f"harness_owner={cookie}"})
+    r = client.post("/api/devices/pair-code", json={"base": "https://x.example"}, headers={"Cookie": f"teamai_session={cookie}"})
     assert r.status_code == 401, sorted(r.json())
 
 
@@ -166,7 +166,8 @@ def test_m4_an_unlocked_phone_may(client, settings, allowed_remote, tmp_path):
 @pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
 def test_l1_no_api_description_without_a_token(client, path):
     del client.headers["Authorization"]
-    assert client.get(path).status_code in (401, 404)
+    r = client.get(path)  # 200 is the canvas's own page, when it is built: it says nothing
+    assert r.status_code in (401, 404) or "swagger" not in r.text.lower() and "redoc" not in r.text.lower() and "/api/" not in r.text
 
 
 # L2

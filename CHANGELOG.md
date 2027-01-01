@@ -6,8 +6,17 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Every browser has to sign in again once after this update: run `teamai open`, or `scripts/login.sh` in a copy of the repository. The phone app stays signed in. Scripts that kept a copy of the owner token must read `~/.config/harness/owner_token` again.
+
+### Added
+
+- `Sign out all browsers` in Settings → Devices, and `python -m app.tokens rotate-owner`: both replace the owner token and sign out every browser.
+
 ### Security
 
+- A browser no longer keeps your owner token in its cookie. A browser sends a cookie to every port of the same computer, so any program there that you opened in it could have received the token. TeamAI replaces the owner token once at the first start of this version. If you use TeamAI in the browser of a phone, also press `Rotate phone token` in Settings → Devices.
 - An approval of code covers that code only. Before, a workflow could be written so that approved code ran as part of other code that nobody had seen, or ran in another node with other folders.
 - A phone, or another device, needs your shell password before it can save or import a workflow that gives access to a new folder. With the shell off, new folders can be added only from the computer TeamAI runs on.
 - A Storage or an App can no longer be given `/tmp`, or a folder that holds a socket: through a socket, code could reach programs of yours outside the sandbox, even with no network. If one of your workflows uses a folder in `/tmp`, move that folder.
@@ -19,6 +28,12 @@ Notable changes to TeamAI, in plain language. The format follows
 - An answer from Telegram to an older question no longer counts for a newer one, and an Operator can put off a question to you for an hour at most.
 - Text from a run can no longer look like a message of TeamAI to the Operator.
 - The pages that describe TeamAI's API no longer open without signing in.
+- The install command refuses a download that is not exactly the release it was made for.
+- The guides no longer say that an HTML page in a Display or from the Operator has no network. It loads nothing, but a hostile page could still send out what it shows.
+
+### Fixed
+
+- When two answers to the same question arrive at the same moment, the second is refused. Before, it was accepted and then lost.
 
 ## [0.5.0] - 2027-01-01
 

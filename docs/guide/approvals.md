@@ -6,7 +6,7 @@ Code the Operator wrote runs only once you approve it. Code you write yourself d
 
 ## Code proposals
 
-A code proposal (`propose_code`, for the code of a Python node the Operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new. The proposal's `effect` must equal the node's saved `effect`.
+A code proposal (`propose_code`, for the code of a Python node the Operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new, unless it would run there as something else or with other folders. The proposal's `effect` must equal the node's saved `effect`.
 
 Network, Storage and limits are approved the same way, as part of the code: a node's `network` and `lan` settings, its limits, and for each wired Storage node its kind, path and access. Changing any of them, or rewiring the node to a different Storage node, asks again. The card, the Telegram page and the phone page show `network: on`, and `home network: on` when `lan` is on. A Python node with none of these set keeps its existing approval.
 

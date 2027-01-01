@@ -415,9 +415,10 @@ class Scheduler:
         fut = self._waiting[node_id]  # KeyError if nothing is waiting on node_id
         if iteration is not None and self._wait_info[node_id][1] != iteration:
             raise KeyError(node_id)
-        if not fut.done():
-            self._answered_by[node_id] = {"by": by, **({"message_id": message_id} if message_id is not None else {})}
-            fut.set_result(value)
+        if fut.done():  # answered, and the node has not woken up yet: this answer would be lost
+            raise KeyError(node_id)
+        self._answered_by[node_id] = {"by": by, **({"message_id": message_id} if message_id is not None else {})}
+        fut.set_result(value)
 
     async def wait_approval(
         self, node_id: str, approval_id: int, announce: Callable[[], Awaitable[None]] | None = None

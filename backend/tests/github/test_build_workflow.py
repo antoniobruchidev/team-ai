@@ -80,6 +80,14 @@ def test_checkout_uses_the_branch_input():
     assert checkouts[0]["with"]["ref"] == "${{ inputs.branch }}"
 
 
+def test_no_checkout_leaves_its_token_for_what_is_installed():
+    for file in sorted(WORKFLOWS.glob("*.yml")):
+        for job in yaml.safe_load(file.read_text())["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/checkout"):
+                    assert step.get("with", {}).get("persist-credentials") is False, file.name
+
+
 def test_action_pinned_to_the_same_sha_as_claude_yml():
     pinned = SHA_RE.search((WORKFLOWS / "claude.yml").read_text()).group(1)
     steps = _claude_steps()

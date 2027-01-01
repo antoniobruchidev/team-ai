@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from app.api.identity import Principal
+from app.browser_sessions import FILE as SESSIONS_FILE, BrowserSessions
 from app.config import Settings, get_settings
 from app.engine.boxes import SEP as BOX_SEP
 
@@ -50,9 +51,25 @@ class TokenStore:
             token = self._owner_file.read_text().strip()
             if token:
                 return token
+        return self.rotate_owner()
+
+    def rotate_owner(self) -> str:
         token = secrets.token_hex(32)
         _write_secret(self._owner_file, token)
         return token
+
+    def replace_old_owner_token(self) -> bool:
+        """Once, at the first start after 0.5.0: until then the owner's cookie held the token, and a browser sends a
+        cookie to every port of a host. The file of browser sessions, which 0.5.0 did not have, says it was done.
+        Whoever makes an owner token before the first start makes that file too."""
+        sessions = self.dir / SESSIONS_FILE
+        if sessions.exists():
+            return False
+        old = self._owner_file.is_file()
+        if old:
+            self.rotate_owner()
+        _write_secret(sessions, "[]")
+        return old
 
     def remote_token(self) -> str:
         """The owner's token for the phone; separate so it can be rotated alone."""
@@ -172,7 +189,7 @@ def _ask_backend(url: str, token: str, body: dict) -> dict:
     r = httpx.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=5,
                    trust_env=False)  # loopback: never through a proxy from the environment
     r.raise_for_status()
-    return r.json()
+    return r.json() if r.content else {}
 
 
 def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) -> None:
@@ -184,10 +201,12 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     url.add_argument("--base", default=None, help="replaces http://localhost:<port>")
     url.add_argument("--workflow", default=None, help="the workflow that the owner's link opens")
     sub.add_parser("rotate-remote", help="replace the remote token; the old one stops working")
+    sub.add_parser("rotate-owner", help="replace the owner token and sign out every browser")
     args = parser.parse_args(argv)
     settings = settings or get_settings()
     if args.cmd == "url":
         store = TokenStore(settings.tokens_dir)
+        store.replace_old_owner_token()  # a link made before the first start must still work after it
         token = store.remote_token() if args.remote else store.owner_token()
         base = (args.base or f"http://localhost:{args.port or settings.port}").rstrip("/")
         if not args.remote:
@@ -208,6 +227,14 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
     elif args.cmd == "rotate-remote":
         TokenStore(settings.tokens_dir).rotate_remote()
         print("remote token rotated; sign the phone in again with: scripts/login.sh --remote --base <url>")
+    elif args.cmd == "rotate-owner":
+        store = TokenStore(settings.tokens_dir)
+        try:  # the running backend also closes what the browsers have open
+            ask(f"http://127.0.0.1:{settings.port}/api/devices/sign-out-browsers", store.owner_token(), {})
+        except Exception:  # noqa: BLE001 - not running, or an old backend: it reads the files again
+            store.rotate_owner()
+            BrowserSessions(settings.tokens_dir).end_all()
+        print("owner token replaced and every browser signed out; sign in again with: scripts/login.sh")
 
 
 if __name__ == "__main__":

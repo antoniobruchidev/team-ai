@@ -7,8 +7,8 @@ describe('LoginNeeded', () => {
     render(<LoginNeeded />)
     const panel = screen.getByTestId('login-panel')
     expect(within(panel).getByRole('heading', { name: 'Not signed in' })).toBeTruthy()
-    expect(
-      within(panel).getByText('Run scripts/login.sh in the repo and open the URL it prints.'),
-    ).toBeTruthy()
+    expect(within(panel).getByText('teamai open')).toBeTruthy()
+    expect(within(panel).getByText('scripts/login.sh')).toBeTruthy()
+    expect(within(panel).getByText(/Connect phone/)).toBeTruthy()
   })
 })

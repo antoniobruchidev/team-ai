@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, push, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, transcript, tv, voice, waits, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
-from app.api.identity import DeviceCutoff, principal
+from app.api.identity import DeviceCutoff, OldCookie, principal
+from app.browser_sessions import BrowserSessions
 from app.deployer.folders import ServerFolders
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -557,6 +558,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service_catalog = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
+    if app.state.tokens.replace_old_owner_token():
+        log.warning("the owner token was replaced, once: every browser has to sign in again")
     app.state.tv_casts = TvCasts()  # the open TV feeds and each cast workflow's camera
     app.state.tv_tokens = TvTokens()  # a TV's read-only credential: only the TV routes look at it
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
@@ -587,6 +590,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.preview_tasks = {}
     app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")
     app.state.pair_codes = PairCodes()
+    app.state.browser_sessions = BrowserSessions(settings.tokens_dir)
     app.state.device_notices = set()  # the Telegram lines in flight, so none is collected early
 
     def device_waiting(row: dict) -> None:
@@ -600,11 +604,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.devices.on_waiting = device_waiting
     app.state.shell_lock = ShellLock(settings.tokens_dir)
-    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks)
+    # Deny and Forget end that device's sign-in and shell unlock (looked up at call time: tests swap the lock's clocks)
     # and drop its desktop tabs' gesture leases at once.
     def device_forgotten(device: str) -> None:
         app.state.shell_lock.end(device)
         app.state.canvas_gestures.forget_device(device)
+        app.state.browser_sessions.end_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop, tv, waits, push):
@@ -616,6 +621,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
+    app.add_middleware(OldCookie)
     app.add_middleware(TvCors)  # only /api/tv/, only for the TV page origins in settings.tv_origins
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

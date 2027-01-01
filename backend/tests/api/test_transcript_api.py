@@ -98,6 +98,8 @@ def test_a_device_must_be_allowed(client, url):
     client.post(f"/api/devices/{public_id(remote.device)}/deny")
     assert _closed_with(remote.websocket_connect, url) == 4409
     client.post(f"/api/devices/{public_id(remote.device)}/allow", json={"name": "Phone"})
+    assert _closed_with(remote.websocket_connect, url) == 4401  # Deny also signed it out
+    remote.sign_in()
     with remote.websocket_connect(url) as ws:
         assert _recv_frame(ws.receive)["type"] == "websocket.send"
         client.post(f"/api/devices/{public_id(remote.device)}/deny")

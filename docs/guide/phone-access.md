@@ -6,6 +6,8 @@ TeamAI is a single-owner canvas for agentic workflows that runs on your own mach
 
 The phone signs in with a separate remote token (`~/.config/harness/remote_token`). It is the owner, but Operator tokens never work from it. (On the machine itself, the owner token at `~/.config/harness/owner_token` is used instead.)
 
+Open the link in the browser you want to use: the sign-in stays in that browser, for that address. Clearing the site's data signs it out, and Safari may do the same after about a week without a visit. Then open a new link.
+
 ## The first sign-in waits for Allow
 
 A good token is not enough from a new device. The first time the phone opens the link it shows "Waiting for the owner", and Settings → Devices on this machine or another allowed device lists it as pending. Name it and press `Allow`. The phone's page reloads by itself within a few seconds. `Deny` keeps it out.
@@ -43,7 +45,7 @@ Allow that port to the machine in the tailnet's access controls. A connection th
 
 ## Lost phone
 
-Press `Rotate phone token` in Settings → Devices (it asks first). The new token is shown once, and every remote device except the one you pressed it on is forgotten. Or run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active). Then sign in again. `Forget` on a single device cuts just that one off.
+Press `Rotate phone token` in Settings → Devices (it asks first). The new token is shown once, and every remote device except the one you pressed it on is forgotten. The browsers of those devices are signed out at once. Or run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active). Then sign in again. `Forget` on a single device cuts just that one off.
 
 ## The phone app
 
