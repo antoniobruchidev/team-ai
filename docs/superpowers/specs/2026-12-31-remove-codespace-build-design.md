@@ -107,17 +107,17 @@ file inside the backups too, which changes a backup after it was made.
 
 ## Revoking
 
-Checked 2026-12-31: Claude Code has no command to list or revoke these tokens, and I
-found no Anthropic page that explains it. A third-party guide names claude.ai >
-Settings > Claude Code > Authorization tokens, where entries have no label, and one
-report says that deleting an entry did not end the token at once.
+Corrected 2027-01-01. Claude Code has no command to list or revoke these tokens.
+[Anthropic's help centre](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions)
+lists Claude Code sign-ins and tokens on claude.ai under Settings > Account > "Where
+you're logged in", or else under Settings > Claude Code. It does not say whether a
+setup-token has its own entry there. "Log out of all devices" ends all of them.
 
-So the guide says: look there, the place is not officially documented and may have
-moved, and a token lasts one year if it is not revoked. It also says how not to revoke
+So the guide names both ways, and that a token lasts one year if it is not revoked. It also says how not to revoke
 the wrong one: the GitHub secret for Actions builds is made with the same command, and
 the entries look alike. Whoever is unsure makes a new token, puts it in the GitHub
-secret, and then revokes the old ones. A Codespace build still running should end first. The owner checks the path on
-their own account before the release. The guide does not promise that it works.
+secret, and then revokes the old ones. A Codespace build still running should end first. The owner checks the first path on
+their own account before the release.
 
 ## Guides
 

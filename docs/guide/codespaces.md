@@ -60,7 +60,8 @@ TeamAI 0.4.0 and older could also run `Start build` in a Codespace, with a Claud
 - **Revoke it if you use it nowhere else.** That makes every copy useless. Otherwise it works until it runs out, one year after you made it.
 - **Do not revoke the wrong one.** The GitHub secret `CLAUDE_CODE_OAUTH_TOKEN`, which `Send to Claude` and builds on GitHub Actions use, comes from the same command, and the entries may all look alike. If you are not sure which is which, make a new token with `claude setup-token`, put it in the GitHub secret, and then revoke the old ones.
 - **Let a running build end first.** A Codespace build that was started before the update still uses the token.
-- **Where to look:** claude.ai, `Settings`, `Claude Code`, `Authorization tokens`. We found no Anthropic page that describes this, so it may be somewhere else by now, and we cannot promise that a token stops working at once.
+- **Where to look:** on claude.ai in a browser, `Settings`, `Account`, under `Where you're logged in`, after your other sessions. Open the three-dot menu beside the entry and choose `Log out`. If Claude Code is not listed there, look in `Settings`, `Claude Code`. Anthropic describes both in [its help centre](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions), but does not say whether a token from `claude setup-token` has its own entry.
+- **If you cannot find it:** `Log out of all devices`, on the same `Account` page, also ends every token made with `claude setup-token`. It signs you out everywhere, Claude Code included, and it ends the token in the GitHub secret too, so make a new one for that.
 
 ## The push gap
 
