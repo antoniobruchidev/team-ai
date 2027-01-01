@@ -1029,7 +1029,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## docs/superpowers/
 
-- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:80e6e139-->
+- `followups.md` — Backlog of open follow-up items found after stages merged, not yet planned into work. <!--hash:c9a25452-->
 
 ## docs/superpowers/plans/
 

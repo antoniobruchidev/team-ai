@@ -4,6 +4,11 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Phone
 
+- **Notifications go through the phone app; Telegram becomes the fallback** (owner, 2027-01-01, for the version after
+  0.5.1). With a device connected through the app, every notification goes to it: approvals (proposals, writes, node
+  tests), pages, budget and service notices, not only a waiting node. Telegram is for who has no app connected, and for
+  a push that could not be sent. The app needs screens for write approvals and node tests. Design first.
+
 - **Layout when the phone is upright** (2026-10-27, eyeball #24): the side panels cover most
   of the screen, leaving about half as canvas, and the minimap covers most of that.
 - **Export through the phone's share menu** (`navigator.share` with the file) instead of a
