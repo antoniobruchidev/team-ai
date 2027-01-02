@@ -6,6 +6,10 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The one-command install works from its short address: `curl -fsSL https://antoniobruchi.dev/install/teamai.sh | bash`.
+
 ## [0.5.1] - 2027-01-01
 
 Update soon: this version fixes what a security review of TeamAI found.
